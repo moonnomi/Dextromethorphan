@@ -2899,6 +2899,24 @@ public partial class MainWindow : Window
             e.Handled = true;
             return;
         }
+        // ButtonBase consumes Space during its own key handling. Route the
+        // configured default playback gesture during tunneling so focused
+        // buttons/list items cannot turn Space into an unrelated activation.
+        if (PlaybackSpacebarPolicy.ShouldHandle(
+                pressedKey,
+                Keyboard.Modifiers,
+                IsTextEntryFocused())
+            && _shortcuts.TryGetInAppAction(
+                new ShortcutGesture(
+                    ShortcutModifiers.None,
+                    KeyInterop.VirtualKeyFromKey(Key.Space)),
+                out var spaceAction)
+            && spaceAction == ShortcutActions.TogglePlayback
+            && ViewModel.ExecuteShortcut(spaceAction))
+        {
+            e.Handled = true;
+            return;
+        }
         if (e.OriginalSource is not DependencyObject source
             || FindVisualParent<ListBox>(source) is not { } list)
             return;
@@ -2955,7 +2973,10 @@ public partial class MainWindow : Window
         if (handled) e.Handled = true;
     }
 
-    private static bool SearchBoxHasFocus() => Keyboard.FocusedElement is System.Windows.Controls.TextBox;
+    private static bool SearchBoxHasFocus() => IsTextEntryFocused();
+
+    private static bool IsTextEntryFocused() =>
+        Keyboard.FocusedElement is TextBoxBase or PasswordBox;
 
     private async void Window_Closing(object? sender, CancelEventArgs e)
     {

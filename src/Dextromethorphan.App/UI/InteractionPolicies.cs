@@ -42,6 +42,17 @@ internal static class ListScrollKeyboardPolicy
     }
 }
 
+internal static class PlaybackSpacebarPolicy
+{
+    public static bool ShouldHandle(
+        Key key,
+        ModifierKeys modifiers,
+        bool textEntryHasFocus) =>
+        key == Key.Space
+        && modifiers == ModifierKeys.None
+        && !textEntryHasFocus;
+}
+
 internal static class IdleCleanupPolicy
 {
     internal static bool ShouldRun(

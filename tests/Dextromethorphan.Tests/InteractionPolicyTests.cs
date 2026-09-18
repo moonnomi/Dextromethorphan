@@ -40,6 +40,25 @@ public sealed class InteractionPolicyTests
             ListScrollKeyboardPolicy.ActionFor(key, modifiers).ToString());
     }
 
+    [Theory]
+    [InlineData(Key.Space, ModifierKeys.None, false, true)]
+    [InlineData(Key.Space, ModifierKeys.None, true, false)]
+    [InlineData(Key.Space, ModifierKeys.Control, false, false)]
+    [InlineData(Key.Enter, ModifierKeys.None, false, false)]
+    public void PlaybackSpacebarOverridesFocusedControlsButNotTextEntry(
+        Key key,
+        ModifierKeys modifiers,
+        bool textEntryHasFocus,
+        bool expected)
+    {
+        Assert.Equal(
+            expected,
+            PlaybackSpacebarPolicy.ShouldHandle(
+                key,
+                modifiers,
+                textEntryHasFocus));
+    }
+
     [Fact]
     public void OnlyRecoverableOperationFailuresOfferContinue()
     {
