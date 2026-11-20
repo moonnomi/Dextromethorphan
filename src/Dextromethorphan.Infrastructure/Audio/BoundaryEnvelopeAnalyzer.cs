@@ -10,6 +10,40 @@ internal sealed class BoundaryEnvelopeAnalyzer
     private readonly Dictionary<string, BoundaryEnvelope> _cache = new(StringComparer.OrdinalIgnoreCase);
     private readonly Queue<string> _keys = new();
 
+    internal async Task<TransitionSampleProvider.PreparedCue> PrepareCueAsync(
+        Track incoming, WaveFormat format, double seconds, CancellationToken token)
+    {
+        await _worker.WaitAsync(token).ConfigureAwait(false);
+        try
+        {
+            return await Task.Run(() =>
+            {
+                token.ThrowIfCancellationRequested();
+                var decoded = AudioDecoderFactory.Open(incoming);
+                try
+                {
+                    var reader = decoded.Reader;
+                    if (!reader.CanSeek) throw new NotSupportedException("Incoming decoder cannot seek to the cue.");
+                    reader.CurrentTime = TimeSpan.FromSeconds(seconds);
+                    var actual = reader.CurrentTime.TotalSeconds;
+                    if (Math.Abs(actual - seconds) > .05 || actual >= reader.TotalTime.TotalSeconds)
+                        throw new NotSupportedException("Incoming decoder could not seek accurately to the cue.");
+                    token.ThrowIfCancellationRequested();
+                    return new TransitionSampleProvider.PreparedCue(
+                        AudioDecoderFactory.Normalize(decoded, format), decoded,
+                        AudioDecoderFactory.TotalSamples(decoded, format),
+                        (long)Math.Round(actual * format.SampleRate) * format.Channels);
+                }
+                catch
+                {
+                    decoded.Dispose();
+                    throw;
+                }
+            }, token).ConfigureAwait(false);
+        }
+        finally { _worker.Release(); }
+    }
+
     public async Task<DynamicCrossfadePlan> AnalyzeAsync(Track outgoing, Track incoming, double maximum, CancellationToken token, bool trimSilence = false, bool adaptive = true)
     {
         await _worker.WaitAsync(token).ConfigureAwait(false);
@@ -18,10 +52,11 @@ internal sealed class BoundaryEnvelopeAnalyzer
             return await Task.Run(() =>
             {
                 var boundary = Read(outgoing, token);
-                var incomingBoundary = Read(incoming, token);
                 var trim = trimSilence ? DynamicCrossfadePlanner.TrailingSilenceSeconds(boundary) : 0;
-                if (adaptive)
-                    trim = Math.Max(trim, DynamicCrossfadePlanner.DynamicTailAdvanceSeconds(boundary));
+                if (!adaptive)
+                    return new DynamicCrossfadePlan(maximum, "Regular transition with trailing-silence detection", trim);
+                var incomingBoundary = Read(incoming, token);
+                trim = Math.Max(trim, DynamicCrossfadePlanner.DynamicTailAdvanceSeconds(boundary));
                 if (trim > 0)
                     boundary = boundary with
                     {
@@ -31,7 +66,7 @@ internal sealed class BoundaryEnvelopeAnalyzer
                             ? null
                             : TrimEnd(boundary.TailPeakDb, trim, boundary.WindowSeconds)
                     };
-                var leading = adaptive ? DynamicCrossfadePlanner.LeadingSilenceSeconds(incomingBoundary) : 0;
+                var leading = DynamicCrossfadePlanner.LeadingSilenceSeconds(incomingBoundary);
                 if (leading > 0)
                     incomingBoundary = incomingBoundary with
                     {
@@ -41,8 +76,7 @@ internal sealed class BoundaryEnvelopeAnalyzer
                             ? null
                             : TrimStart(incomingBoundary.HeadPeakDb, leading, incomingBoundary.WindowSeconds)
                     };
-                var plan = adaptive ? DynamicCrossfadePlanner.Plan(boundary, incomingBoundary, maximum)
-                    : new DynamicCrossfadePlan(maximum, "Regular transition with trailing-silence detection");
+                var plan = DynamicCrossfadePlanner.Plan(boundary, incomingBoundary, maximum);
                 return plan with { TrimTrailingSeconds = trim, SkipLeadingSeconds = leading };
             }, token).ConfigureAwait(false);
         }
@@ -71,7 +105,7 @@ internal sealed class BoundaryEnvelopeAnalyzer
             reader.CurrentTime = TimeSpan.FromSeconds(start);
             if (Math.Abs(reader.CurrentTime.TotalSeconds - start) > .01)
                 throw new NotSupportedException("Decoder could not seek accurately");
-            var source = reader.ToSampleProvider();
+            var source = new PcmWaveToSampleProvider(reader, decoded.WaveSubFormat);
             var channels = source.WaveFormat.Channels;
             var rate = source.WaveFormat.SampleRate;
             if (channels is < 1 or > 8 || rate is < 8000 or > 384000)

@@ -55,7 +55,9 @@ public sealed record AudioDiagnostics(
     double ProcessingLatencyMilliseconds = 0,
     string TimelineClock = "Source position",
     AudioOutputMeasurement? OutputMeasurement = null,
-    CrossfadeMeasurement? CrossfadeMeasurement = null);
+    CrossfadeMeasurement? CrossfadeMeasurement = null,
+    long DspClippedSamples = 0,
+    long DspInvalidSamples = 0);
 
 public sealed record AudioOutputMeasurement(long Frames, double Rms, double Peak, long NonFiniteSamples, bool Available);
 public sealed record CrossfadeMeasurement(double OutgoingRms, double IncomingRms, long MixedFrames, bool Overlapping);

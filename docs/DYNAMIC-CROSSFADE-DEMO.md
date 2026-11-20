@@ -56,7 +56,7 @@ Incoming smart cue:
 - Require at least 500 ms of consecutive peak level below -60 dBFS at the file start.
 - Keep 100 ms of preroll before the first detected attack and skip at most 10 seconds.
 - An all-silent analyzed head is preserved because no attack was found.
-- Seeking is installed only before any incoming samples have been consumed. Disabling/replanning dynamic mode restores the incoming decoder to zero.
+- A separate decoder is opened, cued and normalized on the bounded analysis worker. The render thread keeps the original reader and installs the prepared replacement only if the queue revision and both transition deadlines still match. Late, failed or canceled work leaves the fixed transition intact. Disabling/replanning before overlap swaps the original reader back without seeking under the render lock.
 
 The separate **Skip trailing silence** option remains stricter: it needs at least one second below -60 dBFS and retains 200 ms. It works without adaptive duration and never changes files.
 
@@ -68,6 +68,7 @@ The separate **Skip trailing silence** option remains stricter: it needs at leas
 - Search from the maximum duration downward in 50 ms steps. Accept the longest candidate where no more than 10% of windows contain strong content from both tracks.
 - If both boundaries remain strong, use a short 250 ms blend. Invalid or near-silent envelopes fall back to gapless/fixed behavior without throwing into playback.
 - The mixer renders both sources in the same audio callback with linear, equal-power, smoothstep, or custom curves. Active plans and curves are immutable until that overlap finishes.
+- With clipping prevention enabled, both envelopes share a gain cap when their sum exceeds unity. This preserves stereo balance and prevents the two-source boost from hard-clipping in-range PCM. It may lower the middle of equal-power or custom fades. The final sample guard still catches overs caused by source gain or format conversion; this is not a true-peak limiter.
 
 This avoids the earlier false-positive state where samples technically overlapped but the incoming track was still silent or the outgoing music had already ended.
 
@@ -79,11 +80,21 @@ Audio Diagnostics exposes a bounded 30-second graph and numeric measurements for
 - weighted incoming RMS;
 - mixed frame count and overlap state;
 - post-DSP PCM RMS/peak actually submitted to WASAPI; and
-- non-finite sample count.
+- invalid samples and hard clips caught by the DSP guard, plus non-finite samples at the submitted PCM tap.
 
 The `audio-transition` log category records `next-ready`, boundary-plan details, `overlap-started`, `overlap-completed` or `gapless-switch`, and periodic `output-measured` events. These measurements are immediately before the Windows audio engine/driver. They prove what Dextromethorphan submitted, not what an analog DAC emitted.
 
 Enable Settings > Diagnostics > Debug mode for track context actions such as opening the file location, copying the path, probing the decoder, and exporting diagnostics. No raw audio is recorded.
+
+## If playback sounds noisy
+
+Compare the same file at the same timestamp and a matched listening level in another local player on the same device. Then compare **Gapless** with **Dynamic crossfade** on the same pair in Dextromethorphan. For a DSP isolation pass use 1× speed, zero pitch, and ReplayGain **Off** (this now also bypasses its preamp). Keep clipping prevention on.
+
+- Noise heard only at the handoff: check the DSP guard counts, the actual overlap, and the render-deadline count in **Audio Diagnostics**.
+- Noise at the same timestamp in both players: check the source or a shared Windows/device effect. A short decoder probe can report first-second PCM level, near-full-scale samples, and invalid values before DSP, but it does not certify the full file or detect ordinary hiss.
+- Clean app output metrics do not rule out driver effects, Bluetooth behavior, or analog noise. The probe sits before the Windows renderer; [WASAPI shared-mode loopback](https://learn.microsoft.com/windows/win32/coreaudio/loopback-recording) would observe the endpoint mix, and still would not measure the analog signal. No loopback capture is performed here. Sample peaks and reconstructed true peaks are also different; see [EBU Tech 3343](https://tech.ebu.ch/docs/tech/tech3343.pdf).
+
+A generated, in-phase stereo tone pair that hard-clipped with the old mixer now renders sample-for-sample (within 1e-6) with the protection on and zero clipped samples. A unity DSP fixture preserves silence and low-level clean PCM; invalid source values are counted and prevented from reaching DSP output. The default-endpoint fixed and dynamic smoke tests also passed. These results isolate specific player faults, not the cause of noise in any untested recording.
 
 ## Reproducible qualification
 

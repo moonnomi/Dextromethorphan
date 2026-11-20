@@ -88,7 +88,9 @@ public sealed class WasapiAudioEngine : IAudioEngine
                     _callbackTiming.MaximumMilliseconds(timed),
                 Underruns = _callbackTiming.DeadlineMisses(timed),
                 OutputMeasurement = _visualizationTap?.Measurement,
-                CrossfadeMeasurement = _transition?.Measurement
+                CrossfadeMeasurement = _transition?.Measurement,
+                DspClippedSamples = _gain?.ClippedSamples ?? 0,
+                DspInvalidSamples = _gain?.InvalidSamples ?? 0
             };
         }
     }
@@ -508,13 +510,7 @@ public sealed class WasapiAudioEngine : IAudioEngine
                 processed,
                 totalSamples,
                 decoded,
-                ReplayGainCalculator.LinearGain(track, _options),
-                seconds =>
-                {
-                    if (!decoded.Reader.CanSeek) return false;
-                    decoded.Reader.CurrentTime = TimeSpan.FromSeconds(seconds);
-                    return Math.Abs(decoded.Reader.CurrentTime.TotalSeconds - seconds) <= .05;
-                });
+                ReplayGainCalculator.LinearGain(track, _options));
             StartBoundaryAnalysis(track);
         }
         else decoded.Dispose();
@@ -534,11 +530,7 @@ public sealed class WasapiAudioEngine : IAudioEngine
     private void StartBoundaryAnalysis(Track incoming)
     {
         CancelBoundaryAnalysis();
-        if (_transition is { } existing)
-        {
-            existing.CrossfadeSeconds = _options.TransitionMode == TransitionMode.Crossfade ? _options.CrossfadeSeconds : 0;
-            existing.RestoreFullEnding();
-        }
+        _transition?.RestoreFullEnding(_options.TransitionMode == TransitionMode.Crossfade ? _options.CrossfadeSeconds : 0);
         var trim = _options.CrossfadeShape.SkipTrailingSilence;
         var adaptive = _options.CrossfadeShape.DynamicEnabled && _options.TransitionMode == TransitionMode.Crossfade && _options.CrossfadeSeconds > 0;
         if (!adaptive && !trim) { _dynamicStatus = "Boundary analysis: off"; return; }
@@ -553,25 +545,30 @@ public sealed class WasapiAudioEngine : IAudioEngine
         var token = _boundaryCancellation.Token;
         _boundaryToken = token;
         _dynamicStatus = "Dynamic demo: analyzing boundaries; regular crossfade remains ready";
-        _ = ApplyBoundaryPlanAsync(outgoing, incoming, pipeline, _options.TransitionMode == TransitionMode.Crossfade ? _options.CrossfadeSeconds : 0, token, trim, adaptive);
+        _ = ApplyBoundaryPlanAsync(outgoing, incoming, pipeline, pipeline.QueueRevision, _options.TransitionMode == TransitionMode.Crossfade ? _options.CrossfadeSeconds : 0, token, trim, adaptive);
     }
 
-    private async Task ApplyBoundaryPlanAsync(Track outgoing, Track incoming, TransitionSampleProvider pipeline, double maximum, CancellationToken token, bool trim, bool adaptive)
+    private async Task ApplyBoundaryPlanAsync(Track outgoing, Track incoming, TransitionSampleProvider pipeline, long revision, double maximum, CancellationToken token, bool trim, bool adaptive)
     {
+        TransitionSampleProvider.PreparedCue? prepared = null;
         try
         {
             var plan = await _boundaryAnalyzer.AnalyzeAsync(outgoing, incoming, maximum, token, trim, adaptive).ConfigureAwait(false);
+            if (plan.SkipLeadingSeconds > 0)
+                prepared = await _boundaryAnalyzer.PrepareCueAsync(incoming, pipeline.WaveFormat, plan.SkipLeadingSeconds, token).ConfigureAwait(false);
             await _gate.WaitAsync(token).ConfigureAwait(false);
             try
             {
                 token.ThrowIfCancellationRequested();
                 if (!ReferenceEquals(_transition, pipeline) || !ReferenceEquals(_track, outgoing)
-                    || !ReferenceEquals(_nextTrack, incoming)) return;
-                if (pipeline.TrySetPlannedCrossfade(
+                    || !ReferenceEquals(_nextTrack, incoming) || _boundaryToken != token) return;
+                if (pipeline.TryInstallPlan(
+                        revision,
                         plan.Seconds,
                         plan.TrimTrailingSeconds,
-                        plan.SkipLeadingSeconds))
+                        prepared))
                 {
+                    prepared = null; // owned by the transition from here
                     _dynamicOverlap = plan.Seconds;
                     _dynamicStatus = $"Boundary plan: {plan.Seconds:0.##}s overlap | {plan.TrimTrailingSeconds:0.##}s outgoing tail advanced | {plan.SkipLeadingSeconds:0.##}s incoming silence skipped | {plan.Reason}";
                 }
@@ -591,6 +588,7 @@ public sealed class WasapiAudioEngine : IAudioEngine
                     : $"Dynamic demo: regular crossfade fallback ({error.GetType().Name})";
             LogTransition("boundary-analysis-ended", new Dictionary<string, object?> { ["errorType"] = error.GetType().Name, ["requestCancelled"] = token.IsCancellationRequested });
         }
+        finally { prepared?.Owner?.Dispose(); }
     }
 
     private EffectiveOutput ResolveEffectiveOutput(WaveFormat format)
@@ -725,6 +723,7 @@ public sealed class WasapiAudioEngine : IAudioEngine
         {
             _transition.CrossfadeSeconds = _options.TransitionMode == TransitionMode.Crossfade ? (_dynamicOverlap ?? _options.CrossfadeSeconds) : 0;
             _transition.Shape = _options.CrossfadeShape;
+            _transition.ProtectMixHeadroom = _options.PreventClipping;
         }
         if (_gain is not null) { _gain.PreventClipping = _options.PreventClipping; UpdateGain(); }
         if (_fade is not null) { _fade.FadeInSeconds = Math.Clamp(_options.FadeInSeconds, 0, 10); _fade.FadeOutSeconds = Math.Clamp(_options.FadeOutSeconds, 0, 10); }
@@ -1023,6 +1022,8 @@ public sealed class WasapiAudioEngine : IAudioEngine
                 {
                     ["submittedFrames"] = output.Frames, ["outputRms"] = output.Rms,
                     ["outputPeak"] = output.Peak, ["nonFiniteSamples"] = output.NonFiniteSamples,
+                    ["dspClippedSamples"] = snapshot.Diagnostics.DspClippedSamples,
+                    ["dspInvalidSamples"] = snapshot.Diagnostics.DspInvalidSamples,
                     ["outgoingRms"] = mixed?.OutgoingRms, ["incomingRms"] = mixed?.IncomingRms,
                     ["mixedFrames"] = mixed?.MixedFrames, ["overlapping"] = mixed?.Overlapping,
                     ["sampleRate"] = snapshot.Diagnostics.OutputFormat?.SampleRate

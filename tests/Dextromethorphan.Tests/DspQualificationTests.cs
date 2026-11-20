@@ -119,25 +119,20 @@ public sealed class DspQualificationTests
     [Fact]
     public void DynamicPlanUsesOutgoingAndIncomingCuePointsWithoutEditingSources()
     {
-        var incoming = new SeekableSampleProvider(
-            Enumerable.Repeat(0f, 4).Concat(Enumerable.Repeat(.8f, 8)).ToArray(),
-            4,
-            1);
+        var incoming = Enumerable.Repeat(0f, 4).Concat(Enumerable.Repeat(.8f, 8)).ToArray();
         using var transition = new TransitionSampleProvider(
             new ChunkedSampleProvider(Enumerable.Repeat(.4f, 16).ToArray(), 4, 1, 3),
             16,
             crossfadeSeconds: 1)
         { Shape = new CrossfadeShape { Curve = CrossfadeCurve.Linear } };
-        transition.QueueNext(
-            incoming,
-            12,
-            trySeek: seconds => incoming.TrySeek(seconds));
+        transition.QueueNext(new ChunkedSampleProvider(incoming, 4, 1, 3), 12);
 
-        Assert.True(transition.TrySetPlannedCrossfade(1, trimTrailingSeconds: 2, skipLeadingSeconds: 1));
+        var cue = new TransitionSampleProvider.PreparedCue(
+            new ChunkedSampleProvider(incoming[4..], 4, 1, 3), null, 12, 4);
+        Assert.True(transition.TryInstallPlan(transition.QueueRevision, 1, 2, cue));
         var output = Drain(transition, [3, 5, 2]);
 
         Assert.Equal(12, output.Length);
-        Assert.Equal(4, incoming.InitialSeekSamples);
         Assert.Equal(.4f, output[0]);
         Assert.Equal(.8f, output[^1]);
         Assert.DoesNotContain(output, sample => sample == 0);
@@ -147,22 +142,93 @@ public sealed class DspQualificationTests
     [Fact]
     public void DisablingDynamicPlanRestoresIncomingFileStart()
     {
-        var incoming = new SeekableSampleProvider(
-            Enumerable.Repeat(0f, 4).Concat(Enumerable.Repeat(.8f, 8)).ToArray(),
-            4,
-            1);
+        var incoming = Enumerable.Repeat(0f, 4).Concat(Enumerable.Repeat(.8f, 8)).ToArray();
         using var transition = new TransitionSampleProvider(
             new ChunkedSampleProvider(Enumerable.Repeat(.4f, 16).ToArray(), 4, 1, 3),
             16,
             crossfadeSeconds: 1);
-        transition.QueueNext(incoming, 12, trySeek: incoming.TrySeek);
-        Assert.True(transition.TrySetPlannedCrossfade(1, trimTrailingSeconds: 1, skipLeadingSeconds: 1));
+        transition.QueueNext(new ChunkedSampleProvider(incoming, 4, 1, 3), 12);
+        var cue = new TransitionSampleProvider.PreparedCue(
+            new ChunkedSampleProvider(incoming[4..], 4, 1, 3), null, 12, 4);
+        Assert.True(transition.TryInstallPlan(transition.QueueRevision, 1, 1, cue));
 
-        transition.RestoreFullEnding();
+        transition.RestoreFullEnding(fixedSeconds: 0);
         var output = Drain(transition, [3, 5, 2]);
 
-        Assert.Equal(0, incoming.InitialSeekSamples);
-        Assert.Equal(24, output.Length);
+        Assert.Equal(28, output.Length);
+        Assert.Equal(incoming, output[16..]);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void LateOrSupersededCueLeavesTheCurrentQueuedReaderUntouched(bool replaceQueue)
+    {
+        var outgoing = Enumerable.Repeat(.2f, 16).ToArray();
+        using var transition = new TransitionSampleProvider(new ChunkedSampleProvider(outgoing, 4, 1, 4), 16);
+        var incoming = new[] { .3f, .4f, .5f, .6f };
+        transition.QueueNext(new ChunkedSampleProvider(incoming, 4, 1, 4), 4);
+        var revision = transition.QueueRevision;
+        if (replaceQueue)
+        {
+            incoming = [.7f, .8f, .9f, 1f];
+            transition.QueueNext(new ChunkedSampleProvider(incoming, 4, 1, 4), 4);
+        }
+        else Assert.Equal(12, transition.Read(new float[12], 0, 12));
+        var cue = new TransitionSampleProvider.PreparedCue(
+            new ChunkedSampleProvider([.95f, .95f], 4, 1, 4), null, 4, 2);
+
+        Assert.False(transition.TryInstallPlan(revision, 1, 1, cue));
+        transition.CrossfadeSeconds = 0;
+        Assert.Equal(incoming, Drain(transition, [3, 5, 2])[^4..]);
+    }
+
+    [Fact]
+    public void CorrelatedLoudCleanTonesDoNotClipDuringProtectedCrossfade()
+    {
+        const int rate = 48_000;
+        const int trackFrames = 4800;
+        var clean = Enumerable.Range(0, trackFrames)
+            .SelectMany(frame =>
+            {
+                var sine = (float)Math.Sin(frame * Math.Tau / 48);
+                return new[] { .98f * sine, -.35f * sine };
+            })
+            .ToArray();
+        float[] Render(bool protectedMix, out long clipped)
+        {
+            using var transition = new TransitionSampleProvider(
+                new ChunkedSampleProvider(clean, rate, 2, 512), clean.Length, .05)
+            { ProtectMixHeadroom = protectedMix };
+            transition.QueueNext(new ChunkedSampleProvider(clean, rate, 2, 512), clean.Length);
+            var guard = new GainLimiterSampleProvider(transition);
+            var output = Drain(guard, [512, 178, 1800]);
+            clipped = guard.ClippedSamples;
+            return output;
+        }
+
+        Render(false, out var before);
+        var after = Render(true, out var clipped);
+        Assert.True(before > 0);
+        Assert.Equal(0, clipped);
+        Assert.Equal(14_400, after.Length);
+        for (var index = 0; index < after.Length; index++)
+            Assert.InRange(Math.Abs(after[index] - clean[index % clean.Length]), 0, 1e-6);
+    }
+
+    [Fact]
+    public void ShorterCueCanInstallAfterTheTrimmedEndEntersTheOldFadeWindow()
+    {
+        var outgoing = Enumerable.Repeat(.2f, 40).ToArray();
+        var incoming = Enumerable.Repeat(.3f, 40).ToArray();
+        using var transition = new TransitionSampleProvider(
+            new ChunkedSampleProvider(outgoing, 4, 1, 8), 40, crossfadeSeconds: 4);
+        transition.QueueNext(new ChunkedSampleProvider(incoming, 4, 1, 8), 40);
+        Assert.Equal(20, transition.Read(new float[20], 0, 20));
+
+        Assert.True(transition.TrySetPlannedCrossfade(1, trimTrailingSeconds: 2));
+        Assert.Equal(48, Drain(transition, [11]).Length);
+        Assert.Equal(1, transition.LastTransitionOverlapSeconds);
     }
 
     [Fact]
@@ -413,33 +479,4 @@ public sealed class DspQualificationTests
         }
     }
 
-    private sealed class SeekableSampleProvider(
-        float[] samples,
-        int sampleRate,
-        int channels) : ISampleProvider
-    {
-        private int _position;
-        public int InitialSeekSamples { get; private set; }
-        public WaveFormat WaveFormat { get; } =
-            WaveFormat.CreateIeeeFloatWaveFormat(sampleRate, channels);
-
-        public bool TrySeek(double seconds)
-        {
-            var target = (int)Math.Round(seconds * sampleRate * channels);
-            if (target < 0 || target >= samples.Length) return false;
-            _position = target;
-            InitialSeekSamples = target;
-            return true;
-        }
-
-        public int Read(float[] buffer, int offset, int count)
-        {
-            var available = Math.Min(count, samples.Length - _position);
-            available -= available % channels;
-            if (available <= 0) return 0;
-            Array.Copy(samples, _position, buffer, offset, available);
-            _position += available;
-            return available;
-        }
-    }
 }

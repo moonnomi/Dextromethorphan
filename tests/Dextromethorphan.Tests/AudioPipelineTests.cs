@@ -182,6 +182,29 @@ public sealed class AudioPipelineTests
         Assert.Equal(0.5f, output[0]);
         Assert.Equal(-1f, output[1]);
         Assert.Equal(1.5, provider.Peak);
+        Assert.Equal(1, provider.ClippedSamples);
+    }
+
+    [Fact]
+    public void UnityDspPreservesCleanSignalAndSilenceAndCountsInvalidSamples()
+    {
+        float[] clean = [0, 0, .000001f, -.000001f, .25f, -.9f, float.NaN, float.PositiveInfinity];
+        using var transition = new TransitionSampleProvider(new ArraySampleProvider(clean, 48_000, 2), clean.Length);
+        var guard = new GainLimiterSampleProvider(transition);
+        var output = Drain(guard);
+
+        Assert.Equal(clean[..6], output[..6]);
+        Assert.Equal(new[] { 0f, 0f }, output[6..]);
+        Assert.Equal(2, guard.InvalidSamples);
+        Assert.Equal(0, guard.ClippedSamples);
+    }
+
+    [Fact]
+    public void ReplayGainOffIgnoresTagsAndPreampOnTheDspPath()
+    {
+        var tagged = NewTrack() with { ReplayGainTrackDb = 10, ReplayPeak = .9 };
+        Assert.Equal(1, ReplayGainCalculator.LinearGain(tagged,
+            new AudioPlaybackOptions { ReplayGainMode = ReplayGainMode.Off, ReplayGainPreampDb = 8 }));
     }
 
     [Fact]

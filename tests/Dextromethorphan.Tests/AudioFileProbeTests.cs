@@ -19,6 +19,10 @@ public sealed class AudioFileProbeTests
             Assert.True(result.Succeeded, result.Error);
             Assert.True(result.HeadBytes > 0);
             Assert.True(result.TailBytes > 0);
+            Assert.NotNull(result.SourcePcm);
+            Assert.Equal(8000, result.SourcePcm.Samples);
+            Assert.Equal(0, result.SourcePcm.Peak);
+            Assert.Equal(0, result.SourcePcm.NonFiniteSamples);
             Assert.Equal(before, await File.ReadAllBytesAsync(path, TestContext.Current.CancellationToken));
         }
         finally { File.Delete(path); }

@@ -82,6 +82,7 @@ public sealed class OutputProbeGraph : FrameworkElement
             dc.DrawGeometry(null, new Pen(accent, 1.5), geometry);
         }
         Label($"Submitted: {output.Frames:N0} frames · peak {output.Peak:0.0000}", 0, 256, text);
-        Label($"Non-finite samples: {output.NonFiniteSamples:N0} · scale −60 to 0 dBFS", 0, 276, muted);
+        Label($"DSP guard: {Diagnostics.DspClippedSamples:N0} clipped · {Diagnostics.DspInvalidSamples:N0} invalid", 0, 276, muted);
+        Label($"Non-finite at output: {output.NonFiniteSamples:N0} · −60 to 0 dBFS", 0, 295, muted);
     }
 }

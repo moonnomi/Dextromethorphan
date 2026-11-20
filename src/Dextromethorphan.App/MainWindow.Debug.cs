@@ -82,7 +82,7 @@ public partial class MainWindow
             text.Text = JsonSerializer.Serialize(new
             {
                 capturedAt = DateTimeOffset.Now,
-                scope = "Read-only metadata and short head/tail decoder test. Not a full-file integrity or hardware-output test.",
+                scope = "Read-only head/tail decoder test and first second of PCM measured before DSP when supported. Full-scale samples alone do not prove clipping. No audio is recorded.",
                 track.Id, track.Title, track.Artist, track.Album, track.Codec, track.SampleRate, track.BitsPerSample,
                 track.Channels, track.Duration, track.EffectiveMediaPath, track.IsCueTrack, track.SegmentStart,
                 track.SegmentEnd, track.ReplayGainTrackDb, track.ReplayGainAlbumDb, track.ReplayPeak,

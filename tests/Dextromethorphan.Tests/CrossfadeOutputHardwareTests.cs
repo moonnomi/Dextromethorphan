@@ -76,7 +76,7 @@ public sealed class CrossfadeOutputHardwareTests
                    && DateTime.UtcNow < deadline)
                 await Task.Delay(25, token);
             Assert.Contains("outgoing tail advanced", engine.Diagnostics!.Reason);
-            Assert.Contains("incoming silence skipped", engine.Diagnostics.Reason);
+            Assert.Contains("0.5s incoming silence skipped", engine.Diagnostics.Reason.Replace(',', '.'));
 
             await engine.PlayAsync(token);
             Assert.True(await completed.Task.WaitAsync(TimeSpan.FromSeconds(8), token));
@@ -84,6 +84,8 @@ public sealed class CrossfadeOutputHardwareTests
             Assert.True(engine.Diagnostics!.CrossfadeMeasurement!.MixedFrames > 0);
             Assert.True(engine.Diagnostics.OutputMeasurement!.Frames > 0);
             Assert.Equal(0, engine.Diagnostics.OutputMeasurement.NonFiniteSamples);
+            Assert.Equal(0, engine.Diagnostics.DspClippedSamples);
+            Assert.Equal(0, engine.Diagnostics.DspInvalidSamples);
         }
         finally { Directory.Delete(root, true); }
     }

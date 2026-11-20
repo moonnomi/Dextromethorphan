@@ -11,6 +11,9 @@ internal sealed class AudioVisualizationTapWaveProvider : IWaveProvider
 {
     private const int RingSize = 8192;
     private const int FftSize = 2048;
+    private static readonly double[] Window = Enumerable.Range(0, FftSize)
+        .Select(i => .5 - .5 * Math.Cos(2 * Math.PI * i / (FftSize - 1)))
+        .ToArray();
     private readonly IWaveProvider _source;
     private readonly bool _canAnalyze;
     private readonly float[] _ring = new float[RingSize];
@@ -198,7 +201,7 @@ internal sealed class AudioVisualizationTapWaveProvider : IWaveProvider
     private void ApplyWindow()
     {
         for (var i = 0; i < FftSize; i++)
-            _real[i] *= .5 - .5 * Math.Cos(2 * Math.PI * i / (FftSize - 1));
+            _real[i] *= Window[i];
     }
 
     private void Transform()

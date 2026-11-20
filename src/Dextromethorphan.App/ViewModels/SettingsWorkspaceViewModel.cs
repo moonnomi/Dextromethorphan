@@ -11,6 +11,9 @@ using Dextromethorphan.Infrastructure.Storage;
 
 namespace Dextromethorphan.App.ViewModels;
 
+public enum TransitionChoice { Gapless, Crossfade, DynamicCrossfade }
+public sealed record TransitionChoiceOption(TransitionChoice Value, string Label);
+
 /// <summary>
 /// Owns the Settings-window editing session. Visual preferences are previewed
 /// live; signal-path, metadata, shortcut, and per-view changes remain drafts
@@ -53,11 +56,6 @@ public sealed class SettingsWorkspaceViewModel : ObservableObject
         get => _crossfadeShape.SkipTrailingSilence;
         set => SetCrossfadeShape(_crossfadeShape with { SkipTrailingSilence = value });
     }
-    public bool DynamicCrossfadeEnabled
-    {
-        get => _crossfadeShape.DynamicEnabled;
-        set => SetCrossfadeShape(_crossfadeShape with { DynamicEnabled = value });
-    }
     public CrossfadeCurve CrossfadeCurve
     {
         get => _crossfadeShape.Curve;
@@ -79,7 +77,7 @@ public sealed class SettingsWorkspaceViewModel : ObservableObject
         Raise(nameof(CrossfadeCurve));
         Raise(nameof(CrossfadeIncomingPower));
         Raise(nameof(CrossfadeOutgoingPower));
-        Raise(nameof(DynamicCrossfadeEnabled));
+        Raise(nameof(SelectedTransition));
         Raise(nameof(SkipTrailingSilence));
     }
     private double _crossfadeSeconds;
@@ -137,7 +135,12 @@ public sealed class SettingsWorkspaceViewModel : ObservableObject
 
     public IReadOnlyList<string> ThemeOptions { get; } = ["Dark", "Light", "Amoled"];
     public IReadOnlyList<string> FontFamilies { get; }
-    public IReadOnlyList<TransitionMode> TransitionModes { get; } = Enum.GetValues<TransitionMode>();
+    public IReadOnlyList<TransitionChoiceOption> TransitionChoices { get; } =
+    [
+        new(TransitionChoice.Gapless, "Gapless (no overlap)"),
+        new(TransitionChoice.Crossfade, "Fixed crossfade"),
+        new(TransitionChoice.DynamicCrossfade, "Dynamic crossfade")
+    ];
     public IReadOnlyList<ReplayGainMode> ReplayGainModes { get; } = Enum.GetValues<ReplayGainMode>();
     public IReadOnlyList<MetadataWriteMode> MetadataWriteModes { get; } = Enum.GetValues<MetadataWriteMode>();
     public IReadOnlyList<LibraryDensity> DensityOptions { get; } = Enum.GetValues<LibraryDensity>();
@@ -288,12 +291,37 @@ public sealed class SettingsWorkspaceViewModel : ObservableObject
         }
     }
 
-    public TransitionMode TransitionMode { get => _transitionMode; set { if (SetPlayback(ref _transitionMode, value)) Raise(nameof(TransitionSummary)); } }
-    public double CrossfadeSeconds { get => _crossfadeSeconds; set { if (SetPlayback(ref _crossfadeSeconds, Clamp(value, 0, 10, 0))) Raise(nameof(TransitionSummary)); } }
-    public string TransitionSummary => TransitionMode == TransitionMode.Gapless
-        ? "Gapless selected — automatic crossfade is off. The duration below is saved for Crossfade mode."
-        : CrossfadeSeconds <= 0 ? "Crossfade duration is zero — increase it to overlap queued tracks."
-        : $"Automatic crossfade: up to {CrossfadeSeconds:0.##} seconds between queued tracks. Pressing Next starts the next track immediately. Output profiles can override duration.";
+    public TransitionChoice SelectedTransition
+    {
+        get => _transitionMode == TransitionMode.Gapless
+            ? TransitionChoice.Gapless
+            : _crossfadeShape.DynamicEnabled ? TransitionChoice.DynamicCrossfade : TransitionChoice.Crossfade;
+        set
+        {
+            var mode = value == TransitionChoice.Gapless ? TransitionMode.Gapless : TransitionMode.Crossfade;
+            var dynamic = value == TransitionChoice.DynamicCrossfade;
+            if (_transitionMode == mode && _crossfadeShape.DynamicEnabled == dynamic) return;
+            // Update both persisted fields before notifying the ComboBox or dirty state bindings.
+            _transitionMode = mode;
+            _crossfadeShape = _crossfadeShape with { DynamicEnabled = dynamic };
+            if (mode == TransitionMode.Crossfade && _crossfadeSeconds <= 0) _crossfadeSeconds = 6;
+            PlaybackStatus = "Playback changes are waiting to be applied.";
+            Raise(nameof(SelectedTransition));
+            Raise(nameof(CrossfadeShape));
+            Raise(nameof(MinimumCrossfadeSeconds));
+            Raise(nameof(CrossfadeSeconds));
+            Raise(nameof(TransitionSummary));
+            RaiseDirtyState();
+        }
+    }
+    public double MinimumCrossfadeSeconds => _transitionMode == TransitionMode.Crossfade ? .25 : 0;
+    public double CrossfadeSeconds { get => _crossfadeSeconds; set { if (SetPlayback(ref _crossfadeSeconds, Clamp(value, MinimumCrossfadeSeconds, 10, 6))) Raise(nameof(TransitionSummary)); } }
+    public string TransitionSummary => _transitionMode == TransitionMode.Gapless
+        ? "Gapless plays tracks back to back. Select a crossfade mode to hear an overlap."
+        : CrossfadeSeconds <= 0 ? "Crossfade duration is zero. Set a duration above zero to overlap tracks."
+        : _crossfadeShape.DynamicEnabled
+            ? $"Dynamic crossfade uses up to {CrossfadeSeconds:0.##} seconds. If analysis is unavailable, fixed crossfade takes over."
+            : $"Fixed crossfade overlaps queued tracks for up to {CrossfadeSeconds:0.##} seconds.";
     public double FadeInSeconds { get => _fadeInSeconds; set => SetPlayback(ref _fadeInSeconds, Clamp(value, 0, 10, 0)); }
     public double FadeOutSeconds { get => _fadeOutSeconds; set => SetPlayback(ref _fadeOutSeconds, Clamp(value, 0, 10, 0)); }
     public ReplayGainMode ReplayGainMode { get => _replayGainMode; set => SetPlayback(ref _replayGainMode, value); }
@@ -725,7 +753,7 @@ public sealed class SettingsWorkspaceViewModel : ObservableObject
         ResumeTrackBookmarks,
         StopAfterCurrent,
         StopAfterQueue,
-        TransitionMode,
+        _transitionMode,
         CrossfadeSeconds,
         CrossfadeShape,
         FadeInSeconds,
@@ -803,9 +831,8 @@ public sealed class SettingsWorkspaceViewModel : ObservableObject
     private static readonly string[] PlaybackPropertyNames =
     [
         nameof(ResumeOnStartup), nameof(ResumeTrackBookmarks), nameof(StopAfterCurrent),
-        nameof(StopAfterQueue), nameof(TransitionMode), nameof(CrossfadeSeconds),
+        nameof(StopAfterQueue), nameof(SelectedTransition), nameof(CrossfadeSeconds), nameof(MinimumCrossfadeSeconds),
         nameof(CrossfadeShape), nameof(CrossfadeCurve), nameof(CrossfadeIncomingPower), nameof(CrossfadeOutgoingPower),
-        nameof(DynamicCrossfadeEnabled),
         nameof(TransitionSummary),
         nameof(SkipTrailingSilence),
         nameof(FadeInSeconds), nameof(FadeOutSeconds), nameof(ReplayGainMode),
