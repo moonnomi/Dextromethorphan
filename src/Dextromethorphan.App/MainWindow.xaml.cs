@@ -35,6 +35,8 @@ public partial class MainWindow : Window
     private bool _isVolumeDragging;
     private SettingsWindow? _settingsWindow;
     private CancellationTokenSource? _lyricScrollCancellation;
+    private bool _lyricsViewNeedsReset;
+    private bool _lyricScrollPending;
     private Point _queueDragStart;
     private Point _queueDragGrip;
     private QueueEntryViewModel? _queuePointerEntry;
@@ -68,11 +70,13 @@ public partial class MainWindow : Window
     private CancellationTokenSource? _sidebarPageCancellation;
     private CancellationTokenSource? _trackPageCancellation;
     private int _viewTransitionAnimationVersion;
+    private bool _viewTransitionPending;
+    private bool _responsiveTransitionPending;
     private readonly DispatcherTimer _idleCleanupTimer;
     private DateTimeOffset _lastInteraction = DateTimeOffset.UtcNow;
     private DateTimeOffset _lastIdleCleanup = DateTimeOffset.MinValue;
     private bool _idleCleanupRunning;
-    private EventHandler? _pendingGalleryScrollReapplication;
+    private EventHandler? _pendingScrollReapplication;
     private bool _isFullScreen;
     private bool _fullScreenTransitionRunning;
     private Rect _fullScreenRestoreBounds;
@@ -130,6 +134,11 @@ public partial class MainWindow : Window
         ViewModel.MetadataEditRequested += ViewModel_MetadataEditRequested;
         ViewModel.PlaylistEditRequested += ViewModel_PlaylistEditRequested;
         ViewModel.SearchFocusRequested += ViewModel_SearchFocusRequested;
+        LyricsList.IsVisibleChanged += (_, args) =>
+        {
+            if (args.NewValue is true) QueueLyricScroll();
+            else CancelLyricScroll();
+        };
         AddHandler(ContextMenuService.ContextMenuOpeningEvent, new ContextMenuEventHandler(ContextMenu_Opening));
         PreviewMouseMove += RecordUserInteraction;
         PreviewMouseWheel += RecordUserInteraction;
@@ -583,6 +592,34 @@ public partial class MainWindow : Window
         _groupCardDragStarted = false;
     }
 
+    private void GalleryContextMenu_Opened(object sender, RoutedEventArgs e)
+    {
+        if (sender is not ContextMenu { PlacementTarget: FrameworkElement { DataContext: LibraryCardViewModel card } } menu)
+            return;
+        foreach (var item in menu.Items.OfType<MenuItem>())
+        {
+            item.CommandParameter = card;
+            item.Command = (item.Tag as string) switch
+            {
+                "Open" => ViewModel.SelectGroupCommand,
+                "Play" => ViewModel.PlayGroupCommand,
+                "Next" => ViewModel.PlayGroupNextCommand,
+                "Enqueue" => ViewModel.AddGroupToQueueCommand,
+                _ => null
+            };
+        }
+    }
+
+    private void GalleryContextMenu_Closed(object sender, RoutedEventArgs e)
+    {
+        if (sender is not ContextMenu menu) return;
+        foreach (var item in menu.Items.OfType<MenuItem>())
+        {
+            item.Command = null;
+            item.CommandParameter = null;
+        }
+    }
+
     private void GroupCard_PreviewMouseMove(object sender, MouseEventArgs e)
     {
         if (sender is not FrameworkElement element || element.DataContext is not LibraryCardViewModel card)
@@ -925,25 +962,42 @@ public partial class MainWindow : Window
             _overflowMissingFilesItem.IsEnabled = ViewModel.HasMissingTracks;
         if (e.PropertyName == nameof(MainViewModel.HasLyrics))
         {
-            Dispatcher.BeginInvoke(ResetLyricsView, DispatcherPriority.Loaded);
+            _lyricsViewNeedsReset = true;
+            QueueLyricScroll();
             return;
         }
         if (e.PropertyName == nameof(MainViewModel.ActiveLyricLine))
         {
-            Dispatcher.BeginInvoke(() => ScrollToActiveLyric(ViewModel.ActiveLyricLine), DispatcherPriority.Loaded);
+            QueueLyricScroll();
             return;
         }
         if (e.PropertyName is nameof(MainViewModel.CurrentView) or nameof(MainViewModel.IsCollectionDetailOpen))
         {
-            if (e.PropertyName == nameof(MainViewModel.IsCollectionDetailOpen))
-                ApplyResponsiveShellLayout();
-            Dispatcher.BeginInvoke(AnimateViewTransition, DispatcherPriority.Render);
-            if (_diagnostics.Enabled)
-                _ = RecordViewRenderAsync(Stopwatch.GetTimestamp(), ViewModel.CurrentView, ViewModel.IsCollectionDetailOpen);
+            _responsiveTransitionPending |= e.PropertyName == nameof(MainViewModel.IsCollectionDetailOpen);
+            ScheduleViewTransition();
         }
         if (e.PropertyName is nameof(MainViewModel.PrimaryViewStateKey) or nameof(MainViewModel.ContentViewStateKey)
             or nameof(MainViewModel.CurrentView) or nameof(MainViewModel.IsCollectionDetailOpen))
             ScheduleScrollStateRestore();
+    }
+
+    private void ScheduleViewTransition()
+    {
+        if (_viewTransitionPending) return;
+        _viewTransitionPending = true;
+        var started = _diagnostics.Enabled ? Stopwatch.GetTimestamp() : 0;
+        Dispatcher.BeginInvoke(() =>
+        {
+            _viewTransitionPending = false;
+            if (_responsiveTransitionPending)
+            {
+                _responsiveTransitionPending = false;
+                ApplyResponsiveShellLayout();
+            }
+            AnimateViewTransition();
+            if (started != 0)
+                _ = RecordViewRenderAsync(started, ViewModel.CurrentView, ViewModel.IsCollectionDetailOpen);
+        }, DispatcherPriority.Render);
     }
 
     private void ViewModelOnNavigationStarting(object? sender, EventArgs e) =>
@@ -967,21 +1021,55 @@ public partial class MainWindow : Window
                 ViewModel.PrimaryViewStateKey,
                 sidebarViewer.VerticalOffset,
                 ViewModel.SidebarCards.Count);
+        if (VisibleTrackList is { } trackList
+            && FindVisualChild<ScrollViewer>(trackList) is { } trackViewer)
+        {
+            var key = ViewModel.ContentViewStateKey;
+            var count = ViewModel.BrowseTracks.Count;
+            if (TryGetViewportAnchor(trackList, trackViewer, out var anchor))
+                _viewStates.Capture(key, trackViewer.VerticalOffset, count, anchor.RowIndex, anchor.WithinRowOffset);
+            else
+                _viewStates.Capture(key, trackViewer.VerticalOffset, count);
+        }
     }
+
+    private ListBox? VisibleTrackList => CollectionTrackList.IsVisible ? CollectionTrackList.List
+        : SongsTrackList.IsVisible ? SongsTrackList.List
+        : SidebarTrackList.IsVisible ? SidebarTrackList.List : null;
 
     private void ResetLyricsView()
     {
-        _lyricScrollCancellation?.Cancel();
+        CancelLyricScroll();
         if (ViewModel.Lyrics.FirstOrDefault() is { } first) LyricsList.ScrollIntoView(first);
         LyricsList.UpdateLayout();
         FindVisualChild<ScrollViewer>(LyricsList)?.ScrollToTop();
     }
 
+    private void QueueLyricScroll()
+    {
+        if (_allowClose || _lyricScrollPending || !LyricsList.IsVisible) return;
+        _lyricScrollPending = true;
+        Dispatcher.BeginInvoke(() =>
+        {
+            _lyricScrollPending = false;
+            if (_allowClose || !LyricsList.IsVisible) return;
+            if (_lyricsViewNeedsReset)
+            {
+                _lyricsViewNeedsReset = false;
+                ResetLyricsView();
+            }
+            ScrollToActiveLyric(ViewModel.ActiveLyricLine);
+        }, DispatcherPriority.Loaded);
+    }
+
     private async void ScrollToActiveLyric(LyricLineViewModel? line)
     {
-        if (line is null || !IsLoaded) return;
-        _lyricScrollCancellation?.Cancel();
-        _lyricScrollCancellation?.Dispose();
+        if (line is null || !IsLoaded || !LyricsList.IsVisible)
+        {
+            CancelLyricScroll();
+            return;
+        }
+        CancelLyricScroll();
         _lyricScrollCancellation = new CancellationTokenSource();
         var token = _lyricScrollCancellation.Token;
         try
@@ -991,9 +1079,12 @@ public partial class MainWindow : Window
             if (LyricsList.ItemContainerGenerator.ContainerFromItem(line) is not FrameworkElement container) return;
             var scroller = FindVisualChild<ScrollViewer>(LyricsList);
             if (scroller is null || scroller.ViewportHeight <= 0) return;
-            var center = container.TranslatePoint(new Point(0, container.ActualHeight / 2), scroller).Y;
+            FrameworkElement viewport = FindVisualChild<ScrollContentPresenter>(scroller) ?? (FrameworkElement)scroller;
+            if (viewport.ActualHeight <= 0) return;
+            var center = container.TranslatePoint(new Point(0, container.ActualHeight / 2), viewport).Y;
             var start = scroller.VerticalOffset;
-            var target = Math.Clamp(start + center - (scroller.ViewportHeight / 2), 0, scroller.ScrollableHeight);
+            var scrollUnitsPerPixel = scroller.ViewportHeight / viewport.ActualHeight;
+            var target = Math.Clamp(start + (center - viewport.ActualHeight / 2) * scrollUnitsPerPixel, 0, scroller.ScrollableHeight);
             if (!MotionPolicy.IsEnabled(ViewModel.AnimationsEnabled))
             {
                 scroller.ScrollToVerticalOffset(target);
@@ -1014,6 +1105,14 @@ public partial class MainWindow : Window
         catch (OperationCanceledException) { }
     }
 
+    private void CancelLyricScroll()
+    {
+        var previous = _lyricScrollCancellation;
+        _lyricScrollCancellation = null;
+        previous?.Cancel();
+        previous?.Dispose();
+    }
+
     private static T? FindVisualChild<T>(DependencyObject parent) where T : DependencyObject
     {
         for (var i = 0; i < VisualTreeHelper.GetChildrenCount(parent); i++)
@@ -1032,40 +1131,23 @@ public partial class MainWindow : Window
     {
         var animationVersion = ++_viewTransitionAnimationVersion;
         if (!MotionPolicy.IsEnabled(ViewModel.AnimationsEnabled)
-            || StartupOverlay.Visibility == Visibility.Visible)
+            || StartupOverlay.Visibility == Visibility.Visible
+            || ViewModel.IsGroupView
+            || ViewTransitionHost.RenderTransform is not TranslateTransform transform)
         {
             ReleaseViewTransitionAnimations(animationVersion);
-            ViewTransitionHost.Opacity = 1;
             return;
         }
 
-        var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
-        ViewTransitionHost.BeginAnimation(OpacityProperty, null);
-        ViewTransitionHost.Opacity = 1;
-        var opacityAnimation = new DoubleAnimation(0.76, 1, TimeSpan.FromMilliseconds(155))
+        transform.BeginAnimation(TranslateTransform.YProperty, null);
+        transform.Y = 0;
+        var translationAnimation = new DoubleAnimation(5, 0, TimeSpan.FromMilliseconds(150))
         {
-            EasingFunction = ease,
+            EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut },
             FillBehavior = FillBehavior.Stop
         };
-        ViewTransitionHost.BeginAnimation(OpacityProperty, opacityAnimation);
-        if (ViewTransitionHost.RenderTransform is TranslateTransform transform)
-        {
-            transform.BeginAnimation(TranslateTransform.YProperty, null);
-            transform.Y = 0;
-            var translationAnimation = new DoubleAnimation(7, 0, TimeSpan.FromMilliseconds(175))
-            {
-                EasingFunction = ease,
-                FillBehavior = FillBehavior.Stop
-            };
-            translationAnimation.Completed += (_, _) =>
-                ReleaseViewTransitionAnimations(animationVersion);
-            transform.BeginAnimation(
-                TranslateTransform.YProperty,
-                translationAnimation);
-        }
-        else
-            opacityAnimation.Completed += (_, _) =>
-                ReleaseViewTransitionAnimations(animationVersion);
+        translationAnimation.Completed += (_, _) => ReleaseViewTransitionAnimations(animationVersion);
+        transform.BeginAnimation(TranslateTransform.YProperty, translationAnimation);
     }
 
     private void TopTab_Checked(object sender, RoutedEventArgs e) =>
@@ -1110,8 +1192,6 @@ public partial class MainWindow : Window
     private void ReleaseViewTransitionAnimations(int animationVersion)
     {
         if (animationVersion != _viewTransitionAnimationVersion) return;
-        ViewTransitionHost.BeginAnimation(OpacityProperty, null);
-        ViewTransitionHost.Opacity = 1;
         if (ViewTransitionHost.RenderTransform is not TranslateTransform transform)
             return;
         transform.BeginAnimation(TranslateTransform.YProperty, null);
@@ -1487,7 +1567,7 @@ public partial class MainWindow : Window
         ScrollViewer viewer,
         int materializedItemCount)
     {
-        if (TryGetGalleryViewportAnchor(viewer, out var anchor))
+        if (TryGetViewportAnchor(GalleryList, viewer, out var anchor))
             _viewStates.Capture(
                 stateKey,
                 viewer.VerticalOffset,
@@ -1513,9 +1593,11 @@ public partial class MainWindow : Window
     private void UpdateGalleryColumns()
     {
         if (!GalleryList.IsLoaded || GalleryList.ActualWidth <= 0) return;
+        // Keep a stable column count when the auto scrollbar appears or disappears.
+        var width = GalleryList.ActualWidth - (double)GalleryList.FindResource("ScrollBarThickness");
         var columns = Math.Max(
             1,
-            (int)Math.Floor(GalleryList.ActualWidth / ViewModel.GalleryItemWidth));
+            (int)Math.Floor(width / ViewModel.GalleryItemWidth));
         ViewModel.SetGalleryColumnCount(columns);
     }
 
@@ -1598,6 +1680,8 @@ public partial class MainWindow : Window
 
     private void RestoreVisibleScrollState()
     {
+        using var scope = _diagnostics.Measure("navigation", "scroll-state-restore",
+            _diagnostics.Enabled ? new Dictionary<string, object?> { ["view"] = ViewModel.CurrentView } : null);
         try
         {
             if (GalleryList.IsVisible)
@@ -1615,10 +1699,7 @@ public partial class MainWindow : Window
                     else if (viewer.VerticalOffset > .5)
                         viewer.ScrollToTop();
                     if (state.RequiresVerticalRestore)
-                        ReapplyGalleryScrollStateAtRender(
-                            stateKey,
-                            state,
-                            _lastInteraction);
+                        ReapplyScrollStateAtRender(GalleryList, stateKey, state, _lastInteraction);
                 }
             }
 
@@ -1638,11 +1719,7 @@ public partial class MainWindow : Window
                 }
             }
 
-            foreach (var list in FindVisualChildren<ListBox>(ViewTransitionHost)
-                         .Where(x => x.IsVisible
-                             && !ReferenceEquals(x, GalleryList)
-                             && !ReferenceEquals(x, SidebarList)
-                             && !ReferenceEquals(x, LyricsList)))
+            if (VisibleTrackList is { } list)
             {
                 var state = _viewStates.Get(ViewModel.ContentViewStateKey);
                 ViewModel.EnsureBrowseTracksLoaded(state.MaterializedItemCount);
@@ -1650,10 +1727,10 @@ public partial class MainWindow : Window
                 {
                     if (state.RequiresVerticalRestore)
                     {
-                        list.UpdateLayout();
-                        viewer.ScrollToVerticalOffset(state.VerticalOffset);
+                        RestoreListVerticalOffset(list, viewer, state);
+                        ReapplyScrollStateAtRender(list, ViewModel.ContentViewStateKey, state, _lastInteraction);
                     }
-                    else if (viewer.VerticalOffset > .5)
+                    else if (!state.RequiresVerticalRestore && viewer.VerticalOffset > .5)
                         viewer.ScrollToTop();
                 }
             }
@@ -1661,48 +1738,50 @@ public partial class MainWindow : Window
         finally { _restoringScrollState = false; }
     }
 
-    private void ReapplyGalleryScrollStateAtRender(
+    private void ReapplyScrollStateAtRender(
+        ListBox list,
         string stateKey,
         NavigationViewState state,
         DateTimeOffset interactionAtSchedule)
     {
-        if (_pendingGalleryScrollReapplication is not null)
-            CompositionTarget.Rendering -= _pendingGalleryScrollReapplication;
+        if (_pendingScrollReapplication is not null)
+            CompositionTarget.Rendering -= _pendingScrollReapplication;
         EventHandler? handler = null;
         handler = (_, _) =>
         {
             CompositionTarget.Rendering -= handler;
-            if (ReferenceEquals(_pendingGalleryScrollReapplication, handler))
-                _pendingGalleryScrollReapplication = null;
-            if (!GalleryList.IsVisible
-                || !stateKey.Equals(
-                    ViewModel.PrimaryViewStateKey,
-                    StringComparison.Ordinal)
+            if (ReferenceEquals(_pendingScrollReapplication, handler))
+                _pendingScrollReapplication = null;
+            var isGallery = ReferenceEquals(list, GalleryList);
+            var visibleKey = isGallery ? ViewModel.PrimaryViewStateKey : ViewModel.ContentViewStateKey;
+            if (!list.IsVisible
+                || !stateKey.Equals(visibleKey, StringComparison.Ordinal)
                 || _lastInteraction != interactionAtSchedule
-                || GalleryList.IsMouseCaptureWithin)
+                || list.IsMouseCaptureWithin)
                 return;
             _restoringScrollState = true;
             try
             {
-                GalleryList.UpdateLayout();
-                if (FindVisualChild<ScrollViewer>(GalleryList) is not { } viewer)
+                list.UpdateLayout();
+                if (FindVisualChild<ScrollViewer>(list) is not { } viewer)
                     return;
-                RestoreGalleryVerticalOffset(viewer, state);
+                RestoreListVerticalOffset(list, viewer, state, isGallery);
             }
             finally
             {
                 _restoringScrollState = false;
             }
         };
-        _pendingGalleryScrollReapplication = handler;
+        _pendingScrollReapplication = handler;
         CompositionTarget.Rendering += handler;
     }
 
-    private void RestoreGalleryVerticalOffset(
-        ScrollViewer viewer,
-        NavigationViewState state)
+    private void RestoreGalleryVerticalOffset(ScrollViewer viewer, NavigationViewState state) =>
+        RestoreListVerticalOffset(GalleryList, viewer, state, forceRealizeAnchor: true);
+
+    private static void RestoreListVerticalOffset(ListBox list, ScrollViewer viewer, NavigationViewState state, bool forceRealizeAnchor = false)
     {
-        if (ViewModel.GalleryRows.Count == 0)
+        if (list.Items.Count == 0)
         {
             viewer.ScrollToTop();
             return;
@@ -1713,13 +1792,15 @@ public partial class MainWindow : Window
             viewer.ScrollToVerticalOffset(state.VerticalOffset);
             return;
         }
-        var rowIndex = Math.Clamp(
-            state.GalleryAnchorIndex,
-            0,
-            ViewModel.GalleryRows.Count - 1);
-        GalleryList.ScrollIntoView(ViewModel.GalleryRows[rowIndex]);
-        GalleryList.UpdateLayout();
-        if (GalleryList.ItemContainerGenerator.ContainerFromIndex(rowIndex)
+        var rowIndex = Math.Clamp(state.GalleryAnchorIndex, 0, list.Items.Count - 1);
+        if (!forceRealizeAnchor && TryGetViewportAnchor(list, viewer, out var current) && current.RowIndex == rowIndex
+            && Math.Abs(current.WithinRowOffset - state.GalleryAnchorOffset) <= .5) return;
+        if (forceRealizeAnchor || list.ItemContainerGenerator.ContainerFromIndex(rowIndex) is not ListBoxItem)
+        {
+            list.ScrollIntoView(list.Items[rowIndex]);
+            list.UpdateLayout();
+        }
+        if (list.ItemContainerGenerator.ContainerFromIndex(rowIndex)
             is not ListBoxItem rowContainer)
         {
             viewer.ScrollToVerticalOffset(state.VerticalOffset);
@@ -1735,22 +1816,25 @@ public partial class MainWindow : Window
                 viewer.ScrollableHeight));
     }
 
-    private bool TryGetGalleryViewportAnchor(
-        ScrollViewer viewer,
-        out GalleryViewportAnchor anchor)
+    private static bool TryGetViewportAnchor(ListBox list, ScrollViewer viewer, out ListViewportAnchor anchor)
     {
         var firstBelowTop = (Index: -1, Top: double.MaxValue);
-        for (var rowIndex = 0; rowIndex < ViewModel.GalleryRows.Count; rowIndex++)
+        if (FindVisualChild<VirtualizingStackPanel>(list) is not { } panel)
         {
-            if (GalleryList.ItemContainerGenerator.ContainerFromIndex(rowIndex)
-                is not ListBoxItem container)
-                continue;
+            anchor = default;
+            return false;
+        }
+        foreach (var child in panel.Children)
+        {
+            if (child is not ListBoxItem container) continue;
+            var rowIndex = list.ItemContainerGenerator.IndexFromContainer(container);
+            if (rowIndex < 0) continue;
             var top = container.TransformToAncestor(viewer)
                 .Transform(new Point(0, 0)).Y;
             var bottom = top + Math.Max(1, container.ActualHeight);
-            if (top <= 0 && bottom > 0)
+            if (top <= .5 && bottom > .5)
             {
-                anchor = new GalleryViewportAnchor(rowIndex, -top);
+                anchor = new ListViewportAnchor(rowIndex, Math.Max(0, -top));
                 return true;
             }
             if (top >= 0 && top < firstBelowTop.Top)
@@ -1758,7 +1842,7 @@ public partial class MainWindow : Window
         }
         if (firstBelowTop.Index >= 0)
         {
-            anchor = new GalleryViewportAnchor(firstBelowTop.Index, 0);
+            anchor = new ListViewportAnchor(firstBelowTop.Index, 0);
             return true;
         }
         anchor = default;
@@ -1809,11 +1893,14 @@ public partial class MainWindow : Window
             foreach (var view in views)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                var timer = Stopwatch.StartNew();
+                var started = Stopwatch.GetTimestamp();
                 ViewModel.NavigateCommand.Execute(view);
-                await NextRenderedFrameTimestampAsync(cancellationToken);
-                timer.Stop();
-                samples.Add(new TabSwitchPerformanceSample(view, pass == 0 ? "first" : "cached", Math.Round(timer.Elapsed.TotalMilliseconds, 3)));
+                var applied = Stopwatch.GetTimestamp();
+                var rendered = await NextRenderedFrameTimestampAsync(cancellationToken);
+                samples.Add(new TabSwitchPerformanceSample(view, pass == 0 ? "first" : "cached",
+                    Math.Round(Stopwatch.GetElapsedTime(started).TotalMilliseconds, 3),
+                    Math.Round(Stopwatch.GetElapsedTime(started, applied).TotalMilliseconds, 3),
+                    Math.Round(Stopwatch.GetElapsedTime(applied, rendered).TotalMilliseconds, 3)));
             }
             if (pass == 0)
                 await WaitForBackgroundIdleAsync(cancellationToken);
@@ -1925,6 +2012,7 @@ public partial class MainWindow : Window
             "gallery-return-top.png");
         CaptureVisualPng(returnScreenshot);
         screenshots.Add(returnScreenshot);
+        var menuTargetsChecked = await ValidateGalleryContextMenuAsync(cancellationToken);
 
         var finalCards = ViewModel.GalleryGroups.Count;
         var status = finalCards != sourceCards
@@ -1945,8 +2033,48 @@ public partial class MainWindow : Window
             renderedArtwork,
             mappingFailures,
             missingArtwork,
+            menuTargetsChecked,
             screenshots,
             status);
+    }
+
+    private async Task<int> ValidateGalleryContextMenuAsync(CancellationToken cancellationToken)
+    {
+        var menu = (ContextMenu)FindResource("GroupCardMenu");
+        var targets = EnumerateRealizedGalleryCards()
+            .Where(card => card.Container is not null)
+            .SelectMany(card => FindVisualChildren<Grid>(card.Container!))
+            .Where(grid => ReferenceEquals(grid.ContextMenu, menu))
+            .Take(2)
+            .ToArray();
+        foreach (var target in targets)
+        {
+            var opened = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
+            RoutedEventHandler inspect = (_, _) =>
+            {
+                var items = menu.Items.OfType<MenuItem>().ToArray();
+                var invalid = items.FirstOrDefault(item => !ReferenceEquals(item.CommandParameter, target.DataContext)
+                    || item.Command is null || !item.Command.CanExecute(item.CommandParameter));
+                opened.TrySetResult(items.Length != 4 ? $"found {items.Length} actions"
+                    : invalid is null ? null
+                    : $"{invalid.Tag}: command={invalid.Command is not null}, target={ReferenceEquals(invalid.CommandParameter, target.DataContext)}, placement={ReferenceEquals(menu.PlacementTarget, target)}");
+            };
+            try
+            {
+                menu.PlacementTarget = target;
+                menu.Opened += inspect;
+                menu.IsOpen = true;
+                if (await opened.Task.WaitAsync(TimeSpan.FromSeconds(3), cancellationToken) is { } error)
+                    throw new InvalidOperationException($"The gallery context menu did not bind to its current collection: {error}.");
+            }
+            finally
+            {
+                menu.Opened -= inspect;
+                menu.IsOpen = false;
+                menu.ClearValue(ContextMenu.PlacementTargetProperty);
+            }
+        }
+        return targets.Length;
     }
 
     private GalleryVisualInspection InspectRealizedGalleryCards()
@@ -2001,12 +2129,12 @@ public partial class MainWindow : Window
                 continue;
             var row = ViewModel.GalleryRows[rowIndex];
             var rowMappingValid = ReferenceEquals(rowContainer.DataContext, row);
-            var items = FindVisualChild<ItemsControl>(rowContainer);
+            var items = FindVisualChild<GalleryRowPresenter>(rowContainer);
             items?.UpdateLayout();
             for (var localIndex = 0; localIndex < row.Cards.Count; localIndex++)
             {
                 var card = row.Cards[localIndex];
-                var container = items?.ItemContainerGenerator.ContainerFromIndex(localIndex);
+                var container = items?.ContainerFromIndex(localIndex);
                 var mappingValid = rowMappingValid
                     && row.StartIndex + localIndex < ViewModel.GalleryGroups.Count
                     && ReferenceEquals(
@@ -2040,6 +2168,71 @@ public partial class MainWindow : Window
         encoder.Frames.Add(BitmapFrame.Create(bitmap));
         using var output = File.Open(path, FileMode.Create, FileAccess.Write, FileShare.Read);
         encoder.Save(output);
+    }
+
+    internal async Task<LyricsVisualRegressionMetrics> CaptureLyricsVisualRegressionAsync(
+        string trackPath, IAudioEngine audio, string outputDirectory, CancellationToken token)
+    {
+        await ViewModel.OpenLaunchTargetsAsync([trackPath]);
+        ViewModel.NavigateCommand.Execute("Now Playing");
+        ViewModel.SelectNowPlayingInspectorCommand.Execute("Lyrics");
+        await NextRenderedFrameTimestampAsync(token);
+        var firstPosition = audio.Snapshot.Position;
+        await WaitForAsync(() => audio.Snapshot.Position >= firstPosition + TimeSpan.FromMilliseconds(100));
+        var playbackAdvanced = audio.Snapshot.Position > firstPosition
+            && audio.Snapshot.State == PlaybackState.Playing;
+        await audio.PauseAsync(token);
+
+        var lines = ViewModel.Lyrics;
+        if (lines.Count != 20_000)
+            throw new InvalidOperationException($"Expected 20,000 generated lyric rows, got {lines.Count}.");
+        var forward = await SeekThroughLyricAsync(lines[15_000]);
+        var earlier = lines[2_000];
+        var backward = await SeekThroughLyricAsync(earlier);
+        await ViewModel.CommitSeekAsync(earlier.Line.Start.TotalSeconds + .005);
+        var activeRowInViewport = await WaitForAsync(() =>
+        {
+            if (LyricsList.ItemContainerGenerator.ContainerFromItem(earlier) is not FrameworkElement row
+                || FindVisualChild<ScrollViewer>(LyricsList) is not { } scroller) return false;
+            FrameworkElement viewport = FindVisualChild<ScrollContentPresenter>(scroller) ?? (FrameworkElement)scroller;
+            var top = row.TranslatePoint(new Point(0, 0), viewport).Y;
+            return row.ActualHeight > 0 && top < viewport.ActualHeight && top + row.ActualHeight > 0;
+        });
+        await NextRenderedFrameTimestampAsync(token);
+        LyricsList.UpdateLayout();
+
+        var visibleRow = LyricsList.ItemContainerGenerator.ContainerFromItem(earlier) as FrameworkElement;
+        var words = visibleRow is null ? [] : FindVisualChildren<KaraokeWord>(visibleRow).ToArray();
+        var progressRendered = activeRowInViewport && ReferenceEquals(ViewModel.ActiveLyricLine, earlier)
+            && lines[2_001].IsActive
+            && words.Length == 2
+            && words[0].ActualWidth > 0
+            && words[0].Progress is > .1 and < .9
+            && Math.Abs(words[0].Progress - earlier.Words[0].Progress) < .001
+            && words[1].Progress == 0;
+        var screenshot = Path.Combine(outputDirectory, "enhanced-lyrics.png");
+        CaptureVisualPng(screenshot);
+        return new LyricsVisualRegressionMetrics(lines.Count,
+            FindVisualChildren<ListBoxItem>(LyricsList).Count(), words.Length,
+            playbackAdvanced, forward, backward, progressRendered, screenshot,
+            activeRowInViewport, lines[2_001].IsActive, words.FirstOrDefault()?.Progress, earlier.Words[0].Progress);
+
+        async Task<bool> SeekThroughLyricAsync(LyricLineViewModel line)
+        {
+            ViewModel.SeekLyricCommand.Execute(line);
+            return await WaitForAsync(() =>
+                ViewModel.SeekLyricCommand.CanExecute(line)
+                && ReferenceEquals(ViewModel.ActiveLyricLine, line)
+                && (audio.Snapshot.Position - line.Line.Start).Duration() < TimeSpan.FromMilliseconds(2));
+        }
+
+        async Task<bool> WaitForAsync(Func<bool> predicate)
+        {
+            var timer = Stopwatch.StartNew();
+            while (!predicate() && timer.Elapsed < TimeSpan.FromSeconds(3))
+                await Task.Delay(16, token);
+            return predicate();
+        }
     }
 
     internal async Task<WindowingSmokeReport> CaptureWindowingSmokeAsync(
@@ -2245,7 +2438,7 @@ public partial class MainWindow : Window
         DependencyObject? Container,
         bool MappingValid);
 
-    private readonly record struct GalleryViewportAnchor(
+    private readonly record struct ListViewportAnchor(
         int RowIndex,
         double WithinRowOffset);
 
@@ -2301,7 +2494,7 @@ public partial class MainWindow : Window
         var restoredCount = ViewModel.GalleryGroups.Count;
         var collectionReused = ReferenceEquals(originalCollection, ViewModel.GalleryGroups);
         var offsetRestored = expectedState.GalleryAnchorIndex >= 0
-            ? TryGetGalleryViewportAnchor(viewer, out var restoredAnchor)
+            ? TryGetViewportAnchor(GalleryList, viewer, out var restoredAnchor)
               && restoredAnchor.RowIndex == expectedState.GalleryAnchorIndex
               && Math.Abs(
                   restoredAnchor.WithinRowOffset
@@ -2356,8 +2549,77 @@ public partial class MainWindow : Window
         var initialCount = ViewModel.BrowseTracks.Count;
         ViewModel.LoadMoreBrowseTracks();
         await NextRenderedFrameTimestampAsync(cancellationToken);
-        return new PagedSongsPerformanceMetrics(sourceCount, initialCount, ViewModel.BrowseTracks.Count);
+        var realized = FindVisualChildren<ListBox>(this)
+            .Where(list => list.IsVisible && list.Name == "TrackList")
+            .Sum(list => FindVisualChildren<ListBoxItem>(list).Count());
+        return new PagedSongsPerformanceMetrics(sourceCount, initialCount, ViewModel.BrowseTracks.Count, realized);
     }
+
+    internal async Task<IReadOnlyList<TrackNavigationPerformanceSample>> MeasureTrackNavigationPerformanceAsync(
+        CancellationToken cancellationToken)
+    {
+        var results = new List<TrackNavigationPerformanceSample>();
+
+        async Task CheckBackAsync(string view, ListBox list)
+        {
+            if (ViewModel.BrowseTracks.Count == 0 || !list.IsVisible) return;
+            var tracks = ViewModel.BrowseTracks;
+            var key = ViewModel.ContentViewStateKey;
+            list.UpdateLayout();
+            var viewer = FindVisualChild<ScrollViewer>(list)
+                ?? throw new InvalidOperationException($"The {view} track scroll viewer is unavailable.");
+            var selected = tracks[Math.Min(25, tracks.Count - 1)];
+            list.SelectedItem = selected;
+            await Dispatcher.InvokeAsync(() => { }, DispatcherPriority.ContextIdle, cancellationToken);
+            list.UpdateLayout();
+            viewer.ScrollToVerticalOffset(Math.Min(viewer.ScrollableHeight, viewer.ViewportHeight * 2));
+            await NextRenderedFrameTimestampAsync(cancellationToken);
+            var expected = viewer.VerticalOffset;
+            var hasAnchor = TryGetViewportAnchor(list, viewer, out var expectedAnchor);
+            double? expectedAnchorTop = hasAnchor ? GetListRowTop(list, viewer, expectedAnchor.RowIndex) : null;
+
+            ViewModel.NavigateCommand.Execute("Albums");
+            await NextRenderedFrameTimestampAsync(cancellationToken);
+            var started = Stopwatch.GetTimestamp();
+            var navigated = ViewModel.NavigateBack();
+            var rendered = await NextRenderedFrameTimestampAsync(cancellationToken);
+            await Dispatcher.InvokeAsync(() => { }, DispatcherPriority.ContextIdle, cancellationToken);
+            await NextRenderedFrameTimestampAsync(cancellationToken);
+            var restored = viewer.VerticalOffset;
+            var hasRestored = TryGetViewportAnchor(list, viewer, out var restoredAnchor);
+            double? restoredAnchorTop = hasAnchor ? GetListRowTop(list, viewer, expectedAnchor.RowIndex) : null;
+            var scrollRestored = expected > .5 && (expectedAnchorTop.HasValue
+                ? restoredAnchorTop.HasValue && Math.Abs(expectedAnchorTop.Value - restoredAnchorTop.Value) <= 3
+                : Math.Abs(expected - restored) <= 3);
+            results.Add(new TrackNavigationPerformanceSample(view,
+                Math.Round(Stopwatch.GetElapsedTime(started, rendered).TotalMilliseconds, 3),
+                navigated && list.IsVisible && ViewModel.ContentViewStateKey == key && ReferenceEquals(tracks, list.ItemsSource),
+                scrollRestored,
+                ReferenceEquals(selected, list.SelectedItem) && ReferenceEquals(selected, ViewModel.SelectedTrack),
+                Math.Round(expected, 3), Math.Round(restored, 3),
+                hasAnchor ? expectedAnchor.RowIndex : null, hasRestored ? restoredAnchor.RowIndex : null,
+                expectedAnchorTop, restoredAnchorTop));
+        }
+
+        ViewModel.NavigateCommand.Execute("Songs");
+        await NextRenderedFrameTimestampAsync(cancellationToken);
+        await CheckBackAsync("Songs", SongsTrackList.List);
+
+        ViewModel.NavigateCommand.Execute("Artists");
+        await NextRenderedFrameTimestampAsync(cancellationToken);
+        if (ViewModel.ActiveGroups.MaxBy(card => card.TrackCount) is { } artist)
+        {
+            ViewModel.SelectGroupCommand.Execute(artist);
+            await NextRenderedFrameTimestampAsync(cancellationToken);
+            await CheckBackAsync("Artist collection", CollectionTrackList.List);
+        }
+        return results;
+    }
+
+    private static double? GetListRowTop(ListBox list, ScrollViewer viewer, int index) =>
+        list.ItemContainerGenerator.ContainerFromIndex(index) is ListBoxItem item
+            ? item.TranslatePoint(new Point(0, 0), viewer).Y
+            : null;
 
     internal async Task WaitForBackgroundIdleAsync(CancellationToken cancellationToken)
     {
@@ -2986,8 +3248,7 @@ public partial class MainWindow : Window
         _windowPlacement.Save(this);
         await ViewModel.ShutdownAsync();
         await _diagnostics.CompleteAsync();
-        _lyricScrollCancellation?.Cancel();
-        _lyricScrollCancellation?.Dispose();
+        CancelLyricScroll();
         _queueScrollCancellation?.Cancel();
         _queueScrollCancellation?.Dispose();
         StopIdleCleanup();
@@ -3009,8 +3270,7 @@ public partial class MainWindow : Window
         if (_allowClose) return;
         await ViewModel.ShutdownAsync();
         await _diagnostics.CompleteAsync();
-        _lyricScrollCancellation?.Cancel();
-        _lyricScrollCancellation?.Dispose();
+        CancelLyricScroll();
         _queueScrollCancellation?.Cancel();
         _queueScrollCancellation?.Dispose();
         StopIdleCleanup();
@@ -3026,10 +3286,10 @@ public partial class MainWindow : Window
 
     private void CancelDeferredPageLoads()
     {
-        if (_pendingGalleryScrollReapplication is not null)
+        if (_pendingScrollReapplication is not null)
         {
-            CompositionTarget.Rendering -= _pendingGalleryScrollReapplication;
-            _pendingGalleryScrollReapplication = null;
+            CompositionTarget.Rendering -= _pendingScrollReapplication;
+            _pendingScrollReapplication = null;
         }
         _galleryPageCancellation?.Cancel();
         _galleryPageCancellation?.Dispose();

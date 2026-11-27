@@ -1,4 +1,5 @@
 using Dextromethorphan.Core.Abstractions;
+using Dextromethorphan.Core.Library;
 using Dextromethorphan.Core.Models;
 using System.IO;
 
@@ -11,6 +12,9 @@ internal sealed class DiagnosticLibraryRepository(ILibraryRepository inner, Deve
 
     public Task<Track?> GetByPathAsync(string path, CancellationToken cancellationToken = default) =>
         diagnostics.MeasureAsync("repository", "library.get-by-path", () => inner.GetByPathAsync(path, cancellationToken));
+
+    public Task<IReadOnlyDictionary<string, Track>> GetByPathsAsync(IReadOnlyCollection<string> paths, CancellationToken cancellationToken = default) =>
+        diagnostics.MeasureAsync("repository", "library.get-by-paths", () => inner.GetByPathsAsync(paths, cancellationToken));
 
     public Task<IReadOnlyDictionary<string, LibraryFileStamp>> GetFileIndexAsync(CancellationToken cancellationToken = default) =>
         MeasureCountAsync("library.file-index", () => inner.GetFileIndexAsync(cancellationToken));
@@ -56,6 +60,9 @@ internal sealed class DiagnosticLibraryRepository(ILibraryRepository inner, Deve
     public Task<IReadOnlyList<Track>> SearchAsync(string query, int limit = 250, CancellationToken cancellationToken = default) =>
         MeasureCountAsync("library.search", () => inner.SearchAsync(query, limit, cancellationToken),
             new Dictionary<string, object?> { ["queryLength"] = query.Length, ["limit"] = limit });
+
+    public Task<IReadOnlyList<Track>> SearchStructuredAsync(LibrarySearchQuery query, CancellationToken cancellationToken = default) =>
+        MeasureCountAsync("library.search-structured", () => inner.SearchStructuredAsync(query, cancellationToken));
 
     public Task<IReadOnlyList<Track>> GetRecentlyAddedAsync(int limit = 100, CancellationToken cancellationToken = default) =>
         MeasureCountAsync("library.recent", () => inner.GetRecentlyAddedAsync(limit, cancellationToken),
@@ -158,6 +165,9 @@ internal sealed class DiagnosticPlaylistRepository(IPlaylistRepository inner, De
 
     public Task<IReadOnlyList<Track>> GetTracksAsync(long playlistId, CancellationToken cancellationToken = default) =>
         MeasureCountAsync("playlist.get-tracks", () => inner.GetTracksAsync(playlistId, cancellationToken));
+
+    public Task<IReadOnlyList<long>> GetTrackIdsAsync(Playlist playlist, CancellationToken cancellationToken = default) =>
+        MeasureCountAsync("playlist.get-track-ids", () => inner.GetTrackIdsAsync(playlist, cancellationToken));
 
     private async Task<IReadOnlyList<T>> MeasureCountAsync<T>(string operation, Func<Task<IReadOnlyList<T>>> action)
     {

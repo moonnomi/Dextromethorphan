@@ -15,7 +15,8 @@ public sealed class DragDropInteractionTests
         var template = Assert.Single(
             document.Descendants(),
             element => Attribute(element, "Key") == "GroupCardTemplate");
-        var headers = template
+        var menu = Assert.Single(document.Descendants(), element => Attribute(element, "Key") == "GroupCardMenu");
+        var headers = menu
             .Descendants()
             .Where(element => element.Name.LocalName == "MenuItem")
             .Select(element => Attribute(element, "Header"))
@@ -27,7 +28,11 @@ public sealed class DragDropInteractionTests
         Assert.Contains("Add to _queue", headers);
         Assert.Contains(
             template.Descendants(),
-            element => element.Name.LocalName == "Grid.ContextMenu");
+            element => Attribute(element, "ContextMenu") == "{StaticResource GroupCardMenu}");
+        Assert.Equal("GalleryContextMenu_Opened", Attribute(menu, "Opened"));
+        Assert.Equal(["Open", "Play", "Next", "Enqueue"], menu.Descendants()
+            .Where(element => element.Name.LocalName == "MenuItem")
+            .Select(element => Attribute(element, "Tag")));
     }
 
     [Fact]

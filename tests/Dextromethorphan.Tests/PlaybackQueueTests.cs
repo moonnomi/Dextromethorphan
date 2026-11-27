@@ -88,6 +88,30 @@ public sealed class PlaybackQueueTests
     }
 
     [Fact]
+    public void RestoredShuffleKeepsRepeatedPathsAsDistinctEntries()
+    {
+        var first = NewTrack(1);
+        var repeated = NewTrack(2);
+        var other = NewTrack(3);
+        var queue = new PlaybackQueue { Shuffle = true };
+        queue.Replace([first, repeated, other, repeated]);
+        var entries = queue.Items.ToArray();
+
+        queue.RestoreShuffleUpcoming([repeated.Path.ToUpperInvariant(), other.Path, repeated.Path]);
+
+        Assert.Equal(new[] { entries[0].Id, entries[1].Id, entries[2].Id, entries[3].Id },
+            queue.PlaybackOrder.Select(entry => entry.Id));
+        queue.Select(entries[2].Id);
+        queue.Select(entries[1].Id);
+        queue.Select(entries[2].Id);
+        queue.Select(entries[3].Id);
+
+        Assert.Equal(new[] { entries[0].Id, entries[1].Id, entries[2].Id, entries[3].Id },
+            queue.TimelineOrder.Select(entry => entry.Id));
+        Assert.Single(queue.TimelineOrder, entry => entry.IsPlaying);
+    }
+
+    [Fact]
     public void ShuffleDeckSurvivesAddRemoveAndPrevious()
     {
         var queue = new PlaybackQueue { Shuffle = true };

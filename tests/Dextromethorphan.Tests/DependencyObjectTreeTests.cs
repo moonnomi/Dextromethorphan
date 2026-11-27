@@ -4,6 +4,7 @@ using Dextromethorphan.App.UI;
 
 namespace Dextromethorphan.Tests;
 
+[Collection(WpfTestCollection.Name)]
 public sealed class DependencyObjectTreeTests
 {
     [Fact]

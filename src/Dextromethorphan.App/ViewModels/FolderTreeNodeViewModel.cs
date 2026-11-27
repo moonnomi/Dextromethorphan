@@ -39,6 +39,11 @@ internal static class FolderTreeBuilder
             .DistinctBy(node => node.FullPath, StringComparer.OrdinalIgnoreCase)
             .OrderBy(node => node.Name, StringComparer.CurrentCultureIgnoreCase)
             .ToArray();
+        if (roots.Length == 0) return [];
+
+        var rootsBySpecificity = roots.OrderByDescending(root => root.FullPath.Length)
+            .Select(root => (Node: root, Prefix: WithDirectorySeparator(root.FullPath))).ToArray();
+        var directories = new Dictionary<string, MutableNode[]?>(StringComparer.OrdinalIgnoreCase);
 
         for (var index = 0; index < tracks.Count; index++)
         {
@@ -46,34 +51,39 @@ internal static class FolderTreeBuilder
             if (track.IsMissing) continue;
             var directory = Path.GetDirectoryName(track.Path);
             if (string.IsNullOrWhiteSpace(directory)) continue;
-            var root = roots
-                .Where(candidate => IsWithin(directory, candidate.FullPath))
-                .OrderByDescending(candidate => candidate.FullPath.Length)
-                .FirstOrDefault();
-            if (root is null) continue;
-
-            var current = root;
-            current.AddTrack(index, track.ArtworkPath);
-            var relative = Path.GetRelativePath(root.FullPath, directory);
-            if (relative is "." or "") continue;
-            foreach (var segment in relative.Split(
-                         [Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar],
-                         StringSplitOptions.RemoveEmptyEntries))
+            if (!directories.TryGetValue(directory, out var nodes))
             {
-                current = current.GetOrAdd(segment);
-                current.AddTrack(index, track.ArtworkPath);
+                var normalized = WithDirectorySeparator(Path.GetFullPath(directory));
+                var root = rootsBySpecificity.FirstOrDefault(candidate =>
+                    normalized.StartsWith(candidate.Prefix, StringComparison.OrdinalIgnoreCase)).Node;
+                if (root is not null)
+                {
+                    var current = root;
+                    var relative = Path.GetRelativePath(root.FullPath, directory);
+                    var trail = new List<MutableNode> { root };
+                    if (relative is not ("." or ""))
+                    {
+                        foreach (var segment in relative.Split(
+                                     [Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar],
+                                     StringSplitOptions.RemoveEmptyEntries))
+                        {
+                            current = current.GetOrAdd(segment);
+                            trail.Add(current);
+                        }
+                    }
+                    nodes = trail.ToArray();
+                }
+                directories.Add(directory, nodes);
             }
+            if (nodes is null) continue;
+            foreach (var node in nodes) node.AddTrack(index, track.ArtworkPath);
         }
 
         return roots.Select(root => root.Freeze(tracks)).ToArray();
     }
 
-    private static bool IsWithin(string path, string root)
-    {
-        var fullPath = Path.GetFullPath(path).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
-        var fullRoot = Path.GetFullPath(root).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
-        return fullPath.StartsWith(fullRoot, StringComparison.OrdinalIgnoreCase);
-    }
+    private static string WithDirectorySeparator(string path) =>
+        Path.EndsInDirectorySeparator(path) ? path : path + Path.DirectorySeparatorChar;
 
     private static string DisplayName(string path)
     {
@@ -109,7 +119,6 @@ internal static class FolderTreeBuilder
         public FolderTreeNodeViewModel Freeze(IReadOnlyList<Track> tracks) => new(Name, FullPath, IsSource)
         {
             TrackIndexes = _trackIndexes
-                .Distinct()
                 .OrderBy(index => tracks[index].Path, StringComparer.OrdinalIgnoreCase)
                 .ToArray(),
             ArtworkPath = _artworkPath,

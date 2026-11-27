@@ -118,7 +118,7 @@ public sealed class AccessibilityXamlContractTests
         Assert.Contains("RaiseAutomationEvent", source);
     }
 
-    private static XDocument Load(string relativePath) =>
+    internal static XDocument Load(string relativePath) =>
         XDocument.Load(Path.Combine(RepositoryRoot(), relativePath));
 
     private static XElement NamedElement(XDocument document, string name) =>

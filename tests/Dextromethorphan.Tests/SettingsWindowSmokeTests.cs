@@ -3,6 +3,7 @@ using Dextromethorphan.App;
 
 namespace Dextromethorphan.Tests;
 
+[Collection(WpfTestCollection.Name)]
 public sealed class SettingsWindowSmokeTests
 {
     [Fact]

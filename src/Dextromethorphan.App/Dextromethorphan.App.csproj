@@ -33,6 +33,5 @@
     <ProjectReference Include="../Dextromethorphan.Core/Dextromethorphan.Core.csproj" />
     <ProjectReference Include="../Dextromethorphan.Infrastructure/Dextromethorphan.Infrastructure.csproj" />
     <PackageReference Include="Microsoft.Extensions.DependencyInjection" />
-    <PackageReference Include="Microsoft.Extensions.Hosting" />
   </ItemGroup>
 </Project>

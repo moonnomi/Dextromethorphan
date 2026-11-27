@@ -3,6 +3,7 @@ using Dextromethorphan.App.ViewModels;
 using Dextromethorphan.Core.Library;
 using Dextromethorphan.Core.Models;
 using Dextromethorphan.Infrastructure.Library;
+using Dextromethorphan.Infrastructure.Storage;
 
 namespace Dextromethorphan.Tests;
 
@@ -82,6 +83,39 @@ public sealed class MetadataAndSearchTests
         var result = tracks.Where(query.Matches).ToArray();
         Assert.Single(result);
         Assert.Equal(20_000, tracks.Length);
+    }
+
+    [Theory]
+    [InlineData("year:>=2020 -year:>2024 rating:<=5")]
+    [InlineData("artist:beyonce year:2020 loved:yes codec:flac")]
+    [InlineData("artist:beyonce -rating:>=2 -loved:true")]
+    [InlineData("-year:<2020 rating:>0 title:夜")]
+    [InlineData("-playlist:Radio artist:beyonce")]
+    public async Task StructuredSqlPrefilterPreservesDocumentMatchingAndOrdering(string text)
+    {
+        var token = TestContext.Current.CancellationToken;
+        var root = Path.Combine(Path.GetTempPath(), $"dextro-structured-search-{Guid.NewGuid():N}");
+        var repository = new SqliteLibraryRepository(new AppPaths(root));
+        try
+        {
+            await repository.InitializeAsync(token);
+            await repository.UpsertBatchAsync([
+                new Track { Path = Path.Combine(root, "b.flac"), Title = "Hello 夜", Artist = "Beyoncé", Year = 2020, Rating = 5, IsLoved = true, Codec = "FLAC" },
+                new Track { Path = Path.Combine(root, "a.flac"), Title = "Bye 夜", Artist = "Beyoncé", Year = 2024, Rating = 1, Codec = "FLAC" },
+                new Track { Path = Path.Combine(root, "c.mp3"), Title = "Night", Artist = "Nina", Year = 2025, Rating = 3, Codec = "MP3" },
+                new Track { Path = Path.Combine(root, "d.mp3"), Title = "Early", Artist = "Beyoncé", Year = 2019, Rating = 2, Codec = "MP3" }
+            ], token);
+            var query = LibrarySearchQuery.Parse(text);
+            var expected = (await repository.GetAllAsync(token)).Where(query.Matches).Select(track => track.Id).ToArray();
+            Assert.NotEmpty(expected);
+            Assert.Equal(expected, (await repository.SearchStructuredAsync(query, token)).Select(track => track.Id));
+        }
+        finally
+        {
+            using var connection = new Microsoft.Data.Sqlite.SqliteConnection(repository.ConnectionString);
+            Microsoft.Data.Sqlite.SqliteConnection.ClearPool(connection);
+            if (Directory.Exists(root)) Directory.Delete(root, true);
+        }
     }
 
     [Fact]

@@ -45,6 +45,7 @@ public sealed class LibraryGroupingIndexTests
         ]);
         var after = index.Snapshot();
 
+        Assert.False(result.FolderTreeChanged);
         Assert.Same(
             untouchedAlbum,
             Assert.Single(after.Albums, card => card.Title == "Second"));
@@ -87,6 +88,7 @@ public sealed class LibraryGroupingIndexTests
 
         Assert.Empty(index.Snapshot().Albums);
         Assert.True(missingResult.Tracks[0].IsMissing);
+        Assert.True(missingResult.FolderTreeChanged);
 
         var moved = original with
         {
@@ -104,6 +106,7 @@ public sealed class LibraryGroupingIndexTests
         ]);
 
         Assert.Equal(moved.Path, relinked.Tracks[0].Path);
+        Assert.True(relinked.FolderTreeChanged);
         Assert.Single(index.Snapshot().Albums);
         Assert.Equal([0], index.Snapshot().Albums[0].TrackIndexes);
     }
@@ -141,6 +144,28 @@ public sealed class LibraryGroupingIndexTests
 
         Assert.Equal(2, tracks.Count);
         Assert.Equal(["One", "Two"], tracks.Select(track => track.Title));
+    }
+
+    [Fact]
+    public void FolderMembershipSurvivesBatchUpdatesWithMixedSeparators()
+    {
+        var index = new LibraryGroupingIndex();
+        var first = Track(1, "C:/Music/Album/one.flac", "One", "Artist", "Album");
+        var second = Track(2, @"C:\Music\Album\two.flac", "Two", "Artist", "Album");
+        var folder = Assert.Single(index.Reset([first, second]).Folders);
+        Assert.Equal([0, 1], folder.TrackIndexes);
+
+        var moved = first with { Path = @"C:\Music\Other\one.flac" };
+        index.Apply(
+        [
+            new(new(LibraryFileChangeKind.Relinked, moved.Path, first.Path), moved),
+            new(new(LibraryFileChangeKind.AddedOrUpdated, second.Path), second with { Title = "New title" })
+        ]);
+
+        var folders = index.Snapshot().Folders;
+        Assert.Equal([1], Assert.Single(folders, card => card.Title == "Album").TrackIndexes);
+        Assert.Equal([0], Assert.Single(folders, card => card.Title == "Other").TrackIndexes);
+        Assert.Equal([0, 1], folder.TrackIndexes);
     }
 
     [Theory]

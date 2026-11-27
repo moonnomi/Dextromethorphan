@@ -85,13 +85,14 @@ Add `-Installer` when [Inno Setup 6](https://jrsoftware.org/isinfo.php) is insta
 - [Project architecture](docs/ARCHITECTURE.md)
 - [Consumer-readiness roadmap](docs/ROADMAP.md)
 - [Performance fixtures and benchmark setup](docs/PERFORMANCE.md)
+- [Workspace cleanup and engineering review](docs/ENGINEERING-REVIEW-2026-11-15.md)
 - [Developer diagnostics and support bundles](docs/DIAGNOSTICS.md)
 - [Reliability, recovery, and data safety](docs/RELIABILITY.md)
 - [App-data and uninstall behavior](docs/APP-DATA.md)
 
 ## Project status
 
-The settings and customization milestone is complete. The current focus is interface consistency, accessibility, Windows integration, and the remaining hardware-gated audio qualification. Bug reports and focused pull requests are welcome through [GitHub Issues](https://github.com/moonnomi/Dextromethorphan/issues).
+The current focus is performance and engineering reliability before new features. The [roadmap](docs/ROADMAP.md) tracks the remaining release gates, including large-library responsiveness and physical audio-device qualification. Bug reports and focused pull requests are welcome through [GitHub Issues](https://github.com/moonnomi/Dextromethorphan/issues).
 
 <details>
 <summary>Third-party software and licenses</summary>

@@ -15,7 +15,7 @@ public sealed record LibrarySearchQuery(
     public bool Matches(Track track)
     {
         if (FreeTerms.Count > 0 && !FreeTerms.All(term => ContainsAny(track, term))) return false;
-        return Clauses.All(clause => clause.Matches(track));
+        return Clauses.All(clause => clause.Field == "playlist" || clause.Matches(track));
     }
 
     public static LibrarySearchQuery Parse(string? input)

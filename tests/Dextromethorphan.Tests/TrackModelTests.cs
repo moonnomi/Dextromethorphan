@@ -63,4 +63,32 @@ public sealed class TrackModelTests
         Assert.Equal("Not tagged", track.ReplayGainDisplayText);
         Assert.Equal("0", track.PlayCountText);
     }
+
+    [Fact]
+    public void CueSegmentCopiesAndRoundTripsWithoutChangingOrdinaryTrackDefaults()
+    {
+        var ordinary = new Track { Path = "album.flac", Title = "Sample" };
+        var cue = ordinary with
+        {
+            MediaPath = "disc.flac",
+            CueSheetPath = "disc.cue",
+            SegmentStart = TimeSpan.FromSeconds(10),
+            SegmentEnd = TimeSpan.FromSeconds(25)
+        };
+        var json = System.Text.Json.JsonSerializer.Serialize(cue);
+        var decoded = Assert.IsType<Track>(System.Text.Json.JsonSerializer.Deserialize<Track>(json));
+        Assert.Equal(cue.MediaPath, decoded.MediaPath);
+        Assert.Equal(cue.CueSheetPath, decoded.CueSheetPath);
+        Assert.Equal(cue.SegmentStart, decoded.SegmentStart);
+        Assert.Equal(cue.SegmentEnd, decoded.SegmentEnd);
+        Assert.Equal("disc.flac", cue.EffectiveMediaPath);
+
+        var cleared = cue with { SegmentEnd = null, SegmentStart = TimeSpan.Zero, MediaPath = null, CueSheetPath = null };
+        Assert.Equal(ordinary, cleared);
+        Assert.Equal(ordinary.GetHashCode(), cleared.GetHashCode());
+        Assert.Equal(ordinary.Path, ordinary.EffectiveMediaPath);
+        Assert.NotEqual(ordinary, ordinary with { SegmentEnd = TimeSpan.Zero });
+        Assert.NotEqual(ordinary, ordinary with { MediaPath = "" });
+        Assert.NotEqual(cue, cue with { SegmentEnd = TimeSpan.FromSeconds(30) });
+    }
 }

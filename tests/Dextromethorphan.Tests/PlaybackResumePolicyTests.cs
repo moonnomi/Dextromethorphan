@@ -1,9 +1,28 @@
 using Dextromethorphan.App.ViewModels;
+using Dextromethorphan.Core.Models;
 
 namespace Dextromethorphan.Tests;
 
 public sealed class PlaybackResumePolicyTests
 {
+    [Fact]
+    public void SessionLookupKeepsFirstMatchingTrackAndIgnoresTheRestOfTheLibrary()
+    {
+        var original = new Track { Path = @"C:\music\one.flac", Title = "Original" };
+        var duplicate = original with { Path = @"c:\MUSIC\ONE.flac", Title = "Duplicate" };
+        var history = new Track { Path = @"C:\music\two.flac", Title = "History" };
+        var unrelated = new Track { Path = @"C:\music\three.flac", Title = "Unrelated" };
+        var matches = MainViewModel.FindSessionTracks(
+            [original, duplicate, history, unrelated],
+            [duplicate.Path, @"C:\missing.flac"],
+            [history.Path]);
+
+        Assert.Equal(2, matches.Count);
+        Assert.Same(original, matches[duplicate.Path]);
+        Assert.Same(history, matches[history.Path]);
+        Assert.Empty(MainViewModel.FindSessionTracks([history], [], [history.Path]));
+    }
+
     [Fact]
     public void SessionPositionIsSavedOnlyForTheActiveQueueTrack()
     {

@@ -5,6 +5,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media.Animation;
 using System.Windows.Media.Imaging;
+using System.Windows.Threading;
 using Dextromethorphan.App.Diagnostics;
 using Dextromethorphan.App.ViewModels;
 
@@ -17,6 +18,7 @@ public sealed class ArtworkImageService : IDisposable
     private readonly object _cacheGate = new();
     private readonly Dictionary<string, CacheEntry> _cache = new(StringComparer.OrdinalIgnoreCase);
     private readonly LinkedList<string> _lru = [];
+    private readonly Dictionary<string, long> _invalidatedPaths = new(StringComparer.OrdinalIgnoreCase);
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, ArtworkFailureEntry> _failures = new(StringComparer.OrdinalIgnoreCase);
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, string> _latestRequestKeys = new(StringComparer.OrdinalIgnoreCase);
     private readonly PriorityWorkScheduler<BitmapSource?> _scheduler;
@@ -24,6 +26,8 @@ public sealed class ArtworkImageService : IDisposable
     private readonly ArtworkPropertyUpdateBatcher _artworkUpdates;
     private readonly PersistentArtworkThumbnailStore _persistentThumbnails;
     private long _cacheBytes;
+    private long _cacheGeneration;
+    private long _sourceProbes;
     private long _requests;
     private long _cacheHits;
     private long _cacheMisses;
@@ -56,37 +60,50 @@ public sealed class ArtworkImageService : IDisposable
         var requestedSize = Math.Clamp(decodePixelWidth, 32, 1200);
         var size = ArtworkThumbnailVariant.ForRequestedWidth(requestedSize).PixelWidth;
         var fullPath = Path.GetFullPath(path);
-        var identity = await Task.Run(
-            () => _persistentThumbnails.GetSourceIdentity(fullPath),
-            cancellationToken).ConfigureAwait(false);
         var requestAlias = $"{fullPath}|{size}";
-        var key = $"{fullPath}|{identity ?? "missing"}|{size}";
-        _latestRequestKeys[requestAlias] = key;
-        if (TryGet(key, out var cached))
-        {
-            Interlocked.Increment(ref _cacheHits);
-            if (_diagnostics.Verbose)
-                _diagnostics.Mark("artwork", "thumbnail.strong-cache-hit", Data(path, size));
-            return cached;
-        }
-        Interlocked.Increment(ref _cacheMisses);
-        if (_failures.TryGetValue(key, out var failure)
-            && (failure.Kind == ArtworkFailureKind.Permanent || failure.RetryAt > DateTimeOffset.UtcNow))
-            return null;
-
-        var before = _scheduler.GetMetrics();
+        RequestVersion version;
+        lock (_cacheGate) version = GetVersion(fullPath);
         var result = await _scheduler.RunAsync(
-            key,
+            $"{requestAlias}|{version.Cache}|{version.Path}",
             priority,
-            ct => Task.FromResult(Decode(key, path, requestedSize, size, ct)),
+            ct => Task.FromResult(Resolve(fullPath, requestAlias, version, requestedSize, size, ct)),
             cancellationToken).ConfigureAwait(false);
-        var after = _scheduler.GetMetrics();
-        if (after.Deduplicated > before.Deduplicated)
+        lock (_cacheGate) return GetVersion(fullPath) == version ? result : null;
+    }
+
+    private BitmapSource? Resolve(
+        string fullPath, string requestAlias, RequestVersion version,
+        int requestedSize, int size, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        Interlocked.Increment(ref _sourceProbes);
+        var found = _persistentThumbnails.TryDescribeSource(fullPath, out var source);
+        cancellationToken.ThrowIfCancellationRequested();
+        var identity = found ? source.Identity : null;
+        var key = $"{fullPath}|{identity ?? "missing"}|{size}";
+        lock (_cacheGate)
         {
-            if (_diagnostics.Enabled)
-                _diagnostics.Mark("artwork", "thumbnail.request-deduplicated", Data(path, size));
+            if (GetVersion(fullPath) != version) return null;
+            _latestRequestKeys[requestAlias] = key;
+            if (TryGet(key, out var cached))
+            {
+                Interlocked.Increment(ref _cacheHits);
+                if (_diagnostics.Verbose)
+                    _diagnostics.Mark("artwork", "thumbnail.strong-cache-hit", Data(fullPath, size));
+                return cached;
+            }
+            Interlocked.Increment(ref _cacheMisses);
+            if (_failures.TryGetValue(key, out var failure)
+                && (failure.Kind == ArtworkFailureKind.Permanent || failure.RetryAt > DateTimeOffset.UtcNow))
+                return null;
+            if (!found)
+            {
+                Interlocked.Increment(ref _decodeFailures);
+                RecordFailure(key, ArtworkFailureKind.Transient, "SourceMissing");
+                return null;
+            }
         }
-        return result;
+        return Decode(key, source, version, requestedSize, size, cancellationToken);
     }
 
     internal void EnqueuePropertyUpdate(Action update, CancellationToken cancellationToken) =>
@@ -111,35 +128,30 @@ public sealed class ArtworkImageService : IDisposable
 
     private BitmapSource? Decode(
         string key,
-        string path,
+        PersistentArtworkThumbnailStore.ArtworkSource source,
+        RequestVersion version,
         int requestedSize,
         int variantSize,
         CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
+        var path = source.Path;
         Interlocked.Increment(ref _decodes);
         var timer = Stopwatch.StartNew();
         Exception? error = null;
         try
         {
-            var prepared = _persistentThumbnails.GetOrCreate(path, requestedSize, cancellationToken);
+            var prepared = _persistentThumbnails.GetOrCreate(source, requestedSize, cancellationToken);
             if (prepared is { SourceRejected: true })
             {
                 Interlocked.Increment(ref _decodeFailures);
-                RecordFailure(
-                    key,
+                RecordCurrentFailure(key, path, version,
                     ArtworkFailureKind.Permanent,
                     prepared.Value.Rejection.ToString());
                 return null;
             }
-            var decodePath = prepared?.Path ?? path;
-            if (!File.Exists(decodePath))
-            {
-                Interlocked.Increment(ref _decodeFailures);
-                RecordFailure(key, ArtworkFailureKind.Transient, "SourceMissing");
-                return null;
-            }
             cancellationToken.ThrowIfCancellationRequested();
+            var decodePath = prepared?.Path ?? path;
             using var stream = File.Open(decodePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
             var image = new BitmapImage();
             image.BeginInit();
@@ -149,16 +161,19 @@ public sealed class ArtworkImageService : IDisposable
             image.StreamSource = stream;
             image.EndInit();
             image.Freeze();
-            Add(key, image);
-            _failures.TryRemove(key, out _);
+            lock (_cacheGate)
+            {
+                if (GetVersion(path) != version) return null;
+                Add(key, image);
+                _failures.TryRemove(key, out _);
+            }
             return image;
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or NotSupportedException or ArgumentException or InvalidOperationException or FileFormatException)
         {
             error = exception;
             Interlocked.Increment(ref _decodeFailures);
-            RecordFailure(
-                key,
+            RecordCurrentFailure(key, path, version,
                 ArtworkFailurePolicy.Classify(exception),
                 exception.GetType().Name);
             _diagnostics.Error("artwork", "thumbnail.decode", exception, Data(path, variantSize));
@@ -166,7 +181,8 @@ public sealed class ArtworkImageService : IDisposable
         }
         finally
         {
-            _diagnostics.RecordDuration("artwork", "thumbnail.decode-off-thread", timer.Elapsed, Data(path, variantSize), error);
+            if (_diagnostics.Enabled)
+                _diagnostics.RecordDuration("artwork", "thumbnail.decode-off-thread", timer.Elapsed, Data(path, variantSize), error);
         }
     }
 
@@ -200,7 +216,8 @@ public sealed class ArtworkImageService : IDisposable
             persistent.Hits,
             persistent.SourceDecodes,
             persistent.VariantsGenerated,
-            persistent.Failures);
+            persistent.Failures,
+            Interlocked.Read(ref _sourceProbes));
     }
 
     internal void ClearMemoryCache()
@@ -210,9 +227,11 @@ public sealed class ArtworkImageService : IDisposable
             _cache.Clear();
             _lru.Clear();
             _cacheBytes = 0;
+            _cacheGeneration++;
+            _invalidatedPaths.Clear();
+            _failures.Clear();
+            _latestRequestKeys.Clear();
         }
-        _failures.Clear();
-        _latestRequestKeys.Clear();
         if (_diagnostics.Enabled)
             _diagnostics.Mark("artwork", "thumbnail.memory-cache-cleared");
     }
@@ -250,17 +269,18 @@ public sealed class ArtworkImageService : IDisposable
         var prefix = fullPath + "|";
         lock (_cacheGate)
         {
+            _invalidatedPaths[fullPath] = _invalidatedPaths.GetValueOrDefault(fullPath) + 1;
             foreach (var key in _cache.Keys.Where(key => key.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)).ToArray())
             {
                 if (!_cache.Remove(key, out var removed)) continue;
                 _lru.Remove(removed.Node);
                 _cacheBytes -= removed.Bytes;
             }
+            foreach (var key in _failures.Keys.Where(key => key.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)).ToArray())
+                _failures.TryRemove(key, out _);
+            foreach (var alias in _latestRequestKeys.Keys.Where(key => key.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)).ToArray())
+                _latestRequestKeys.TryRemove(alias, out _);
         }
-        foreach (var key in _failures.Keys.Where(key => key.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)).ToArray())
-            _failures.TryRemove(key, out _);
-        foreach (var alias in _latestRequestKeys.Keys.Where(key => key.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)).ToArray())
-            _latestRequestKeys.TryRemove(alias, out _);
         SourceInvalidated?.Invoke(fullPath);
         if (_diagnostics.Enabled)
             _diagnostics.Mark("artwork", "thumbnail.source-invalidated",
@@ -325,6 +345,16 @@ public sealed class ArtworkImageService : IDisposable
             });
     }
 
+    private RequestVersion GetVersion(string path) => new(_cacheGeneration, _invalidatedPaths.GetValueOrDefault(path));
+
+    private void RecordCurrentFailure(string key, string path, RequestVersion version, ArtworkFailureKind kind, string reason)
+    {
+        lock (_cacheGate)
+        {
+            if (GetVersion(path) == version) RecordFailure(key, kind, reason);
+        }
+    }
+
     private static Dictionary<string, object?> Data(string path, int size) => new()
     {
         ["size"] = size,
@@ -332,6 +362,7 @@ public sealed class ArtworkImageService : IDisposable
     };
 
     private sealed record CacheEntry(BitmapSource Value, long Bytes, LinkedListNode<string> Node);
+    private readonly record struct RequestVersion(long Cache, long Path);
     private sealed record ArtworkFailureEntry(
         ArtworkFailureKind Kind,
         string Reason,
@@ -409,7 +440,8 @@ internal readonly record struct ArtworkRuntimeMetrics(
     long PersistentHits,
     long PersistentSourceDecodes,
     long PersistentVariantsGenerated,
-    long PersistentFailures)
+    long PersistentFailures,
+    long SourceProbes)
 {
     public double CacheHitRate => CacheHits + CacheMisses == 0
         ? 0
@@ -483,6 +515,8 @@ public static class AsyncArtwork
     private sealed class RequestState(Image image)
     {
         private CancellationTokenSource? _cancellation;
+        private DispatcherOperation? _pendingStart;
+        private string? _activePath;
         private int _version;
         private bool _hasSource;
 
@@ -490,46 +524,64 @@ public static class AsyncArtwork
         public void OnIsVisibleChanged(object sender, DependencyPropertyChangedEventArgs args)
         {
             if (args.NewValue is true) Restart();
-            else
-            {
+            else Stop();
+        }
+
+        public void OnUnloaded(object sender, RoutedEventArgs args) => Stop();
+
+        private void Stop()
+        {
+            _pendingStart?.Abort();
+            _pendingStart = null;
+            ResetRequest();
+        }
+
+        private void ResetRequest()
+        {
+            _version++;
+            if (_activePath is not null)
                 ArtworkImageService.SourceInvalidated -= OnSourceInvalidated;
-                Cancel(clearSource: true);
-            }
-        }
-
-        public void OnUnloaded(object sender, RoutedEventArgs args)
-        {
-            ArtworkImageService.SourceInvalidated -= OnSourceInvalidated;
-            Cancel(clearSource: true);
-        }
-
-        private void Cancel(bool clearSource)
-        {
+            Volatile.Write(ref _activePath, null);
             _cancellation?.Cancel();
             _cancellation?.Dispose();
             _cancellation = null;
-            if (clearSource)
+            if (_hasSource)
             {
                 image.BeginAnimation(UIElement.OpacityProperty, null);
                 ClearSource();
-                image.Opacity = 0;
-                SetVisualState(ArtworkLoadState.Empty);
             }
+            if (image.Opacity != 0) image.Opacity = 0;
+            if (GetState(image) != ArtworkLoadState.Empty) SetVisualState(ArtworkLoadState.Empty);
         }
 
         public void Restart()
         {
-            var version = ++_version;
-            _cancellation?.Cancel();
-            _cancellation?.Dispose();
-            _cancellation = null;
-            image.BeginAnimation(UIElement.OpacityProperty, null);
-            ClearSource();
-            image.Opacity = 0;
-            SetVisualState(ArtworkLoadState.Empty);
+            ResetRequest();
+            if (!image.IsLoaded || !image.IsVisible || string.IsNullOrWhiteSpace(GetPath(image))) return;
+            if (GetPriority(image) == ArtworkRequestPriority.Immediate)
+            {
+                _pendingStart?.Abort();
+                _pendingStart = null;
+                Start();
+                return;
+            }
+
+            // WPF can update the path, priority, and visibility in one layout pass.
+            _pendingStart ??= image.Dispatcher.InvokeAsync(Start, DispatcherPriority.Background);
+        }
+
+        private void Start()
+        {
+            _pendingStart = null;
             var path = GetPath(image);
             if (!image.IsLoaded || !image.IsVisible || string.IsNullOrWhiteSpace(path) || ArtworkImageService.Current is null) return;
-            ArtworkImageService.SourceInvalidated -= OnSourceInvalidated;
+            try { path = Path.GetFullPath(path); }
+            catch (Exception exception) when (exception is ArgumentException or NotSupportedException or PathTooLongException)
+            {
+                SetVisualState(ArtworkLoadState.FailedPermanent, exception.GetType().Name);
+                return;
+            }
+            Volatile.Write(ref _activePath, path);
             ArtworkImageService.SourceInvalidated += OnSourceInvalidated;
             var source = new CancellationTokenSource();
             _cancellation = source;
@@ -538,17 +590,18 @@ public static class AsyncArtwork
                 path,
                 Math.Clamp(GetDecodePixelWidth(image), 32, 1200),
                 GetPriority(image),
-                version,
+                _version,
                 source.Token);
         }
 
         private void OnSourceInvalidated(string path)
         {
-            var current = GetPath(image);
-            if (string.IsNullOrWhiteSpace(current)
-                || !Path.GetFullPath(current).Equals(path, StringComparison.OrdinalIgnoreCase))
-                return;
-            _ = image.Dispatcher.BeginInvoke(Restart);
+            if (!string.Equals(Volatile.Read(ref _activePath), path, StringComparison.OrdinalIgnoreCase)) return;
+            _ = image.Dispatcher.BeginInvoke(() =>
+            {
+                if (string.Equals(_activePath, path, StringComparison.OrdinalIgnoreCase))
+                    Restart();
+            });
         }
 
         private async Task LoadAsync(

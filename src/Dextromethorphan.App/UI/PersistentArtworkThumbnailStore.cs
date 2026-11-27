@@ -35,9 +35,17 @@ public sealed class PersistentArtworkThumbnailStore
         CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        Interlocked.Increment(ref _requests);
         if (!TryDescribeSource(sourcePath, out var source)) return null;
+        return GetOrCreate(source, requestedWidth, cancellationToken);
+    }
 
+    internal ArtworkThumbnailResult? GetOrCreate(
+        ArtworkSource source,
+        int requestedWidth,
+        CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        Interlocked.Increment(ref _requests);
         var variant = ArtworkThumbnailVariant.ForRequestedWidth(requestedWidth);
         var target = VariantPath(source.Identity, variant);
         if (TryUseExisting(target))
@@ -70,7 +78,7 @@ public sealed class PersistentArtworkThumbnailStore
             or NotSupportedException or ArgumentException or InvalidOperationException or FileFormatException)
         {
             Interlocked.Increment(ref _failures);
-            _diagnostics.Error("artwork", "thumbnail.variant-generation", exception, Data(sourcePath, variant));
+            _diagnostics.Error("artwork", "thumbnail.variant-generation", exception, Data(source.Path, variant));
             return null;
         }
         finally
@@ -86,9 +94,6 @@ public sealed class PersistentArtworkThumbnailStore
         Interlocked.Read(ref _sourceDecodes),
         Interlocked.Read(ref _variantsGenerated),
         Interlocked.Read(ref _failures));
-
-    internal string? GetSourceIdentity(string sourcePath) =>
-        TryDescribeSource(sourcePath, out var source) ? source.Identity : null;
 
     private ArtworkImageRejectionReason GenerateVariant(
         ArtworkSource source,
@@ -211,7 +216,7 @@ public sealed class PersistentArtworkThumbnailStore
         }
     }
 
-    private bool TryDescribeSource(string path, out ArtworkSource source)
+    internal bool TryDescribeSource(string path, out ArtworkSource source)
     {
         source = default;
         if (string.IsNullOrWhiteSpace(path)) return false;
@@ -273,7 +278,7 @@ public sealed class PersistentArtworkThumbnailStore
         ["width"] = variant.PixelWidth
     };
 
-    private readonly record struct ArtworkSource(string Path, string Identity);
+    internal readonly record struct ArtworkSource(string Path, string Identity);
 }
 
 internal readonly record struct ArtworkThumbnailResult(

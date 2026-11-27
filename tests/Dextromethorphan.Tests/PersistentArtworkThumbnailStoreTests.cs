@@ -3,6 +3,7 @@ using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using Dextromethorphan.App.Diagnostics;
 using Dextromethorphan.App.UI;
+using Dextromethorphan.App.ViewModels;
 using Dextromethorphan.Infrastructure.Storage;
 
 namespace Dextromethorphan.Tests;
@@ -78,7 +79,44 @@ public sealed class PersistentArtworkThumbnailStoreTests
         }
     }
 
-    private static void WriteSourceArtwork(string path)
+    [Fact]
+    public async Task WorkerUsesCurrentSourceAfterInvalidationAndKeepsWarmDecode()
+    {
+        var token = TestContext.Current.CancellationToken;
+        var root = Path.Combine(Path.GetTempPath(), "Dextromethorphan.Tests", Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            var source = Path.Combine(root, "source.png");
+            WriteSourceArtwork(source);
+            var diagnostics = new DeveloperDiagnostics();
+            using var updates = new ArtworkPropertyUpdateBatcher(static action => action());
+            using var images = new ArtworkImageService(diagnostics, updates,
+                new PersistentArtworkThumbnailStore(new AppPaths(root), diagnostics));
+
+            var first = await images.GetAsync(source, 64, ArtworkRequestPriority.Visible, token);
+            Assert.NotNull(first);
+            Assert.True(first.IsFrozen);
+            Assert.Same(first, await images.GetAsync(source, 64, ArtworkRequestPriority.Immediate, token));
+            var warm = images.GetRuntimeMetrics();
+            Assert.Equal(2, warm.SourceProbes);
+            Assert.Equal(1, warm.Decodes);
+
+            WriteSourceArtwork(source, blue: 0x12);
+            File.SetLastWriteTimeUtc(source, DateTime.UtcNow.AddSeconds(5));
+            images.InvalidatePath(source);
+            var replacement = await images.GetAsync(source, 64, ArtworkRequestPriority.Visible, token);
+            Assert.NotNull(replacement);
+            Assert.NotSame(first, replacement);
+            Assert.Equal(2, images.GetRuntimeMetrics().Decodes);
+        }
+        finally
+        {
+            Directory.Delete(root, true);
+        }
+    }
+
+    private static void WriteSourceArtwork(string path, byte blue = 0xCA)
     {
         const int width = 1200;
         const int height = 800;
@@ -86,7 +124,7 @@ public sealed class PersistentArtworkThumbnailStoreTests
         var pixels = new byte[width * height * bytesPerPixel];
         for (var index = 0; index < pixels.Length; index += bytesPerPixel)
         {
-            pixels[index] = 0xCA;
+            pixels[index] = blue;
             pixels[index + 1] = 0x57;
             pixels[index + 2] = 0x2A;
             pixels[index + 3] = 0xFF;

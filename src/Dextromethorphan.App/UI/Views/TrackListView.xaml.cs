@@ -3,6 +3,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Threading;
 using Dextromethorphan.App.ViewModels;
 using Dextromethorphan.Core.Models;
 using Microsoft.Win32;
@@ -14,37 +15,81 @@ public partial class TrackListView : UserControl
     private Point _dragStart;
     private ListBoxItem? _dragSource;
     private bool _dragStarted;
+    private bool _presentationRefreshPending;
+    private bool _applyingPresentation;
+    private IReadOnlyList<TrackColumnLayoutEntry>? _columnLayout;
     public TrackListView()
     {
         InitializeComponent();
         DataContextChanged += TrackListView_DataContextChanged;
+        IsVisibleChanged += (_, _) => SchedulePresentationRefresh();
     }
 
+    public bool RetainRowsOnHide { get; set; }
+    internal ListBox List => TrackList;
     public event RoutedEventHandler? TrackListReady;
     public event ScrollChangedEventHandler? TrackScrollChanged;
 
     private void TrackListView_DataContextChanged(object sender, DependencyPropertyChangedEventArgs e)
     {
+        _columnLayout = null;
         if (e.OldValue is MainViewModel oldViewModel)
             oldViewModel.PropertyChanged -= ViewModel_PropertyChanged;
         if (e.NewValue is MainViewModel viewModel)
             viewModel.PropertyChanged += ViewModel_PropertyChanged;
-        Dispatcher.BeginInvoke(ApplyVisibleRows, System.Windows.Threading.DispatcherPriority.Loaded);
+        _applyingPresentation = true;
+        try { TrackList.ItemsSource = null; }
+        finally { _applyingPresentation = false; }
+        SchedulePresentationRefresh();
     }
 
     private void ViewModel_PropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
     {
         if (e.PropertyName is nameof(MainViewModel.TrackColumnOrder) or nameof(MainViewModel.VisibleTrackColumns) or nameof(MainViewModel.TrackColumnWidths))
-            Dispatcher.BeginInvoke(ApplyVisibleRows, System.Windows.Threading.DispatcherPriority.Loaded);
+        {
+            _columnLayout = null;
+            Dispatcher.BeginInvoke(ApplyVisibleRows, DispatcherPriority.Loaded);
+        }
+        if (e.PropertyName is nameof(MainViewModel.BrowseTracks) or nameof(MainViewModel.SelectedTrack) && IsVisible)
+            SchedulePresentationRefresh();
+    }
+
+    private void SchedulePresentationRefresh()
+    {
+        if (_presentationRefreshPending) return;
+        _presentationRefreshPending = true;
+        Dispatcher.BeginInvoke(DispatcherPriority.DataBind, () =>
+        {
+            _presentationRefreshPending = false;
+            _applyingPresentation = true;
+            try
+            {
+                if (!IsVisible || DataContext is not MainViewModel viewModel)
+                {
+                    if (!RetainRowsOnHide) TrackList.ItemsSource = null;
+                    return;
+                }
+
+                if (!ReferenceEquals(TrackList.ItemsSource, viewModel.BrowseTracks))
+                    TrackList.ItemsSource = viewModel.BrowseTracks;
+                if (!ReferenceEquals(TrackList.SelectedItem, viewModel.SelectedTrack))
+                    TrackList.SelectedItem = viewModel.SelectedTrack;
+                if (_columnLayout is null) ApplyVisibleRows();
+                viewModel.SetSelectedTracks(TrackList.SelectedItems.OfType<Track>());
+            }
+            finally { _applyingPresentation = false; }
+        });
     }
 
     private void TrackRow_Loaded(object sender, RoutedEventArgs e) => ApplyRowLayout(sender as Grid);
 
     private void ApplyVisibleRows()
     {
-        foreach (var item in TrackList.Items)
+        if (!TrackList.IsVisible || FindVisualChild<VirtualizingStackPanel>(TrackList) is not { } rows)
+            return;
+        for (var index = 0; index < VisualTreeHelper.GetChildrenCount(rows); index++)
         {
-            if (TrackList.ItemContainerGenerator.ContainerFromItem(item) is ListBoxItem container
+            if (VisualTreeHelper.GetChild(rows, index) is ListBoxItem container
                 && FindVisualChild<Grid>(container) is { } row)
                 ApplyRowLayout(row);
         }
@@ -62,7 +107,7 @@ public partial class TrackListView : UserControl
             .ToDictionary(
                 child => (string)child.Tag,
                 StringComparer.OrdinalIgnoreCase);
-        var layout = TrackListColumnLayout.Resolve(
+        var layout = _columnLayout ??= TrackListColumnLayout.Resolve(
             viewModel.TrackColumnOrder,
             viewModel.VisibleTrackColumns,
             viewModel.TrackColumnWidths);
@@ -90,15 +135,18 @@ public partial class TrackListView : UserControl
 
     private void TrackList_Loaded(object sender, RoutedEventArgs e)
     {
-        if (DataContext is MainViewModel viewModel)
-            viewModel.SetSelectedTracks(TrackList.SelectedItems.OfType<Track>());
+        SchedulePresentationRefresh();
         TrackListReady?.Invoke(TrackList, e);
     }
 
     private void TrackList_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (DataContext is MainViewModel viewModel)
+        if (!_applyingPresentation && IsVisible && DataContext is MainViewModel viewModel
+            && ReferenceEquals(TrackList.ItemsSource, viewModel.BrowseTracks))
+        {
+            viewModel.SelectedTrack = TrackList.SelectedItem as Track;
             viewModel.SetSelectedTracks(TrackList.SelectedItems.OfType<Track>());
+        }
     }
 
     private void TrackList_ScrollChanged(

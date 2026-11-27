@@ -6,6 +6,20 @@ namespace Dextromethorphan.Tests;
 public sealed class LrcParserTests
 {
     [Fact]
+    public void RepeatedTagsCannotExpandBeyondLyricAndKaraokeBudgets()
+    {
+        var timed = "[00:01][00:02]" + string.Concat(Enumerable.Repeat("<00:01>word ", 12)) + "\n";
+        var document = LrcParser.Parse(string.Concat(Enumerable.Repeat(timed, LrcParser.MaximumLines)));
+
+        Assert.Equal(LrcParser.MaximumLines, document.Lines.Count);
+        Assert.InRange(document.Lines.Sum(line => line.Words.Count),
+            LrcParser.MaximumTimedWords - 11, LrcParser.MaximumTimedWords);
+        Assert.Contains(document.Lines, line => line.Words.Count == 0 && line.Text.Contains("word"));
+        Assert.All(document.Lines.Where(line => line.Start == TimeSpan.FromSeconds(1)),
+            line => Assert.Equal(TimeSpan.FromSeconds(2), line.End));
+    }
+
+    [Fact]
     public void ParsesMultipleTimestampsOffsetAndEnhancedWords()
     {
         const string source = """

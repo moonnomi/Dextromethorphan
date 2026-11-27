@@ -15,9 +15,13 @@ public sealed class HighlightTextBlock : TextBlock
     private static void OnHighlightChanged(DependencyObject dependencyObject, DependencyPropertyChangedEventArgs args)
     {
         if (dependencyObject is not HighlightTextBlock block) return;
-        block.Inlines.Clear();
         var source = block.SourceText ?? string.Empty; var query = block.Query?.Trim() ?? string.Empty;
-        if (query.Length == 0) { block.Inlines.Add(new Run(source)); return; }
+        if (query.Length == 0 || source.IndexOf(query, StringComparison.CurrentCultureIgnoreCase) < 0)
+        {
+            block.Text = source;
+            return;
+        }
+        block.Inlines.Clear();
         var start = 0;
         while (start < source.Length)
         {

@@ -12,6 +12,8 @@
         WindowStartupLocation="CenterScreen" WindowStyle="None" ResizeMode="CanResize" PreviewKeyDown="Window_PreviewKeyDown" KeyDown="Window_KeyDown" PreviewMouseDown="Window_PreviewMouseDown" Closing="Window_Closing" AllowDrop="True" PreviewDragEnter="Window_PreviewDragEnter" PreviewDragOver="Window_PreviewDragOver" PreviewDragLeave="Window_PreviewDragLeave" PreviewDrop="Window_PreviewDrop"
         KeyboardNavigation.TabNavigation="Continue"
         KeyboardNavigation.ControlTabNavigation="Continue"
+        Background="{DynamicResource BackgroundBrush}" Foreground="{DynamicResource TextBrush}"
+        FontFamily="{DynamicResource AppFontFamily}" FontSize="{DynamicResource AppFontSize}"
         AutomationProperties.Name="Dextromethorphan music player">
     <shell:WindowChrome.WindowChrome>
         <shell:WindowChrome CaptionHeight="0" ResizeBorderThickness="6" GlassFrameThickness="0" CornerRadius="10" UseAeroCaptionButtons="False"/>
@@ -24,33 +26,18 @@
             </Border>
             <HierarchicalDataTemplate.Triggers><DataTrigger Binding="{Binding IsSelected}" Value="True"><Setter TargetName="FolderNodeSurface" Property="Background" Value="{DynamicResource AccentSoftBrush}"/></DataTrigger></HierarchicalDataTemplate.Triggers>
         </HierarchicalDataTemplate>
-        <DataTemplate x:Key="TrackListTemplate">
-            <views:TrackListView
-                TrackListReady="TrackList_Loaded"
-                TrackScrollChanged="TrackList_ScrollChanged"/>
-        </DataTemplate>
+        <ContextMenu x:Key="GroupCardMenu" Opened="GalleryContextMenu_Opened" Closed="GalleryContextMenu_Closed">
+            <MenuItem Header="_Open collection" Tag="Open"/>
+            <MenuItem Header="_Play collection" Tag="Play"/>
+            <Separator/>
+            <MenuItem Header="Play _next" Tag="Next"/>
+            <MenuItem Header="Add to _queue" Tag="Enqueue"/>
+        </ContextMenu>
 
         <DataTemplate x:Key="GroupCardTemplate">
             <Grid Width="{Binding DataContext.AlbumTileSize, RelativeSource={RelativeSource AncestorType=Window}}"
                   Margin="0,0,14,18"
-                  Tag="{Binding DataContext, RelativeSource={RelativeSource AncestorType=Window}}">
-                <Grid.ContextMenu>
-                    <ContextMenu>
-                        <MenuItem Header="_Open collection"
-                                  Command="{Binding PlacementTarget.Tag.SelectGroupCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}"
-                                  CommandParameter="{Binding PlacementTarget.DataContext, RelativeSource={RelativeSource AncestorType=ContextMenu}}"/>
-                        <MenuItem Header="_Play collection"
-                                  Command="{Binding PlacementTarget.Tag.PlayGroupCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}"
-                                  CommandParameter="{Binding PlacementTarget.DataContext, RelativeSource={RelativeSource AncestorType=ContextMenu}}"/>
-                        <Separator/>
-                        <MenuItem Header="Play _next"
-                                  Command="{Binding PlacementTarget.Tag.PlayGroupNextCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}"
-                                  CommandParameter="{Binding PlacementTarget.DataContext, RelativeSource={RelativeSource AncestorType=ContextMenu}}"/>
-                        <MenuItem Header="Add to _queue"
-                                  Command="{Binding PlacementTarget.Tag.AddGroupToQueueCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}"
-                                  CommandParameter="{Binding PlacementTarget.DataContext, RelativeSource={RelativeSource AncestorType=ContextMenu}}"/>
-                    </ContextMenu>
-                </Grid.ContextMenu>
+                  ContextMenu="{StaticResource GroupCardMenu}">
                 <Button Style="{StaticResource CardButton}"
                         Command="{Binding DataContext.SelectGroupCommand, RelativeSource={RelativeSource AncestorType=Window}}"
                         CommandParameter="{Binding}"
@@ -78,11 +65,7 @@
         </DataTemplate>
 
         <DataTemplate x:Key="GalleryRowTemplate">
-            <ItemsControl ItemsSource="{Binding Cards}" ItemTemplate="{StaticResource GroupCardTemplate}" HorizontalAlignment="Left" Focusable="False">
-                <ItemsControl.ItemsPanel>
-                    <ItemsPanelTemplate><StackPanel Orientation="Horizontal"/></ItemsPanelTemplate>
-                </ItemsControl.ItemsPanel>
-            </ItemsControl>
+            <ui:GalleryRowPresenter Row="{Binding}" CardTemplate="{StaticResource GroupCardTemplate}" HorizontalAlignment="Left" Focusable="False"/>
         </DataTemplate>
 
         <DataTemplate x:Key="SidebarCardTemplate">
@@ -266,7 +249,7 @@
                             </Border>
                             <Grid Grid.Column="1"><Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
                                 <Grid Margin="0,0,0,20"><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions><StackPanel><TextBlock Text="{Binding SelectedCard.Title}" FontSize="28" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/><TextBlock Text="{Binding SelectedCard.Subtitle}" Foreground="{DynamicResource TextMutedBrush}" FontSize="13" Margin="0,7,0,0" TextTrimming="CharacterEllipsis"/><TextBlock Text="{Binding SelectedCard.CountText}" Foreground="{DynamicResource AccentBrush}" FontSize="11" Margin="0,8,0,0"/><TextBlock Text="{Binding ArtistProfileText}" Foreground="{DynamicResource TextBrush}" FontSize="11" Margin="0,8,0,0"/><TextBlock Text="{Binding ArtistDiscographyText}" Foreground="{DynamicResource TextMutedBrush}" FontSize="10" Margin="0,3,0,0" TextWrapping="Wrap" TextTrimming="CharacterEllipsis"/><TextBlock Text="{Binding ArtistProfileAttribution}" Foreground="{DynamicResource TextMutedBrush}" FontSize="9" Margin="0,3,0,0" TextWrapping="Wrap"/></StackPanel><Button Grid.Column="1" Style="{StaticResource PrimaryButton}" Command="{Binding PlayGroupCommand}" CommandParameter="{Binding SelectedCard}" Content="_Play collection" AutomationProperties.Name="Play collection" VerticalAlignment="Center"/></Grid>
-                                <ContentControl Grid.Row="1" Content="{Binding}" ContentTemplate="{StaticResource TrackListTemplate}"/>
+                                <views:TrackListView x:Name="CollectionTrackList" Grid.Row="1" RetainRowsOnHide="True" TrackListReady="TrackList_Loaded" TrackScrollChanged="TrackList_ScrollChanged"/>
                             </Grid>
                         </Grid>
 
@@ -274,7 +257,7 @@
                         <Grid Visibility="{Binding IsTrackView, Converter={StaticResource BoolToVisibility}}" Margin="24,18,24,16">
                             <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
                             <Grid Margin="0,0,0,12"><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions><StackPanel><TextBlock Text="{Binding SelectedGroupTitle}" FontSize="18" FontWeight="SemiBold"/><TextBlock Text="{Binding SelectedGroupSubtitle}" Foreground="{DynamicResource TextMutedBrush}" FontSize="11" Margin="0,3,0,0"/></StackPanel><Button Grid.Column="1" Style="{StaticResource PrimaryButton}" Command="{Binding PlaySelectedCommand}" Content="_Play selected" AutomationProperties.Name="Play selected tracks" VerticalAlignment="Center"/></Grid>
-                            <ContentControl Grid.Row="1" Content="{Binding}" ContentTemplate="{StaticResource TrackListTemplate}"/>
+                            <views:TrackListView x:Name="SongsTrackList" Grid.Row="1" RetainRowsOnHide="True" TrackListReady="TrackList_Loaded" TrackScrollChanged="TrackList_ScrollChanged"/>
                         </Grid>
 
                         <!-- Folders and playlists -->
@@ -286,7 +269,7 @@
                                     <ListBox x:Name="SidebarList" Grid.Row="1" ItemsSource="{Binding SidebarCards}" ItemTemplate="{StaticResource SidebarCardTemplate}" Background="Transparent" BorderThickness="0" Loaded="SidebarList_Loaded" ScrollViewer.ScrollChanged="SidebarList_ScrollChanged" ScrollViewer.HorizontalScrollBarVisibility="Disabled" ScrollViewer.VerticalScrollBarVisibility="Auto" ScrollViewer.CanContentScroll="True" ScrollViewer.PanningMode="VerticalOnly" VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling" VirtualizingPanel.ScrollUnit="Pixel" ui:SmoothScrollBehavior.Enabled="True" Visibility="{Binding IsPlaylistView, Converter={StaticResource BoolToVisibility}}" AutomationProperties.Name="Playlists"><ListBox.ItemsPanel><ItemsPanelTemplate><VirtualizingStackPanel/></ItemsPanelTemplate></ListBox.ItemsPanel><ListBox.ItemContainerStyle><Style TargetType="ListBoxItem"><Setter Property="HorizontalContentAlignment" Value="Stretch"/><Setter Property="Padding" Value="0"/><Setter Property="Margin" Value="0"/><Setter Property="Background" Value="Transparent"/><Setter Property="IsTabStop" Value="False"/><Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ListBoxItem"><ContentPresenter/></ControlTemplate></Setter.Value></Setter></Style></ListBox.ItemContainerStyle></ListBox>
                                 </Grid>
                             </Border>
-                            <Grid Grid.Column="1" Margin="22,18,24,16"><Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions><Grid Margin="0,0,0,12"><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions><StackPanel><TextBlock Text="{Binding SelectedGroupTitle}" FontSize="20" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/><TextBlock Text="{Binding SelectedGroupSubtitle}" Foreground="{DynamicResource TextMutedBrush}" FontSize="11" Margin="0,4,0,0" TextTrimming="CharacterEllipsis"/></StackPanel><Button Grid.Column="1" Style="{StaticResource PrimaryButton}" Command="{Binding PlayGroupCommand}" CommandParameter="{Binding SelectedCard}" Content="_Play" AutomationProperties.Name="Play collection" VerticalAlignment="Center"/></Grid><ContentControl Grid.Row="1" Content="{Binding}" ContentTemplate="{StaticResource TrackListTemplate}"/></Grid>
+                            <Grid Grid.Column="1" Margin="22,18,24,16"><Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions><Grid Margin="0,0,0,12"><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions><StackPanel><TextBlock Text="{Binding SelectedGroupTitle}" FontSize="20" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/><TextBlock Text="{Binding SelectedGroupSubtitle}" Foreground="{DynamicResource TextMutedBrush}" FontSize="11" Margin="0,4,0,0" TextTrimming="CharacterEllipsis"/></StackPanel><Button Grid.Column="1" Style="{StaticResource PrimaryButton}" Command="{Binding PlayGroupCommand}" CommandParameter="{Binding SelectedCard}" Content="_Play" AutomationProperties.Name="Play collection" VerticalAlignment="Center"/></Grid><views:TrackListView x:Name="SidebarTrackList" Grid.Row="1" TrackListReady="TrackList_Loaded" TrackScrollChanged="TrackList_ScrollChanged"/></Grid>
                         </Grid>
 
                         <!-- Focused now playing -->
@@ -672,7 +655,8 @@
                 <Button Style="{StaticResource IconButton}" Width="24" Height="20" Padding="0" FontFamily="Segoe Fluent Icons" FontSize="11" Content="&#xE8A4;" Click="OpenPlaybackMenu_Click" ToolTip="Bookmarks and playback options" AutomationProperties.Name="Bookmarks and playback options"/>
             </StackPanel>
 
-            <Border Grid.Row="1"
+            <Border x:Name="NoticeToast"
+                    Grid.Row="1"
                     Panel.ZIndex="120"
                     HorizontalAlignment="Center"
                     VerticalAlignment="Bottom"
@@ -687,32 +671,53 @@
                     <Style TargetType="Border">
                         <Setter Property="Background" Value="{DynamicResource SurfaceRaisedBrush}"/>
                         <Setter Property="BorderBrush" Value="{DynamicResource AccentBrush}"/>
+                        <Setter Property="TextElement.Foreground" Value="{DynamicResource TextBrush}"/>
                         <Style.Triggers>
                             <DataTrigger Binding="{Binding ActiveToast.Severity}" Value="Success">
                                 <Setter Property="Background" Value="{DynamicResource SuccessSoftBrush}"/>
                                 <Setter Property="BorderBrush" Value="{DynamicResource SuccessBrush}"/>
+                                <Setter Property="TextElement.Foreground" Value="{DynamicResource SuccessBrush}"/>
                             </DataTrigger>
                             <DataTrigger Binding="{Binding ActiveToast.Severity}" Value="Warning">
                                 <Setter Property="Background" Value="{DynamicResource WarningSoftBrush}"/>
                                 <Setter Property="BorderBrush" Value="{DynamicResource WarningBrush}"/>
+                                <Setter Property="TextElement.Foreground" Value="{DynamicResource WarningBrush}"/>
                             </DataTrigger>
                             <DataTrigger Binding="{Binding ActiveToast.Severity}" Value="Error">
                                 <Setter Property="Background" Value="{DynamicResource ErrorSoftBrush}"/>
                                 <Setter Property="BorderBrush" Value="{DynamicResource ErrorBrush}"/>
+                                <Setter Property="TextElement.Foreground" Value="{DynamicResource ErrorBrush}"/>
                             </DataTrigger>
                         </Style.Triggers>
                     </Style>
                 </Border.Style>
                 <Grid>
                     <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-                    <TextBlock Text="{Binding ActiveToast.Glyph}" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="15" VerticalAlignment="Center" Margin="2,0,9,0">
-                        <TextBlock.Style><Style TargetType="TextBlock"><Setter Property="Foreground" Value="{DynamicResource AccentBrush}"/><Style.Triggers><DataTrigger Binding="{Binding ActiveToast.Severity}" Value="Success"><Setter Property="Foreground" Value="{DynamicResource SuccessBrush}"/></DataTrigger><DataTrigger Binding="{Binding ActiveToast.Severity}" Value="Warning"><Setter Property="Foreground" Value="{DynamicResource WarningBrush}"/></DataTrigger><DataTrigger Binding="{Binding ActiveToast.Severity}" Value="Error"><Setter Property="Foreground" Value="{DynamicResource ErrorBrush}"/></DataTrigger></Style.Triggers></Style></TextBlock.Style>
+                    <TextBlock Text="{Binding ActiveToast.Glyph}" Foreground="{Binding (TextElement.Foreground), ElementName=NoticeToast}" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="15" VerticalAlignment="Center" Margin="2,0,9,0"/>
+                    <TextBlock Grid.Column="1" Text="{Binding ActiveToast.Message}" Foreground="{Binding (TextElement.Foreground), ElementName=NoticeToast}"
+                               FontSize="12" VerticalAlignment="Center" AutomationProperties.Name="{Binding ActiveToast.AutomationText}" ui:LiveRegionBehavior.Announcement="{Binding ActiveToast}">
+                        <TextBlock.Style><Style TargetType="TextBlock"><Setter Property="AutomationProperties.LiveSetting" Value="Polite"/><Style.Triggers><DataTrigger Binding="{Binding ActiveToast.Severity}" Value="Error"><Setter Property="AutomationProperties.LiveSetting" Value="Assertive"/></DataTrigger></Style.Triggers></Style></TextBlock.Style>
                     </TextBlock>
-                    <TextBlock Grid.Column="1" Text="{Binding ActiveToast.Message}" FontSize="12" VerticalAlignment="Center" AutomationProperties.Name="{Binding ActiveToast.AutomationText}" ui:LiveRegionBehavior.Announcement="{Binding ActiveToast}">
-                        <TextBlock.Style><Style TargetType="TextBlock"><Setter Property="Foreground" Value="{DynamicResource TextBrush}"/><Setter Property="AutomationProperties.LiveSetting" Value="Polite"/><Style.Triggers><DataTrigger Binding="{Binding ActiveToast.Severity}" Value="Error"><Setter Property="AutomationProperties.LiveSetting" Value="Assertive"/></DataTrigger></Style.Triggers></Style></TextBlock.Style>
-                    </TextBlock>
-                    <Button Grid.Column="2" Width="30" Height="30" Margin="10,0,0,0" Content="&#xE711;" Command="{Binding DismissNoticeCommand}" ToolTip="Dismiss notification" AutomationProperties.Name="Dismiss notification">
-                        <Button.Style><Style TargetType="Button" BasedOn="{StaticResource IconButton}"><Style.Triggers><DataTrigger Binding="{Binding ActiveToast.Severity}" Value="Success"><Setter Property="Foreground" Value="{DynamicResource SuccessBrush}"/></DataTrigger><DataTrigger Binding="{Binding ActiveToast.Severity}" Value="Warning"><Setter Property="Foreground" Value="{DynamicResource WarningBrush}"/></DataTrigger><DataTrigger Binding="{Binding ActiveToast.Severity}" Value="Error"><Setter Property="Foreground" Value="{DynamicResource ErrorBrush}"/></DataTrigger></Style.Triggers></Style></Button.Style>
+                    <Button Grid.Column="2" Width="30" Height="30" Margin="10,0,0,0" Content="&#xE711;"
+                            Style="{StaticResource IconButton}" Foreground="{Binding (TextElement.Foreground), ElementName=NoticeToast}"
+                            FocusVisualStyle="{x:Null}" Command="{Binding DismissNoticeCommand}" ToolTip="Dismiss notification" AutomationProperties.Name="Dismiss notification">
+                        <Button.Template>
+                            <ControlTemplate TargetType="Button">
+                                <Grid Background="Transparent">
+                                    <Border x:Name="HoverTint" Background="{TemplateBinding Foreground}" Opacity="0" CornerRadius="{StaticResource RadiusControl}"/>
+                                    <Border x:Name="FocusRing" BorderBrush="{TemplateBinding Foreground}" BorderThickness="{StaticResource FocusRingThickness}"
+                                            CornerRadius="{StaticResource RadiusControl}" Opacity="0"/>
+                                    <TextBlock Text="{TemplateBinding Content}" Foreground="{TemplateBinding Foreground}"
+                                               HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                </Grid>
+                                <ControlTemplate.Triggers>
+                                    <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="HoverTint" Property="Opacity" Value="0.10"/></Trigger>
+                                    <Trigger Property="IsPressed" Value="True"><Setter TargetName="HoverTint" Property="Opacity" Value="0.20"/></Trigger>
+                                    <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="FocusRing" Property="Opacity" Value="1"/></Trigger>
+                                    <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="{StaticResource StateDisabledOpacity}"/></Trigger>
+                                </ControlTemplate.Triggers>
+                            </ControlTemplate>
+                        </Button.Template>
                     </Button>
                 </Grid>
             </Border>

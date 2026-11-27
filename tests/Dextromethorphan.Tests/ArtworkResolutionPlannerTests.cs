@@ -65,6 +65,27 @@ public sealed class ArtworkResolutionPlannerTests
         Assert.Empty(planned);
     }
 
+    [Fact]
+    public void ArtworkReconciliationChecksEachCoverOnceAndSkipsHealthyMedia()
+    {
+        var healthy = new Track { Path = "healthy.wav", Title = "Healthy", ArtworkPath = "cover.png" };
+        var another = healthy with { Path = "another.wav" };
+        var stale = new Track { Path = "stale.cue-track", MediaPath = "source.wav", Title = "Stale", ArtworkPath = "gone.png" };
+        var missing = stale with { Path = "absent.wav", MediaPath = null };
+        var probes = new List<string>();
+        var result = MainViewModel.FindMissingArtworkReferences(
+            [healthy, another, stale, missing, healthy with { IsMissing = true }, healthy with { ArtworkPath = null }],
+            path =>
+            {
+                probes.Add(path);
+                return path is "cover.png" or "source.wav";
+            },
+            TestContext.Current.CancellationToken);
+
+        Assert.Same(stale, Assert.Single(result));
+        Assert.Equal(["cover.png", "gone.png", "source.wav", "absent.wav"], probes);
+    }
+
     private static LibraryCardViewModel Card(string key) => new()
     {
         Kind = "Album",

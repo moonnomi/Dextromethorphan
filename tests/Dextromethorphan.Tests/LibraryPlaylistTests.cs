@@ -40,8 +40,8 @@ public sealed class LibraryPlaylistTests : IDisposable
         var repository = new SqliteLibraryRepository(paths);
         await repository.InitializeAsync(cancellationToken);
         await repository.UpsertAsync(Track("legacy.flac", "Legacy Song", "Archive", "Jazz", DateTimeOffset.UtcNow), cancellationToken);
-        Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
-        await using (var connection = new Microsoft.Data.Sqlite.SqliteConnection($"Data Source={paths.DatabaseFile}"))
+        var direct = new Microsoft.Data.Sqlite.SqliteConnectionStringBuilder(repository.ConnectionString) { Pooling = false };
+        await using (var connection = new Microsoft.Data.Sqlite.SqliteConnection(direct.ToString()))
         {
             await connection.OpenAsync(cancellationToken);
             await using var command = connection.CreateCommand();
@@ -73,6 +73,57 @@ public sealed class LibraryPlaylistTests : IDisposable
         Assert.Same(tracks[0].Genre, tracks[1].Genre);
         Assert.Same(tracks[0].Codec, tracks[1].Codec);
         Assert.Same(tracks[0].ArtworkPath, tracks[1].ArtworkPath);
+    }
+
+    [Fact]
+    public async Task PooledMetadataMatchesIndividualReadsForUnicodeAndLongValues()
+    {
+        var cancellationToken = TestContext.Current.CancellationToken;
+        var library = new SqliteLibraryRepository(new AppPaths(_root));
+        await library.InitializeAsync(cancellationToken);
+        var now = DateTimeOffset.UtcNow;
+        var first = Track("one.flac", "One", "宇多田ヒカル 🎼", "", now) with
+        {
+            Album = new string('音', 600),
+            Composer = "José\0Other"
+        };
+        var second = first with { Path = Path.Combine(_root, "two.flac"), Title = "Two" };
+        await library.UpsertBatchAsync([first, second], cancellationToken);
+
+        var tracks = await library.GetAllAsync(cancellationToken);
+        Assert.Equal(2, tracks.Count);
+        foreach (var track in tracks)
+        {
+            var direct = await library.GetByPathAsync(track.Path, cancellationToken);
+            Assert.NotNull(direct);
+            Assert.Equal(first.Artist, track.Artist);
+            Assert.Equal(direct.Composer, track.Composer);
+            Assert.Equal(first.Composer, track.Composer);
+            Assert.Equal(first.Album, track.Album);
+            Assert.Empty(track.Genre);
+            Assert.Null(track.MediaPath);
+        }
+        Assert.Same(tracks[0].Artist, tracks[1].Artist);
+        Assert.Same(tracks[0].Album, tracks[1].Album);
+    }
+
+    [Fact]
+    public async Task BulkReadPreservesSqliteAlbumAndTrackOrder()
+    {
+        var token = TestContext.Current.CancellationToken;
+        var library = new SqliteLibraryRepository(new AppPaths(_root));
+        await library.InitializeAsync(token);
+        var now = DateTimeOffset.UtcNow;
+        await library.UpsertBatchAsync([
+            Track("later.flac", "Later", "Band", "Rock", now) with { Album = "a", DiscNumber = 2, TrackNumber = 1 },
+            Track("lower.flac", "lower", "Band", "Rock", now) with { Album = "A", DiscNumber = 1, TrackNumber = 2 },
+            Track("upper.flac", "Upper", "Band", "Rock", now) with { Album = "a", DiscNumber = 1, TrackNumber = 2 },
+            Track("first.flac", "First", "Band", "Rock", now) with { Album = "A", DiscNumber = 1, TrackNumber = 1 }
+        ], token);
+
+        var tracks = await library.GetAllAsync(token);
+        Assert.Equal(["First", "lower", "Upper", "Later"], tracks.Select(track => track.Title));
+        Assert.DoesNotContain(tracks, track => track.Id == 0);
     }
 
     [Fact]
@@ -117,6 +168,8 @@ public sealed class LibraryPlaylistTests : IDisposable
         var summaries = await playlists.GetSummariesAsync(cancellationToken);
         var manualSummary = summaries.Single(x => x.Playlist.Id == manualId);
         var smartSummary = summaries.Single(x => x.Playlist.Id == smartId);
+        Assert.Equal([charlie.Id, beta.Id, alpha.Id], await playlists.GetTrackIdsAsync(manualSummary.Playlist, cancellationToken));
+        Assert.Equal([charlie.Id, alpha.Id], await playlists.GetTrackIdsAsync(smartSummary.Playlist, cancellationToken));
         Assert.Equal(3, manualSummary.TrackCount);
         Assert.Equal("Charlie", manualSummary.RepresentativeTrack?.Title);
         Assert.Equal(2, smartSummary.TrackCount);
@@ -130,6 +183,25 @@ public sealed class LibraryPlaylistTests : IDisposable
             }
         }, cancellationToken);
         Assert.Equal("Alpha", Assert.Single(await playlists.GetTracksAsync(smartId, cancellationToken)).Title);
+    }
+
+    [Fact]
+    public async Task BatchedPathReadsHandleChunkBoundariesDuplicatesAndMissingFiles()
+    {
+        var token = TestContext.Current.CancellationToken;
+        var repository = new SqliteLibraryRepository(new AppPaths(_root));
+        await repository.InitializeAsync(token);
+        var track = Track("Été's demo.flac", "Demo", "Band", "Jazz", DateTimeOffset.UtcNow);
+        await repository.UpsertAsync(track, token);
+        var alias = Path.Combine(_root, ".", "E\u0301te\u0301's demo.flac");
+        var inputs = Enumerable.Range(0, 260).Select(i => Path.Combine(_root, $"missing-{i}.flac"))
+            .Concat([track.Path, alias, track.Path]).ToArray();
+
+        var result = await repository.GetByPathsAsync(inputs, token);
+
+        Assert.Equal(2, result.Count);
+        Assert.Equal("Demo", result[track.Path].Title);
+        Assert.Same(result[track.Path], result[alias]);
     }
 
     [Fact]
@@ -239,7 +311,9 @@ public sealed class LibraryPlaylistTests : IDisposable
 
     public void Dispose()
     {
-        Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+        var repository = new SqliteLibraryRepository(new AppPaths(_root));
+        using var connection = new Microsoft.Data.Sqlite.SqliteConnection(repository.ConnectionString);
+        Microsoft.Data.Sqlite.SqliteConnection.ClearPool(connection);
         if (Directory.Exists(_root)) Directory.Delete(_root, true);
     }
 }

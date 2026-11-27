@@ -86,6 +86,7 @@ public sealed class MainViewModel : ObservableObject
     private bool _allowScheduledScanOnMeteredNetwork;
     private string _scheduledScanStatus = "Scheduled scan has not run yet.";
     private IReadOnlyList<Track> _allTracks = [];
+    private int _availableTrackCount;
     private IReadOnlyList<LibraryCardViewModel> _activeGroups = [];
     private IReadOnlyList<LibraryCardViewModel> _sidebarCards = [];
     private ObservableCollection<Track> _browseTracks = [];
@@ -127,6 +128,8 @@ public sealed class MainViewModel : ObservableObject
     private PanelDockSide _queuePanelDockSide = PanelDockSide.Right;
     private bool _isCollectionDetailOpen;
     private bool _isUserSeeking;
+    private long _seekVersion;
+    private long _playbackPresentationVersion;
     private bool _animationsEnabled = true;
     private bool _visualizerEnabled;
     private bool _diagnosticsVisible;
@@ -148,6 +151,8 @@ public sealed class MainViewModel : ObservableObject
     private readonly ObservableRangeCollection<GalleryRowViewModel> _galleryRows = [];
     private string _activeLyric = "Lyrics will appear here when available.";
     private LyricLineViewModel? _activeLyricLine;
+    private LyricPlaybackTimeline? _lyricTimeline;
+    private SyncedLyrics? _parsedLyrics;
     private bool _hasSyncedLyrics;
     private LyricsDocument? _currentLyricsDocument;
     private int _lyricsOffsetMilliseconds;
@@ -740,7 +745,7 @@ public sealed class MainViewModel : ObservableObject
         private set
         {
             if (!Set(ref _isCollectionDetailOpen, value)) return;
-            Raise(nameof(IsGroupView)); Raise(nameof(IsCollectionDetailView)); Raise(nameof(IsTrackView)); Raise(nameof(IsSidebarView)); Raise(nameof(IsFolderView)); Raise(nameof(IsPlaylistView)); Raise(nameof(IsNowPlayingView));
+            RaiseBrowsePaneVisibility();
             Raise(nameof(ViewTitle)); Raise(nameof(DetailTabTitle));
             Raise(nameof(ContentViewStateKey));
         }
@@ -753,12 +758,17 @@ public sealed class MainViewModel : ObservableObject
         private set
         {
             if (!Set(ref _currentView, value)) return;
-            Raise(nameof(IsGroupView)); Raise(nameof(IsCollectionDetailView)); Raise(nameof(IsTrackView)); Raise(nameof(IsSidebarView)); Raise(nameof(IsFolderView)); Raise(nameof(IsPlaylistView)); Raise(nameof(IsNowPlayingView));
             Raise(nameof(ViewTitle));
             Raise(nameof(PrimaryViewStateKey)); Raise(nameof(ContentViewStateKey));
             LoadViewSettings();
         }
     }
+
+    private void RaiseBrowsePaneVisibility()
+    {
+        Raise(nameof(IsGroupView)); Raise(nameof(IsCollectionDetailView)); Raise(nameof(IsTrackView)); Raise(nameof(IsSidebarView)); Raise(nameof(IsFolderView)); Raise(nameof(IsPlaylistView)); Raise(nameof(IsNowPlayingView));
+    }
+
     public string PrimaryViewStateKey => $"primary:{CurrentView}";
     public string ContentViewStateKey => _contentViewStateKey;
     public string ViewTitle => IsCollectionDetailOpen ? DetailTabTitle : CurrentView;
@@ -1000,12 +1010,51 @@ public sealed class MainViewModel : ObservableObject
     private void LoadViewSettings()
     {
         var view = GetViewSettings();
-        _sortBy = NormalizeSortField(view.SortBy);
+        var sortBy = NormalizeSortField(view.SortBy);
+        var tileSize = Math.Clamp(view.CoverSize, 80, 400);
+        var sortChanged = _sortBy != sortBy;
+        var directionChanged = _sortDescending != view.SortDescending;
+        var densityChanged = _density != view.Density;
+        var filterChanged = _quickFilter != view.QuickFilter;
+        var sizeChanged = _albumTileSize != tileSize;
+        _sortBy = sortBy;
         _sortDescending = view.SortDescending;
         _density = view.Density;
         _quickFilter = view.QuickFilter;
-        _albumTileSize = Math.Clamp(view.CoverSize, 80, 400);
-        Raise(nameof(SortBy)); Raise(nameof(SortDescending)); Raise(nameof(SortDirectionGlyph)); Raise(nameof(SortDirectionLabel)); Raise(nameof(SortDirectionToolTip)); Raise(nameof(Density)); Raise(nameof(IsGridDensity)); Raise(nameof(IsCompactDensity)); Raise(nameof(TrackRowHeight)); Raise(nameof(GalleryMetadataHeight)); Raise(nameof(QuickFilter)); Raise(nameof(HasQuickFilter)); Raise(nameof(QuickFilterLabel)); Raise(nameof(QuickFilterToolTip)); Raise(nameof(AlbumTileSize)); Raise(nameof(GalleryItemWidth)); Raise(nameof(GalleryItemHeight)); Raise(nameof(VisibleTrackColumns)); Raise(nameof(TrackColumnOrder)); Raise(nameof(TrackColumnWidths));
+        _albumTileSize = tileSize;
+
+        if (sortChanged) Raise(nameof(SortBy));
+        if (directionChanged)
+        {
+            Raise(nameof(SortDescending));
+            Raise(nameof(SortDirectionGlyph));
+            Raise(nameof(SortDirectionLabel));
+            Raise(nameof(SortDirectionToolTip));
+        }
+        if (densityChanged)
+        {
+            Raise(nameof(Density));
+            Raise(nameof(IsGridDensity));
+            Raise(nameof(IsCompactDensity));
+            Raise(nameof(TrackRowHeight));
+            Raise(nameof(GalleryMetadataHeight));
+        }
+        if (filterChanged)
+        {
+            Raise(nameof(QuickFilter));
+            Raise(nameof(HasQuickFilter));
+            Raise(nameof(QuickFilterLabel));
+            Raise(nameof(QuickFilterToolTip));
+        }
+        if (sizeChanged)
+        {
+            Raise(nameof(AlbumTileSize));
+            Raise(nameof(GalleryItemWidth));
+        }
+        if (densityChanged || sizeChanged) Raise(nameof(GalleryItemHeight));
+        Raise(nameof(VisibleTrackColumns));
+        Raise(nameof(TrackColumnOrder));
+        Raise(nameof(TrackColumnWidths));
     }
 
     private void PersistViewSettings()
@@ -2622,7 +2671,11 @@ public sealed class MainViewModel : ObservableObject
     }
 
     public Task SeekAsync(double seconds) => _audio.SeekAsync(TimeSpan.FromSeconds(Math.Clamp(seconds, 0, DurationSeconds)), _lifetime.Token);
-    public void BeginSeek() => _isUserSeeking = true;
+    public void BeginSeek()
+    {
+        _seekVersion++;
+        _isUserSeeking = true;
+    }
     public void PreviewSeek(double seconds)
     {
         _isUserSeeking = true;
@@ -2632,16 +2685,12 @@ public sealed class MainViewModel : ObservableObject
     public async Task CommitSeekAsync(double seconds)
     {
         var previousPosition = _audio.Snapshot.Position;
+        var seek = ++_seekVersion;
         PreviewSeek(seconds);
-        try { await SeekAsync(PositionSeconds); }
+        try { await SeekAsync(seconds); }
         catch (OperationCanceledException) when (_lifetime.IsCancellationRequested) { }
         catch (Exception exception)
         {
-            PositionSeconds = Math.Clamp(
-                previousPosition.TotalSeconds,
-                0,
-                DurationSeconds);
-            PositionText = FormatTime(previousPosition);
             StatusText = "Could not seek · " + exception.GetBaseException().Message;
             _applicationLog.Write(
                 ApplicationLogLevel.Warning,
@@ -2655,7 +2704,21 @@ public sealed class MainViewModel : ObservableObject
                 },
                 exception);
         }
-        finally { _isUserSeeking = false; }
+        finally
+        {
+            if (seek == _seekVersion)
+            {
+                _isUserSeeking = false;
+                AudioOnStateChanged(_audio, _audio.Snapshot);
+            }
+        }
+    }
+
+    private void ApplyPlaybackPosition(TimeSpan position)
+    {
+        PositionSeconds = Math.Clamp(position.TotalSeconds, 0, DurationSeconds);
+        PositionText = FormatTime(position);
+        UpdateLyricsPosition(position);
     }
     public void StartSleepTimer(TimeSpan duration) => _sleepTimer.Start(duration);
     public void StopAtEndOfTrack() => _sleepTimer.StopAtEndOfTrack();
@@ -2834,13 +2897,7 @@ public sealed class MainViewModel : ObservableObject
 
     private async Task ReconcileMissingArtworkReferencesAsync(CancellationToken cancellationToken)
     {
-        var stale = _allTracks
-            .Where(track =>
-                !track.IsMissing
-                && File.Exists(track.EffectiveMediaPath)
-                && track.ArtworkPath is { Length: > 0 } artworkPath
-                && !File.Exists(artworkPath))
-            .ToArray();
+        var stale = FindMissingArtworkReferences(_allTracks, File.Exists, cancellationToken);
         if (stale.Length == 0) return;
 
         IsArtworkCacheBusy = true;
@@ -2924,6 +2981,25 @@ public sealed class MainViewModel : ObservableObject
         finally { IsArtworkCacheBusy = false; }
     }
 
+    internal static Track[] FindMissingArtworkReferences(
+        IReadOnlyList<Track> tracks, Func<string, bool> exists, CancellationToken cancellationToken)
+    {
+        var knownArtwork = new Dictionary<string, bool>(StringComparer.Ordinal);
+        var missing = new List<Track>();
+        foreach (var track in tracks)
+        {
+            if (cancellationToken.IsCancellationRequested) return [];
+            if (track.IsMissing || track.ArtworkPath is not { Length: > 0 } artworkPath) continue;
+            if (!knownArtwork.TryGetValue(artworkPath, out var artworkExists))
+            {
+                artworkExists = exists(artworkPath);
+                knownArtwork.Add(artworkPath, artworkExists);
+            }
+            if (!artworkExists && exists(track.EffectiveMediaPath)) missing.Add(track);
+        }
+        return missing.ToArray();
+    }
+
     private async Task UpdateArtworkCacheLimitAsync(int megabytes)
     {
         await _settings.UpdateAsync(x => x.ArtworkCacheMegabytes = megabytes, _lifetime.Token);
@@ -2941,34 +3017,11 @@ public sealed class MainViewModel : ObservableObject
         using var refreshScope = _diagnostics.Measure("library", "refresh",
             _diagnostics.Enabled ? new Dictionary<string, object?> { ["queryLength"] = query.Length } : null);
         var parsedSearch = LibrarySearchQuery.Parse(query);
-        var indexedTracks = string.IsNullOrWhiteSpace(query)
-            ? await _repository.GetAllAsync(cancellationToken)
-            : parsedSearch.IsStructured
-                ? await _repository.GetAllAsync(cancellationToken)
-                : await _repository.SearchAsync(parsedSearch.RepositoryText, 5000, cancellationToken);
-        if (!string.IsNullOrWhiteSpace(query)) indexedTracks = indexedTracks.Where(parsedSearch.Matches).ToArray();
-        var playlistClauses = parsedSearch.Clauses.Where(clause => clause.Field == "playlist").ToArray();
-        if (playlistClauses.Length > 0)
-        {
-            var playlistMembership = new Dictionary<long, HashSet<long>>();
-            var playlistNames = new Dictionary<long, string>();
-            foreach (var summary in await _playlists.GetSummariesAsync(cancellationToken))
-            {
-                playlistNames[summary.Playlist.Id] = summary.Playlist.Name;
-                playlistMembership[summary.Playlist.Id] = (await _playlists.GetTracksAsync(summary.Playlist.Id, cancellationToken)).Select(track => track.Id).ToHashSet();
-            }
-            indexedTracks = indexedTracks.Where(track => playlistClauses.All(clause =>
-            {
-                var matchingPlaylists = playlistNames.Where(pair => pair.Value.Contains(clause.Value, StringComparison.CurrentCultureIgnoreCase)).Select(pair => pair.Key);
-                var belongs = matchingPlaylists.Any(id => playlistMembership.TryGetValue(id, out var membership) && membership.Contains(track.Id));
-                return clause.IsNegative ? !belongs : belongs;
-            })).ToArray();
-        }
+        var indexedTracks = await Task.Run(() => ReadLibrarySearchAsync(query, parsedSearch, cancellationToken), cancellationToken);
         RememberSearch(query);
         var activeRoots = EnabledSourcePaths();
-        IReadOnlyList<Track> tracks = indexedTracks
-            .Where(track => IsWithinEnabledSources(track.Path, activeRoots))
-            .ToArray();
+        IReadOnlyList<Track> tracks = activeRoots.Count == 0 ? indexedTracks
+            : indexedTracks.Where(track => IsWithinEnabledSources(track.Path, activeRoots)).ToArray();
         LibraryGroupSnapshot groups;
         await _groupingGate.WaitAsync(cancellationToken);
         try
@@ -2997,9 +3050,10 @@ public sealed class MainViewModel : ObservableObject
             cancellationToken);
         IReadOnlyList<LibraryCardViewModel> playlistCards;
         using (_diagnostics.Measure("library", "playlist-card-construction"))
-            playlistCards = await BuildPlaylistCardsAsync(query, cancellationToken);
+            playlistCards = await Task.Run(() => BuildPlaylistCardsAsync(query, cancellationToken), cancellationToken);
         RunOnUi(() =>
         {
+            if (cancellationToken.IsCancellationRequested) return;
             using var scope = _diagnostics.Measure("view", "library-result-application",
                 _diagnostics.Enabled ? new Dictionary<string, object?>
                 {
@@ -3021,6 +3075,7 @@ public sealed class MainViewModel : ObservableObject
             Replace(FolderTree, folderTree);
             StatusText = tracks.Count == 0 ? (_settings.Current.LibraryFolders.Count == 0 ? "Add a music folder to begin" : "No matching tracks") : $"{tracks.Count:N0} tracks · {groups.Albums.Count:N0} albums · {groups.Artists.Count:N0} artists";
             var availableCount = tracks.Count(track => !track.IsMissing);
+            _availableTrackCount = availableCount;
             StatusText = availableCount == 0
                 ? (_settings.Current.LibraryFolders.Count == 0
                     ? "Add a music folder to begin"
@@ -3035,47 +3090,36 @@ public sealed class MainViewModel : ObservableObject
         });
     }
 
-    private static LibraryGroups BuildGroups(IReadOnlyList<Track> tracks)
+    private async Task<IReadOnlyList<Track>> ReadLibrarySearchAsync(
+        string query, LibrarySearchQuery parsedSearch, CancellationToken cancellationToken)
     {
-        var indexed = tracks
-            .Select((track, index) => new IndexedTrack(index, track))
-            .Where(item => !item.Track.IsMissing)
-            .ToArray();
-        var albums = indexed.GroupBy(x => new { Album = x.Track.DisplayAlbum, Artist = string.IsNullOrWhiteSpace(x.Track.AlbumArtist) ? x.Track.DisplayArtist : x.Track.AlbumArtist })
-            .Select(group =>
-            {
-                var indexes = group.OrderBy(x => x.Track.DiscNumber).ThenBy(x => x.Track.TrackNumber).ThenBy(x => x.Track.Title).Select(x => x.Index).ToArray();
-                return Card("Album", group.Key.Artist + "\0" + group.Key.Album, group.Key.Album,
-                    group.Max(x => x.Track.Year) is > 0 and var year ? $"{group.Key.Artist} · {year}" : group.Key.Artist,
-                    tracks, indexes);
-            })
-            .OrderBy(x => x.Title, StringComparer.CurrentCultureIgnoreCase).ToArray();
-        var artists = indexed.SelectMany(item => SplitValues(item.Track.DisplayArtist).Select(artist => (Artist: artist, Item: item)))
-            .GroupBy(x => x.Artist, StringComparer.CurrentCultureIgnoreCase)
-            .Select(group =>
-            {
-                var albumCount = group.Select(x => x.Item.Track.DisplayAlbum).Distinct(StringComparer.CurrentCultureIgnoreCase).Count();
-                var indexes = group.OrderBy(x => x.Item.Track.Year).ThenBy(x => x.Item.Track.Album).ThenBy(x => x.Item.Track.TrackNumber).Select(x => x.Item.Index).ToArray();
-                return Card("Artist", group.Key, group.Key, albumCount == 1 ? "1 album" : $"{albumCount:N0} albums",
-                    tracks, indexes);
-            })
-            .OrderBy(x => x.Title, StringComparer.CurrentCultureIgnoreCase).ToArray();
-        var genres = indexed.SelectMany(item => SplitValues(item.Track.Genre, "Uncategorized").Select(genre => (Genre: genre, Item: item)))
-            .GroupBy(x => x.Genre, StringComparer.CurrentCultureIgnoreCase)
-            .Select(group => Card(
-                "Genre",
-                group.Key,
-                group.Key,
-                "Genre",
-                tracks,
-                group.OrderBy(x => x.Item.Track.Artist).ThenBy(x => x.Item.Track.Album).ThenBy(x => x.Item.Track.TrackNumber).Select(x => x.Item.Index).ToArray()))
-            .OrderBy(x => x.Title, StringComparer.CurrentCultureIgnoreCase).ToArray();
-        var folders = indexed.GroupBy(x => Path.GetDirectoryName(x.Track.Path) ?? x.Track.Path, StringComparer.OrdinalIgnoreCase)
-            .Select(group => Card("Folder", group.Key, Path.GetFileName(group.Key.TrimEnd(Path.DirectorySeparatorChar)) is { Length: > 0 } name ? name : group.Key,
-                group.Key, tracks, group.OrderBy(x => x.Track.Path, StringComparer.OrdinalIgnoreCase).Select(x => x.Index).ToArray(), group.Key))
-            .OrderBy(x => x.Title, StringComparer.CurrentCultureIgnoreCase).ToArray();
-        return new LibraryGroups(albums, artists, genres, folders);
+        if (string.IsNullOrWhiteSpace(query)) return await _repository.GetAllAsync(cancellationToken);
+        if (!parsedSearch.IsStructured)
+            return (await _repository.SearchAsync(parsedSearch.RepositoryText, 5000, cancellationToken))
+                .Where(parsedSearch.Matches).ToArray();
+
+        var tracks = await _repository.SearchStructuredAsync(parsedSearch, cancellationToken);
+        var clauses = parsedSearch.Clauses.Where(clause => clause.Field == "playlist").ToArray();
+        if (clauses.Length == 0 || tracks.Count == 0) return tracks;
+        var membership = clauses.Select(static _ => new HashSet<long>()).ToArray();
+        foreach (var playlist in await _playlists.GetAllAsync(cancellationToken))
+        {
+            var matching = Enumerable.Range(0, clauses.Length)
+                .Where(index => playlist.Name.Contains(clauses[index].Value, StringComparison.CurrentCultureIgnoreCase))
+                .ToArray();
+            if (matching.Length == 0) continue;
+            var ids = await _playlists.GetTrackIdsAsync(playlist, cancellationToken);
+            foreach (var index in matching) membership[index].UnionWith(ids);
+        }
+
+        return tracks.Where(track =>
+        {
+            for (var index = 0; index < clauses.Length; index++)
+                if (membership[index].Contains(track.Id) == clauses[index].IsNegative) return false;
+            return true;
+        }).ToArray();
     }
+
 
     private async Task<IReadOnlyList<LibraryCardViewModel>> BuildPlaylistCardsAsync(string query, CancellationToken cancellationToken)
     {
@@ -3097,34 +3141,9 @@ public sealed class MainViewModel : ObservableObject
         return result.OrderBy(x => x.Title, StringComparer.CurrentCultureIgnoreCase).ToArray();
     }
 
-    private static LibraryCardViewModel Card(
-        string kind,
-        string key,
-        string title,
-        string subtitle,
-        IReadOnlyList<Track> source,
-        IReadOnlyList<int> trackIndexes,
-        string detail = "") => new()
-    {
-        Kind = kind,
-        Key = key,
-        Title = title,
-        Subtitle = subtitle,
-        Detail = detail,
-        TrackIndexes = trackIndexes,
-        TrackCount = trackIndexes.Count,
-        RepresentativeTrack = trackIndexes.Count > 0 ? source[trackIndexes[0]] : null,
-        ArtworkPath = ExistingArtwork(trackIndexes.Count > 0 ? source[trackIndexes[0]] : null)
-    };
 
     private static string? ExistingArtwork(Track? track) => track?.ArtworkPath is { Length: > 0 } path && File.Exists(path) ? path : null;
 
-    private static IEnumerable<string> SplitValues(string? value, string fallback = "Unknown artist")
-    {
-        if (string.IsNullOrWhiteSpace(value)) return [fallback];
-        var values = value.Split([';', '/'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Distinct(StringComparer.CurrentCultureIgnoreCase).ToArray();
-        return values.Length == 0 ? [fallback] : values;
-    }
 
     private void RestartActiveArtworkResolution()
     {
@@ -3240,6 +3259,7 @@ public sealed class MainViewModel : ObservableObject
         CurrentView = Views.First(x => x.Equals(view, StringComparison.OrdinalIgnoreCase));
         Raise(nameof(ViewTitle));
         ApplyCurrentView(false);
+        RaiseBrowsePaneVisibility();
         RecordNavigation(previous);
     }
 
@@ -3277,9 +3297,8 @@ public sealed class MainViewModel : ObservableObject
                 break;
             case "Songs":
             {
-                var available = _allTracks.Where(track => !track.IsMissing).ToArray();
-                ViewSubtitle = $"{available.Length:N0} tracks, stored offline";
-                SetBrowseTracks(available, "All songs", StatusText, PrimaryViewStateKey, initialCount: 500);
+                ViewSubtitle = $"{_availableTrackCount:N0} tracks, stored offline";
+                SetBrowseTracks(_allTracks.Where(track => !track.IsMissing), "All songs", StatusText, PrimaryViewStateKey, initialCount: 500);
                 break;
             }
             case "Missing":
@@ -3315,6 +3334,7 @@ public sealed class MainViewModel : ObservableObject
                 break;
             case "Now Playing":
                 SetContentViewStateKey(PrimaryViewStateKey);
+                SelectedTracks = [];
                 ViewSubtitle = CurrentTrack is null ? "Choose a track to begin" : CurrentArtist;
                 break;
         }
@@ -3431,8 +3451,8 @@ public sealed class MainViewModel : ObservableObject
         card.IsSelected = true;
         if (rememberSelection)
             _cardSelections[CurrentView] = new CardSelection(card.Kind, card.Key);
-        var subtitle = FormatCollectionSubtitle(card, TryGetCardTracks(card));
         var tracks = TryGetCardTracks(card);
+        var subtitle = FormatCollectionSubtitle(card, tracks);
         if (card.Kind.Equals("Artist", StringComparison.OrdinalIgnoreCase) && tracks is { Count: > 0 })
         {
             var albums = tracks.GroupBy(track => track.DisplayAlbum, StringComparer.CurrentCultureIgnoreCase)
@@ -3547,10 +3567,19 @@ public sealed class MainViewModel : ObservableObject
         IsCollectionDetailOpen = false;
         CurrentView = entry.View;
         Raise(nameof(ViewTitle));
+        var card = entry.CardKey is null ? null
+            : CardsForView(entry.View).FirstOrDefault(x => x.Kind == entry.CardKind && x.Key == entry.CardKey);
+        if (entry.CardKind is not null && entry.CardKey is not null)
+            _cardSelections[entry.View] = new CardSelection(entry.CardKind, entry.CardKey);
+        else
+            _cardSelections.Remove(entry.View);
         ApplyCurrentView(false);
-        if (entry.CardKey is null) return;
-        var card = CardsForView(entry.View).FirstOrDefault(x => x.Kind == entry.CardKind && x.Key == entry.CardKey);
-        SelectGroupCore(card, entry.IsCollectionDetail);
+        if (!entry.IsCollectionDetail || card is null)
+        {
+            RaiseBrowsePaneVisibility();
+            return;
+        }
+        SelectGroupCore(card, true);
         RestartActiveArtworkResolution();
     }
 
@@ -3566,15 +3595,9 @@ public sealed class MainViewModel : ObservableObject
 
     private void SetActiveGroups(IReadOnlyList<LibraryCardViewModel> groups)
     {
-        groups = ApplyCardViewSettings(
-            groups,
-            TryGetCardTracks,
-            QuickFilter,
-            SortBy,
-            SortDescending);
         var presentation = _galleryViews.GetOrCreate(
             PrimaryViewStateKey,
-            () => groups,
+            () => ApplyCardViewSettings(groups, TryGetCardTracks, QuickFilter, SortBy, SortDescending),
             // Gallery cards are already grouped and allocated before the view is
             // selected.  Giving WPF the complete reference list makes the
             // virtualizing panel's extent authoritative and avoids relying on a
@@ -3634,15 +3657,9 @@ public sealed class MainViewModel : ObservableObject
 
     private void SetSidebarGroups(IReadOnlyList<LibraryCardViewModel> groups)
     {
-        groups = ApplyCardViewSettings(
-            groups,
-            TryGetCardTracks,
-            QuickFilter,
-            SortBy,
-            SortDescending);
         var presentation = _sidebarViews.GetOrCreate(
             PrimaryViewStateKey,
-            () => groups,
+            () => ApplyCardViewSettings(groups, TryGetCardTracks, QuickFilter, SortBy, SortDescending),
             32,
             out var cacheHit);
         using var scope = _diagnostics.Measure("view", "sidebar-application",
@@ -3710,14 +3727,9 @@ public sealed class MainViewModel : ObservableObject
         string contentStateKey,
         int initialCount = int.MaxValue)
     {
-        tracks = ApplyTrackViewSettings(
-            tracks,
-            QuickFilter,
-            SortBy,
-            SortDescending);
         var presentation = _trackViews.GetOrCreate(
             contentStateKey,
-            () => tracks as IReadOnlyList<Track> ?? tracks.ToArray(),
+            () => ApplyTrackViewSettings(tracks, QuickFilter, SortBy, SortDescending),
             initialCount,
             out var cacheHit);
         using var scope = _diagnostics.Measure("view", "track-list-application",
@@ -3787,20 +3799,18 @@ public sealed class MainViewModel : ObservableObject
         string sortBy,
         bool sortDescending)
     {
-        Func<LibraryCardViewModel, object?> key = NormalizeSortField(sortBy) switch
+        var ordered = NormalizeSortField(sortBy) switch
         {
-            "Artist" => card => card.Subtitle,
-            "Album" => card => card.Title,
-            "Year" => card => card.RepresentativeTrack?.Year ?? 0,
-            "Date added" => card => card.RepresentativeTrack?.AddedAt ?? DateTimeOffset.MinValue,
-            "Last played" => card => card.RepresentativeTrack?.LastPlayedAt ?? DateTimeOffset.MinValue,
-            "Play count" => card => card.RepresentativeTrack?.PlayCount ?? 0,
-            "Rating" => card => card.RepresentativeTrack?.Rating ?? 0,
-            "Duration" => card => card.RepresentativeTrack?.Duration ?? TimeSpan.Zero,
-            "Codec" => card => card.RepresentativeTrack?.Codec,
-            _ => card => card.Title
+            "Artist" => OrderByDirection(cards, static card => card.Subtitle, sortDescending),
+            "Year" => OrderByDirection(cards, static card => card.RepresentativeTrack?.Year ?? 0, sortDescending),
+            "Date added" => OrderByDirection(cards, static card => card.RepresentativeTrack?.AddedAt ?? DateTimeOffset.MinValue, sortDescending),
+            "Last played" => OrderByDirection(cards, static card => card.RepresentativeTrack?.LastPlayedAt ?? DateTimeOffset.MinValue, sortDescending),
+            "Play count" => OrderByDirection(cards, static card => card.RepresentativeTrack?.PlayCount ?? 0, sortDescending),
+            "Rating" => OrderByDirection(cards, static card => card.RepresentativeTrack?.Rating ?? 0, sortDescending),
+            "Duration" => OrderByDirection(cards, static card => card.RepresentativeTrack?.Duration ?? TimeSpan.Zero, sortDescending),
+            "Codec" => OrderByDirection(cards, static card => card.RepresentativeTrack?.Codec, sortDescending),
+            _ => OrderByDirection(cards, static card => card.Title, sortDescending)
         };
-        var ordered = sortDescending ? cards.OrderByDescending(key, Comparer<object?>.Create(CompareSortValues)) : cards.OrderBy(key, Comparer<object?>.Create(CompareSortValues));
         return ordered.ThenBy(card => card.Title, StringComparer.CurrentCultureIgnoreCase).ToArray();
     }
 
@@ -3809,31 +3819,24 @@ public sealed class MainViewModel : ObservableObject
         string sortBy,
         bool sortDescending)
     {
-        Func<Track, object?> key = NormalizeSortField(sortBy) switch
+        var ordered = NormalizeSortField(sortBy) switch
         {
-            "Artist" => track => track.Artist,
-            "Album" => track => track.Album,
-            "Year" => track => track.Year,
-            "Date added" => track => track.AddedAt,
-            "Last played" => track => track.LastPlayedAt ?? DateTimeOffset.MinValue,
-            "Play count" => track => track.PlayCount,
-            "Rating" => track => track.Rating,
-            "Duration" => track => track.Duration,
-            "Codec" => track => track.Codec,
-            _ => track => track.Title
+            "Artist" => OrderByDirection(tracks, static track => track.Artist, sortDescending),
+            "Album" => OrderByDirection(tracks, static track => track.Album, sortDescending),
+            "Year" => OrderByDirection(tracks, static track => track.Year, sortDescending),
+            "Date added" => OrderByDirection(tracks, static track => track.AddedAt, sortDescending),
+            "Last played" => OrderByDirection(tracks, static track => track.LastPlayedAt ?? DateTimeOffset.MinValue, sortDescending),
+            "Play count" => OrderByDirection(tracks, static track => track.PlayCount, sortDescending),
+            "Rating" => OrderByDirection(tracks, static track => track.Rating, sortDescending),
+            "Duration" => OrderByDirection(tracks, static track => track.Duration, sortDescending),
+            "Codec" => OrderByDirection(tracks, static track => track.Codec, sortDescending),
+            _ => OrderByDirection(tracks, static track => track.Title, sortDescending)
         };
-        var ordered = sortDescending ? tracks.OrderByDescending(key, Comparer<object?>.Create(CompareSortValues)) : tracks.OrderBy(key, Comparer<object?>.Create(CompareSortValues));
         return ordered.ThenBy(track => track.TrackNumber).ThenBy(track => track.Title, StringComparer.CurrentCultureIgnoreCase).ToArray();
     }
 
-    private static int CompareSortValues(object? left, object? right)
-    {
-        if (left is null && right is null) return 0;
-        if (left is null) return -1;
-        if (right is null) return 1;
-        if (left is IComparable comparable) return comparable.CompareTo(right);
-        return StringComparer.CurrentCultureIgnoreCase.Compare(left.ToString(), right.ToString());
-    }
+    private static IOrderedEnumerable<T> OrderByDirection<T, TKey>(IEnumerable<T> source, Func<T, TKey> key, bool descending) =>
+        descending ? source.OrderByDescending(key) : source.OrderBy(key);
 
     public void LoadMoreBrowseTracks()
     {
@@ -3856,7 +3859,11 @@ public sealed class MainViewModel : ObservableObject
     private void SetSelectedTrackForView(Track? track)
     {
         _restoringViewSelection = true;
-        try { SelectedTrack = track; }
+        try
+        {
+            SelectedTrack = track;
+            if (track is null) SelectedTracks = [];
+        }
         finally { _restoringViewSelection = false; }
     }
 
@@ -4070,15 +4077,16 @@ public sealed class MainViewModel : ObservableObject
         IReadOnlyList<LibraryFileChange> changes,
         CancellationToken cancellationToken)
     {
+        var changedPaths = changes.Where(change => change.Kind != LibraryFileChangeKind.FullRefresh)
+            .Select(change => change.Path).ToArray();
+        var byPath = await _repository.GetByPathsAsync(changedPaths, cancellationToken);
         var trackUpdates = new List<LibraryTrackUpdate>(changes.Count);
         foreach (var change in changes)
         {
             cancellationToken.ThrowIfCancellationRequested();
             var track = change.Kind == LibraryFileChangeKind.FullRefresh
                 ? null
-                : await _repository.GetByPathAsync(
-                    change.Path,
-                    cancellationToken);
+                : byPath.GetValueOrDefault(change.Path);
             trackUpdates.Add(new LibraryTrackUpdate(change, track));
         }
 
@@ -4096,7 +4104,7 @@ public sealed class MainViewModel : ObservableObject
             _groupingGate.Release();
         }
         IReadOnlyList<FolderTreeNodeViewModel>? updatedFolderTree = null;
-        if (update.AffectedKinds.Contains("Folder", StringComparer.OrdinalIgnoreCase))
+        if (update.FolderTreeChanged)
             updatedFolderTree = await Task.Run(
                 () => FolderTreeBuilder.Build(update.Tracks, _settings.Current.LibrarySources),
                 cancellationToken);
@@ -4104,15 +4112,15 @@ public sealed class MainViewModel : ObservableObject
         await Application.Current.Dispatcher.InvokeAsync(() =>
         {
             _allTracks = update.Tracks;
-            foreach (var mutation in update.Mutations)
-                ApplyGroupMutation(mutation);
+            _availableTrackCount = _allTracks.Count(track => !track.IsMissing);
+            var affectedViews = update.AffectedKinds.Select(kind => kind + "s").ToHashSet(StringComparer.OrdinalIgnoreCase);
+            foreach (var view in affectedViews) _galleryViews.Remove($"primary:{view}");
+            foreach (var byKind in update.Mutations.GroupBy(mutation => mutation.Kind)) ApplyGroupMutations(byKind.Key, byKind);
 
             // Folder/sidebar and track presentations are intentionally paged
             // copies. Invalidate only those projections; the gallery uses its
             // complete ObservableCollection as a live virtualized source.
-            if (update.AffectedKinds.Contains(
-                    "Folder",
-                    StringComparer.OrdinalIgnoreCase))
+            if (update.FolderTreeChanged)
             {
                 _sidebarViews.Remove("primary:Folders");
                 Replace(FolderTree, updatedFolderTree ?? []);
@@ -4120,16 +4128,12 @@ public sealed class MainViewModel : ObservableObject
             _trackViews.Clear();
             _activeTrackPresentation = null;
 
-            var affectedViews = update.AffectedKinds
-                .Select(kind => kind + "s")
-                .ToHashSet(StringComparer.OrdinalIgnoreCase);
             if (CurrentView is "Songs" or "Favorites" or "Missing"
                 || affectedViews.Contains(CurrentView))
                 ApplyCurrentView(false);
 
-            var availableCount = _allTracks.Count(track => !track.IsMissing);
             StatusText =
-                $"{availableCount:N0} tracks · {Albums.Count:N0} albums · {Artists.Count:N0} artists";
+                $"{_availableTrackCount:N0} tracks · {Albums.Count:N0} albums · {Artists.Count:N0} artists";
             Raise(nameof(HasLibrary));
             Raise(nameof(HasMissingTracks));
         });
@@ -4148,9 +4152,9 @@ public sealed class MainViewModel : ObservableObject
             });
     }
 
-    private void ApplyGroupMutation(LibraryGroupMutation mutation)
+    private void ApplyGroupMutations(string kind, IEnumerable<LibraryGroupMutation> mutations)
     {
-        var target = mutation.Kind switch
+        var target = kind switch
         {
             "Album" => Albums,
             "Artist" => Artists,
@@ -4160,41 +4164,17 @@ public sealed class MainViewModel : ObservableObject
         };
         if (target is null) return;
 
-        var existingIndex = -1;
-        for (var index = 0; index < target.Count; index++)
+        var cards = target.ToDictionary(card => card.Key, StringComparer.OrdinalIgnoreCase);
+        foreach (var mutation in mutations)
         {
-            if (!target[index].Kind.Equals(
-                    mutation.Kind,
-                    StringComparison.OrdinalIgnoreCase)
-                || !target[index].Key.Equals(
-                    mutation.Key,
-                    StringComparison.OrdinalIgnoreCase))
-                continue;
-            existingIndex = index;
-            break;
+            var wasSelected = cards.TryGetValue(mutation.Key, out var previous) && ReferenceEquals(SelectedCard, previous);
+            if (mutation.Replacement is null) cards.Remove(mutation.Key);
+            else cards[mutation.Key] = mutation.Replacement;
+            if (!wasSelected) continue;
+            SelectedCard = mutation.Replacement;
+            if (SelectedCard is not null) SelectedCard.IsSelected = true;
         }
-
-        var wasSelected = existingIndex >= 0
-                          && ReferenceEquals(
-                              SelectedCard,
-                              target[existingIndex]);
-        if (existingIndex >= 0) target.RemoveAt(existingIndex);
-        if (mutation.Replacement is null)
-        {
-            if (wasSelected) SelectedCard = null;
-            return;
-        }
-
-        var insertionIndex = 0;
-        while (insertionIndex < target.Count
-               && CompareCards(
-                   target[insertionIndex],
-                   mutation.Replacement) <= 0)
-            insertionIndex++;
-        target.Insert(insertionIndex, mutation.Replacement);
-        if (!wasSelected) return;
-        mutation.Replacement.IsSelected = true;
-        SelectedCard = mutation.Replacement;
+        Replace(target, cards.Values.Order(Comparer<LibraryCardViewModel>.Create(CompareCards)));
     }
 
     private static int CompareCards(
@@ -4945,7 +4925,9 @@ public sealed class MainViewModel : ObservableObject
 
     private void ApplyLyricsDocument(LyricsDocument? document, Track track)
     {
+        if (!ReferenceEquals(CurrentLyricsDocument, document)) _parsedLyrics = null;
         CurrentLyricsDocument = document;
+        _lyricTimeline = null;
         ActiveLyricLine = null;
         HasSyncedLyrics = false;
         LyricsEditorVisible = false;
@@ -4961,13 +4943,16 @@ public sealed class MainViewModel : ObservableObject
             return;
         }
 
-        var synced = LrcParser.Parse(document.Content);
+        var synced = _parsedLyrics ??= LrcParser.Parse(document.Content);
         var useTiming = synced.Lines.Count > 0 && LyricsDisplayMode != LyricsDisplayMode.Static;
         HasSyncedLyrics = useTiming;
         if (useTiming)
         {
             var offset = TimeSpan.FromMilliseconds(LyricsOffsetMilliseconds);
-            Replace(Lyrics, synced.Lines.Select(line => new LyricLineViewModel(Shift(line, offset))));
+            var lines = synced.Lines.Select(line => new LyricLineViewModel(
+                offset == TimeSpan.Zero ? line : Shift(line, offset))).ToArray();
+            _lyricTimeline = new LyricPlaybackTimeline(lines);
+            Replace(Lyrics, lines);
         }
         else if (synced.Lines.Count > 0)
         {
@@ -5096,31 +5081,11 @@ public sealed class MainViewModel : ObservableObject
     {
         if (line is not { CanSeek: true } || CurrentTrack is null) return;
         await CommitSeekAsync(line.Line.Start.TotalSeconds);
-        UpdateLyricsPosition(line.Line.Start);
     }
 
     private void UpdateLyricsPosition(TimeSpan position)
     {
-        LyricLineViewModel? active = null;
-        foreach (var line in Lyrics)
-        {
-            line.UpdatePosition(position, KaraokeWordAnimation && AnimationsEnabled);
-            line.IsPrevious = false;
-            line.IsNext = false;
-            if (line.IsActive && (active is null || line.Role == LyricLineRole.Primary)) active = line;
-        }
-        if (active is not null)
-        {
-            var distinctStarts = Lyrics.Where(line => line.IsSynced).Select(line => line.Line.Start).Distinct().Order().ToArray();
-            var index = Array.BinarySearch(distinctStarts, active.Line.Start);
-            var previous = index > 0 ? distinctStarts[index - 1] : (TimeSpan?)null;
-            var next = index >= 0 && index + 1 < distinctStarts.Length ? distinctStarts[index + 1] : (TimeSpan?)null;
-            foreach (var line in Lyrics)
-            {
-                line.IsPrevious = previous.HasValue && line.Line.Start == previous.Value;
-                line.IsNext = next.HasValue && line.Line.Start == next.Value;
-            }
-        }
+        var active = _lyricTimeline?.Update(position, KaraokeWordAnimation && AnimationsEnabled);
         ActiveLyricLine = active;
         if (active is null) return;
         ActiveLyric = active.Text;
@@ -5128,6 +5093,7 @@ public sealed class MainViewModel : ObservableObject
 
     private void AudioOnStateChanged(object? sender, PlaybackSnapshot snapshot)
     {
+        var version = Interlocked.Increment(ref _playbackPresentationVersion);
         var trackPath = snapshot.Track?.Path;
         if (_lastLoggedPlaybackState != snapshot.State
             || !string.Equals(_lastLoggedTrackPath, trackPath, StringComparison.OrdinalIgnoreCase)
@@ -5151,6 +5117,7 @@ public sealed class MainViewModel : ObservableObject
         }
         RunOnUi(() =>
         {
+            if (version != Volatile.Read(ref _playbackPresentationVersion)) return;
             var track = snapshot.Track;
             if (track is not null
                 && snapshot.Diagnostics?.SourceFormat is { } sourceFormat)
@@ -5177,14 +5144,9 @@ public sealed class MainViewModel : ObservableObject
             PlayGlyph = snapshot.State == PlaybackState.Playing ? "Ⅱ" : "▶";
             DurationSeconds = snapshot.Duration.TotalSeconds;
             DurationText = FormatTime(snapshot.Duration);
-            if (!_isUserSeeking)
-            {
-                PositionSeconds = snapshot.Position.TotalSeconds;
-                PositionText = FormatTime(snapshot.Position);
-            }
+            if (!_isUserSeeking) ApplyPlaybackPosition(snapshot.Position);
             if (!string.IsNullOrWhiteSpace(snapshot.Error)) StatusText = snapshot.Error;
             Raise(nameof(OutputProbe)); Raise(nameof(HasAudioDiagnostics)); Raise(nameof(DiagnosticHeadline)); Raise(nameof(DiagnosticMode)); Raise(nameof(DiagnosticSource)); Raise(nameof(DiagnosticOutput)); Raise(nameof(DiagnosticDecoder)); Raise(nameof(DiagnosticBuffer)); Raise(nameof(DiagnosticEndpoint)); Raise(nameof(DiagnosticTiming)); Raise(nameof(DiagnosticReason));
-            UpdateLyricsPosition(snapshot.Position);
             _systemMedia.Update(snapshot with { Track = track }, HasPreviousTrack(), HasNextTrack());
             if (CurrentView == "Now Playing") { ViewSubtitle = CurrentArtist; Raise(nameof(ViewTitle)); }
         });
@@ -5299,8 +5261,10 @@ public sealed class MainViewModel : ObservableObject
             CurrentView = session.LastView;
             IsCollectionDetailOpen = false;
             ApplyCurrentView(true);
+            RaiseBrowsePaneVisibility();
         }
-        var byPath = _allTracks.GroupBy(x => x.Path, StringComparer.OrdinalIgnoreCase).ToDictionary(x => x.Key, x => x.First(), StringComparer.OrdinalIgnoreCase);
+        if (session.QueuePaths.Count == 0) return;
+        var byPath = FindSessionTracks(_allTracks, session.QueuePaths, session.QueueHistoryPaths);
         var restored = session.QueuePaths.Where(byPath.ContainsKey).Select(x => byPath[x]).ToArray();
         if (restored.Length == 0) return;
         _restoringSession = true;
@@ -5330,6 +5294,22 @@ public sealed class MainViewModel : ObservableObject
             await LoadLyricsAsync(track);
         }
         finally { _restoringSession = false; }
+    }
+
+    internal static Dictionary<string, Track> FindSessionTracks(
+        IReadOnlyList<Track> library, IReadOnlyList<string> queue, IReadOnlyList<string> history)
+    {
+        var matches = new Dictionary<string, Track>(StringComparer.OrdinalIgnoreCase);
+        if (queue.Count == 0) return matches;
+        var pending = new HashSet<string>(queue, StringComparer.OrdinalIgnoreCase);
+        pending.UnionWith(history);
+        foreach (var track in library)
+        {
+            if (!pending.Remove(track.Path)) continue;
+            matches.Add(track.Path, track);
+            if (pending.Count == 0) break;
+        }
+        return matches;
     }
 
     private void ScheduleSessionSave()
@@ -5727,10 +5707,8 @@ public sealed class MainViewModel : ObservableObject
         _applicationLog.Write(ApplicationLogLevel.Information, "shutdown", "state-flushed");
     }
 
-    private sealed record LibraryGroups(IReadOnlyList<LibraryCardViewModel> Albums, IReadOnlyList<LibraryCardViewModel> Artists, IReadOnlyList<LibraryCardViewModel> Genres, IReadOnlyList<LibraryCardViewModel> Folders);
     private sealed record NavigationEntry(string View, string? CardKind, string? CardKey, bool IsCollectionDetail);
     private sealed record CardSelection(string Kind, string Key);
-    private readonly record struct IndexedTrack(int Index, Track Track);
 }
 
 public sealed record PlaylistEditContext(Playlist? Existing, IReadOnlyList<Track>? InitialTracks = null);

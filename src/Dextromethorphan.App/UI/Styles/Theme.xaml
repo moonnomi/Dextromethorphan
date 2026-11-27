@@ -26,6 +26,7 @@
     <SolidColorBrush x:Key="BorderBrush" Color="{StaticResource BorderColor}"/>
     <SolidColorBrush x:Key="TextBrush" Color="{StaticResource TextColor}"/>
     <SolidColorBrush x:Key="TextMutedBrush" Color="{StaticResource TextMutedColor}"/>
+    <SolidColorBrush x:Key="ScrollThumbBrush" Color="{StaticResource TextMutedColor}"/>
     <SolidColorBrush x:Key="AccentBrush" Color="{StaticResource AccentColor}"/>
     <SolidColorBrush x:Key="AccentSoftBrush" Color="#2C8290FF"/>
     <SolidColorBrush x:Key="AccentForegroundBrush" Color="{StaticResource AccentForegroundColor}"/>
@@ -808,21 +809,49 @@
         </Setter>
     </Style>
     <Style TargetType="Slider" BasedOn="{StaticResource ThemedSliderStyle}"/>
+    <sys:Double x:Key="ScrollBarThickness">14</sys:Double>
     <Style x:Key="ThemedScrollBarStyle" TargetType="ScrollBar">
         <Setter Property="Background" Value="Transparent"/><Setter Property="Width" Value="Auto"/><Setter Property="Height" Value="Auto"/><Setter Property="Focusable" Value="False"/>
         <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ScrollBar">
             <Grid Background="Transparent" SnapsToDevicePixels="True">
+                <Border x:Name="Rail" Margin="3,0" CornerRadius="{StaticResource RadiusSmall}"
+                        Background="{DynamicResource SurfaceRaisedBrush}" IsHitTestVisible="False"/>
                 <Track x:Name="PART_Track" IsDirectionReversed="True" Focusable="False">
+                    <Track.Resources>
+                        <!-- Track uses half of these metrics as its minimum thumb length. -->
+                        <sys:Double x:Key="{x:Static SystemParameters.VerticalScrollBarButtonHeightKey}">72</sys:Double>
+                        <sys:Double x:Key="{x:Static SystemParameters.HorizontalScrollBarButtonWidthKey}">72</sys:Double>
+                    </Track.Resources>
                     <Track.DecreaseRepeatButton><RepeatButton x:Name="DecreasePage" Background="Transparent" BorderThickness="0" Focusable="False" Command="{x:Static ScrollBar.PageUpCommand}" CommandTarget="{Binding RelativeSource={RelativeSource TemplatedParent}}"><RepeatButton.Template><ControlTemplate TargetType="RepeatButton"><Border Background="Transparent"/></ControlTemplate></RepeatButton.Template></RepeatButton></Track.DecreaseRepeatButton>
-                    <Track.Thumb><Thumb x:Name="ScrollThumb" Width="6" MinHeight="36" Margin="2,1"><Thumb.Template><ControlTemplate TargetType="Thumb"><Border x:Name="ThumbSurface" Background="{DynamicResource TextMutedBrush}" Opacity="{StaticResource StateMutedOpacity}" CornerRadius="{StaticResource RadiusSmall}"/><ControlTemplate.Triggers><Trigger Property="IsMouseOver" Value="True"><Setter TargetName="ThumbSurface" Property="Background" Value="{DynamicResource AccentBrush}"/><Setter TargetName="ThumbSurface" Property="Opacity" Value="1"/></Trigger><Trigger Property="IsDragging" Value="True"><Setter TargetName="ThumbSurface" Property="Background" Value="{DynamicResource AccentBrush}"/><Setter TargetName="ThumbSurface" Property="Opacity" Value="0.9"/></Trigger></ControlTemplate.Triggers></ControlTemplate></Thumb.Template></Thumb></Track.Thumb>
+                    <Track.Thumb>
+                        <Thumb x:Name="ScrollThumb" Padding="3,0">
+                            <Thumb.Template>
+                                <ControlTemplate TargetType="Thumb">
+                                    <Grid Background="Transparent">
+                                        <Border x:Name="ThumbSurface" Margin="{TemplateBinding Padding}"
+                                                Background="{DynamicResource ScrollThumbBrush}" CornerRadius="{StaticResource RadiusSmall}"/>
+                                    </Grid>
+                                    <ControlTemplate.Triggers>
+                                        <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="ThumbSurface" Property="Background" Value="{DynamicResource TextBrush}"/></Trigger>
+                                        <Trigger Property="IsDragging" Value="True"><Setter TargetName="ThumbSurface" Property="Background" Value="{DynamicResource TextBrush}"/></Trigger>
+                                    </ControlTemplate.Triggers>
+                                </ControlTemplate>
+                            </Thumb.Template>
+                        </Thumb>
+                    </Track.Thumb>
                     <Track.IncreaseRepeatButton><RepeatButton x:Name="IncreasePage" Background="Transparent" BorderThickness="0" Focusable="False" Command="{x:Static ScrollBar.PageDownCommand}" CommandTarget="{Binding RelativeSource={RelativeSource TemplatedParent}}"><RepeatButton.Template><ControlTemplate TargetType="RepeatButton"><Border Background="Transparent"/></ControlTemplate></RepeatButton.Template></RepeatButton></Track.IncreaseRepeatButton>
                 </Track>
             </Grid>
             <ControlTemplate.Triggers>
-                <Trigger Property="Orientation" Value="Vertical"><Setter Property="Width" Value="10"/></Trigger>
-                <Trigger Property="Orientation" Value="Horizontal"><Setter Property="Height" Value="10"/><Setter TargetName="PART_Track" Property="IsDirectionReversed" Value="False"/><Setter TargetName="ScrollThumb" Property="Width" Value="Auto"/><Setter TargetName="ScrollThumb" Property="Height" Value="6"/><Setter TargetName="ScrollThumb" Property="MinWidth" Value="36"/><Setter TargetName="ScrollThumb" Property="MinHeight" Value="0"/><Setter TargetName="ScrollThumb" Property="Margin" Value="1,2"/><Setter TargetName="DecreasePage" Property="Command" Value="{x:Static ScrollBar.PageLeftCommand}"/><Setter TargetName="IncreasePage" Property="Command" Value="{x:Static ScrollBar.PageRightCommand}"/></Trigger>
-                <MultiTrigger><MultiTrigger.Conditions><Condition Property="Orientation" Value="Vertical"/><Condition Property="IsMouseOver" Value="True"/></MultiTrigger.Conditions><Setter TargetName="ScrollThumb" Property="Width" Value="8"/></MultiTrigger>
-                <MultiTrigger><MultiTrigger.Conditions><Condition Property="Orientation" Value="Horizontal"/><Condition Property="IsMouseOver" Value="True"/></MultiTrigger.Conditions><Setter TargetName="ScrollThumb" Property="Height" Value="8"/></MultiTrigger>
+                <Trigger Property="Orientation" Value="Vertical"><Setter Property="Width" Value="{StaticResource ScrollBarThickness}"/></Trigger>
+                <Trigger Property="Orientation" Value="Horizontal">
+                    <Setter Property="Height" Value="{StaticResource ScrollBarThickness}"/>
+                    <Setter TargetName="PART_Track" Property="IsDirectionReversed" Value="False"/>
+                    <Setter TargetName="Rail" Property="Margin" Value="0,3"/>
+                    <Setter TargetName="ScrollThumb" Property="Padding" Value="0,3"/>
+                    <Setter TargetName="DecreasePage" Property="Command" Value="{x:Static ScrollBar.PageLeftCommand}"/>
+                    <Setter TargetName="IncreasePage" Property="Command" Value="{x:Static ScrollBar.PageRightCommand}"/>
+                </Trigger>
             </ControlTemplate.Triggers>
         </ControlTemplate></Setter.Value></Setter>
     </Style>
@@ -831,7 +860,7 @@
     <Style TargetType="ListBox"><Setter Property="VirtualizingPanel.ScrollUnit" Value="Pixel"/><Setter Property="ui:SmoothScrollBehavior.Enabled" Value="True"/></Style>
 
     <Style x:Key="GalleryListStyle" TargetType="ListBox">
-        <Setter Property="Background" Value="Transparent"/><Setter Property="BorderThickness" Value="0"/><Setter Property="ScrollViewer.HorizontalScrollBarVisibility" Value="Disabled"/><Setter Property="ScrollViewer.VerticalScrollBarVisibility" Value="Hidden"/><Setter Property="ScrollViewer.CanContentScroll" Value="True"/><Setter Property="VirtualizingPanel.IsVirtualizing" Value="True"/><Setter Property="VirtualizingPanel.VirtualizationMode" Value="Standard"/><Setter Property="VirtualizingPanel.ScrollUnit" Value="Pixel"/><Setter Property="VirtualizingPanel.CacheLength" Value="1,2"/><Setter Property="VirtualizingPanel.CacheLengthUnit" Value="Page"/><Setter Property="Padding" Value="0"/><Setter Property="ui:SmoothScrollBehavior.Enabled" Value="True"/>
+        <Setter Property="Background" Value="Transparent"/><Setter Property="BorderThickness" Value="0"/><Setter Property="ScrollViewer.HorizontalScrollBarVisibility" Value="Disabled"/><Setter Property="ScrollViewer.VerticalScrollBarVisibility" Value="Auto"/><Setter Property="ScrollViewer.CanContentScroll" Value="True"/><Setter Property="VirtualizingPanel.IsVirtualizing" Value="True"/><Setter Property="VirtualizingPanel.VirtualizationMode" Value="Recycling"/><Setter Property="VirtualizingPanel.ScrollUnit" Value="Pixel"/><Setter Property="VirtualizingPanel.CacheLength" Value="0,0.25"/><Setter Property="VirtualizingPanel.CacheLengthUnit" Value="Page"/><Setter Property="Padding" Value="0"/><Setter Property="ui:SmoothScrollBehavior.Enabled" Value="True"/>
         <Setter Property="ItemContainerStyle"><Setter.Value><Style TargetType="ListBoxItem"><Setter Property="Background" Value="Transparent"/><Setter Property="HorizontalContentAlignment" Value="Stretch"/><Setter Property="Padding" Value="0"/><Setter Property="Margin" Value="0"/><Setter Property="FocusVisualStyle" Value="{x:Null}"/><Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ListBoxItem"><ContentPresenter/></ControlTemplate></Setter.Value></Setter></Style></Setter.Value></Setter>
     </Style>
 
@@ -849,7 +878,7 @@
                     </MultiBinding>
                 </Setter.Value>
             </Setter>
-            <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ListBoxItem"><Border x:Name="Row" Background="{TemplateBinding Background}" CornerRadius="9" SnapsToDevicePixels="True"><ContentPresenter/></Border><ControlTemplate.Triggers><Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Row" Property="Background" Value="{DynamicResource SurfaceHoverBrush}"/></Trigger><Trigger Property="IsSelected" Value="True"><Setter TargetName="Row" Property="Background" Value="{DynamicResource AccentSoftBrush}"/></Trigger><Trigger Property="IsKeyboardFocusWithin" Value="True"><Setter TargetName="Row" Property="BorderBrush" Value="{DynamicResource AccentBrush}"/><Setter TargetName="Row" Property="BorderThickness" Value="1"/></Trigger></ControlTemplate.Triggers></ControlTemplate></Setter.Value></Setter>
+            <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ListBoxItem"><Border x:Name="Row" Background="{TemplateBinding Background}" BorderBrush="Transparent" BorderThickness="1" CornerRadius="9" SnapsToDevicePixels="True"><ContentPresenter Margin="-1"/></Border><ControlTemplate.Triggers><Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Row" Property="Background" Value="{DynamicResource SurfaceHoverBrush}"/></Trigger><Trigger Property="IsSelected" Value="True"><Setter TargetName="Row" Property="Background" Value="{DynamicResource AccentSoftBrush}"/></Trigger><Trigger Property="IsKeyboardFocusWithin" Value="True"><Setter TargetName="Row" Property="BorderBrush" Value="{DynamicResource AccentBrush}"/></Trigger></ControlTemplate.Triggers></ControlTemplate></Setter.Value></Setter>
         </Style></Setter.Value></Setter>
     </Style>
 </ResourceDictionary>

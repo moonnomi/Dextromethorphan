@@ -1,5 +1,8 @@
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using System.Text;
 using Dextromethorphan.Core.Abstractions;
+using Dextromethorphan.Core.Library;
 using Dextromethorphan.Core.Models;
 using Dextromethorphan.Infrastructure.Library;
 using Microsoft.Data.Sqlite;
@@ -308,6 +311,40 @@ public sealed class SqliteLibraryRepository(
         return await reader.ReadAsync(cancellationToken) ? ReadTrack(reader) : null;
     }
 
+    public async Task<IReadOnlyDictionary<string, Track>> GetByPathsAsync(
+        IReadOnlyCollection<string> paths, CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var result = new Dictionary<string, Track>(StringComparer.OrdinalIgnoreCase);
+        if (paths.Count == 0) return result;
+        var requests = paths.Select(path => (Path: path, Normalized: CanonicalPath.Normalize(path))).ToArray();
+        var tracks = new Dictionary<string, Track>(StringComparer.OrdinalIgnoreCase);
+
+        await using var connection = await OpenAsync(cancellationToken);
+        foreach (var batch in requests.Select(request => request.Normalized).Distinct(StringComparer.Ordinal).Chunk(256))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            await using var command = connection.CreateCommand();
+            var names = new string[batch.Length];
+            for (var index = 0; index < batch.Length; index++)
+            {
+                names[index] = $"$p{index}";
+                command.Parameters.AddWithValue(names[index], batch[index]);
+            }
+            command.CommandText = $"SELECT * FROM tracks WHERE path COLLATE NOCASE IN ({string.Join(',', names)})";
+            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+            while (await reader.ReadAsync(cancellationToken))
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                var track = ReadTrack(reader);
+                tracks[track.Path] = track;
+            }
+        }
+        foreach (var request in requests)
+            if (tracks.TryGetValue(request.Normalized, out var track)) result[request.Path] = track;
+        return result;
+    }
+
     public async Task<IReadOnlyDictionary<string, LibraryFileStamp>> GetFileIndexAsync(CancellationToken cancellationToken = default)
     {
         var index = new Dictionary<string, LibraryFileStamp>(StringComparer.OrdinalIgnoreCase);
@@ -592,6 +629,45 @@ public sealed class SqliteLibraryRepository(
         return await ReadManyAsync(command, cancellationToken);
     }
 
+    public async Task<IReadOnlyList<Track>> SearchStructuredAsync(LibrarySearchQuery query, CancellationToken cancellationToken = default)
+    {
+        await using var connection = await OpenAsync(cancellationToken);
+        await using var command = connection.CreateCommand();
+        var conditions = new List<string>();
+        foreach (var clause in query.Clauses)
+        {
+            var parameter = $"$filter{conditions.Count}";
+            string? comparison = null;
+            object? value = null;
+            if (clause is { Field: "year" or "rating", Number: int number })
+            {
+                var op = clause.Value switch
+                {
+                    ['>', '=', ..] => ">=",
+                    ['<', '=', ..] => "<=",
+                    ['>', ..] => ">",
+                    ['<', ..] => "<",
+                    _ => "="
+                };
+                comparison = $"{(clause.Field == "year" ? "year" : "rating")}{op}{parameter}";
+                value = number;
+            }
+            else if (clause.Field == "loved")
+            {
+                comparison = $"(loved <> 0) = {parameter}";
+                value = clause.Value is "true" or "1" or "yes" ? 1 : 0;
+            }
+            if (comparison is null) continue;
+            conditions.Add(clause.IsNegative ? $"NOT ({comparison})" : comparison);
+            command.Parameters.AddWithValue(parameter, value!);
+        }
+
+        command.CommandText = "SELECT * FROM tracks"
+            + (conditions.Count == 0 ? "" : $" WHERE {string.Join(" AND ", conditions)}")
+            + " ORDER BY album_artist COLLATE NOCASE, album COLLATE NOCASE, disc_number, track_number, title COLLATE NOCASE";
+        return await ReadManyAsync(command, cancellationToken, query.Matches);
+    }
+
     public async Task<IReadOnlyList<Track>> GetRecentlyAddedAsync(int limit = 100, CancellationToken cancellationToken = default)
     {
         await using var connection = await OpenAsync(cancellationToken);
@@ -699,25 +775,32 @@ public sealed class SqliteLibraryRepository(
         return connection;
     }
 
-    internal static async Task<IReadOnlyList<Track>> ReadManyAsync(SqliteCommand command, CancellationToken cancellationToken)
+    internal static async Task<IReadOnlyList<Track>> ReadManyAsync(
+        SqliteCommand command, CancellationToken cancellationToken, Func<Track, bool>? predicate = null)
     {
         var tracks = new List<Track>();
         var strings = new TrackStringPool();
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
-            tracks.Add(strings.Compact(ReadTrack(reader)));
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var track = ReadTrack(reader, strings);
+            if (predicate is null || predicate(track)) tracks.Add(track);
+        }
         return tracks;
     }
 
-    internal static Track ReadTrack(SqliteDataReader r) => new()
+    internal static Track ReadTrack(SqliteDataReader r) => ReadTrack(r, null);
+
+    private static Track ReadTrack(SqliteDataReader r, TrackStringPool? strings) => new()
     {
         Id = r.GetInt64(r.GetOrdinal("id")), Path = r.GetString(r.GetOrdinal("path")), Title = r.GetString(r.GetOrdinal("title")),
-        MediaPath = NullableString(r, "media_path"), CueSheetPath = NullableString(r, "cue_sheet_path"), SegmentStart = TimeSpan.FromMilliseconds(r.GetInt64(r.GetOrdinal("segment_start_ms"))), SegmentEnd = NullableMilliseconds(r, "segment_end_ms"),
-        Artist = r.GetString(r.GetOrdinal("artist")), ArtistSort = r.GetString(r.GetOrdinal("artist_sort")), AlbumArtist = r.GetString(r.GetOrdinal("album_artist")), AlbumArtistSort = r.GetString(r.GetOrdinal("album_artist_sort")), Album = r.GetString(r.GetOrdinal("album")), AlbumSort = r.GetString(r.GetOrdinal("album_sort")), Genre = r.GetString(r.GetOrdinal("genre")), Comment = r.GetString(r.GetOrdinal("comment")), Grouping = r.GetString(r.GetOrdinal("grouping")), Composer = r.GetString(r.GetOrdinal("composer")), Conductor = r.GetString(r.GetOrdinal("conductor")), ReleaseType = r.GetString(r.GetOrdinal("release_type")), IsCompilation = r.GetInt32(r.GetOrdinal("is_compilation")) != 0,
+        MediaPath = PooledNullable(r, "media_path", strings), CueSheetPath = PooledNullable(r, "cue_sheet_path", strings), SegmentStart = TimeSpan.FromMilliseconds(r.GetInt64(r.GetOrdinal("segment_start_ms"))), SegmentEnd = NullableMilliseconds(r, "segment_end_ms"),
+        Artist = Pooled(r, "artist", strings), ArtistSort = Pooled(r, "artist_sort", strings), AlbumArtist = Pooled(r, "album_artist", strings), AlbumArtistSort = Pooled(r, "album_artist_sort", strings), Album = Pooled(r, "album", strings), AlbumSort = Pooled(r, "album_sort", strings), Genre = Pooled(r, "genre", strings), Comment = r.GetString(r.GetOrdinal("comment")), Grouping = Pooled(r, "grouping", strings), Composer = Pooled(r, "composer", strings), Conductor = Pooled(r, "conductor", strings), ReleaseType = Pooled(r, "release_type", strings), IsCompilation = r.GetInt32(r.GetOrdinal("is_compilation")) != 0,
         Year = r.GetInt32(r.GetOrdinal("year")), TrackNumber = r.GetInt32(r.GetOrdinal("track_number")), DiscNumber = r.GetInt32(r.GetOrdinal("disc_number")), Duration = TimeSpan.FromMilliseconds(r.GetInt64(r.GetOrdinal("duration_ms"))),
-        Bitrate = r.GetInt32(r.GetOrdinal("bitrate")), SampleRate = r.GetInt32(r.GetOrdinal("sample_rate")), BitsPerSample = r.GetInt32(r.GetOrdinal("bits_per_sample")), Channels = r.GetInt32(r.GetOrdinal("channels")), Codec = r.GetString(r.GetOrdinal("codec")),
+        Bitrate = r.GetInt32(r.GetOrdinal("bitrate")), SampleRate = r.GetInt32(r.GetOrdinal("sample_rate")), BitsPerSample = r.GetInt32(r.GetOrdinal("bits_per_sample")), Channels = r.GetInt32(r.GetOrdinal("channels")), Codec = Pooled(r, "codec", strings),
         ReplayGainTrackDb = NullableDouble(r, "replaygain_track"), ReplayGainAlbumDb = NullableDouble(r, "replaygain_album"), ReplayPeak = NullableDouble(r, "replay_peak"), Rating = r.GetInt32(r.GetOrdinal("rating")), IsLoved = r.GetInt32(r.GetOrdinal("loved")) != 0,
-        PlayCount = r.GetInt64(r.GetOrdinal("play_count")), LastPlayedAt = NullableDate(r, "last_played_at"), AddedAt = DateTimeOffset.FromUnixTimeMilliseconds(r.GetInt64(r.GetOrdinal("added_at"))), FileModifiedAt = DateTimeOffset.FromUnixTimeMilliseconds(r.GetInt64(r.GetOrdinal("file_modified_at"))), FileSize = r.GetInt64(r.GetOrdinal("file_size")), ArtworkPath = NullableString(r, "artwork_path"), Lyrics = r.GetString(r.GetOrdinal("lyrics")),
+        PlayCount = r.GetInt64(r.GetOrdinal("play_count")), LastPlayedAt = NullableDate(r, "last_played_at"), AddedAt = DateTimeOffset.FromUnixTimeMilliseconds(r.GetInt64(r.GetOrdinal("added_at"))), FileModifiedAt = DateTimeOffset.FromUnixTimeMilliseconds(r.GetInt64(r.GetOrdinal("file_modified_at"))), FileSize = r.GetInt64(r.GetOrdinal("file_size")), ArtworkPath = PooledNullable(r, "artwork_path", strings), Lyrics = r.GetString(r.GetOrdinal("lyrics")),
         Chapters = DeserializeChapters(r.GetString(r.GetOrdinal("chapters_json"))),
         IsMissing = r.GetInt32(r.GetOrdinal("is_missing")) != 0
     };
@@ -725,9 +808,20 @@ public sealed class SqliteLibraryRepository(
     private static double? NullableDouble(SqliteDataReader r, string name) { var i = r.GetOrdinal(name); return r.IsDBNull(i) ? null : r.GetDouble(i); }
     private static DateTimeOffset? NullableDate(SqliteDataReader r, string name) { var i = r.GetOrdinal(name); return r.IsDBNull(i) ? null : DateTimeOffset.FromUnixTimeMilliseconds(r.GetInt64(i)); }
     private static string? NullableString(SqliteDataReader r, string name) { var i = r.GetOrdinal(name); return r.IsDBNull(i) ? null : r.GetString(i); }
+    private static string Pooled(SqliteDataReader reader, string name, TrackStringPool? pool)
+    {
+        var ordinal = reader.GetOrdinal(name);
+        return pool is not null ? pool.Read(reader, ordinal) : reader.GetString(ordinal);
+    }
+    private static string? PooledNullable(SqliteDataReader reader, string name, TrackStringPool? pool)
+    {
+        var ordinal = reader.GetOrdinal(name);
+        return reader.IsDBNull(ordinal) ? null : pool is not null ? pool.Read(reader, ordinal) : reader.GetString(ordinal);
+    }
     private static TimeSpan? NullableMilliseconds(SqliteDataReader r, string name) { var i = r.GetOrdinal(name); return r.IsDBNull(i) ? null : TimeSpan.FromMilliseconds(r.GetInt64(i)); }
     private static IReadOnlyList<AudioChapter> DeserializeChapters(string json)
     {
+        if (json == "[]") return [];
         try
         {
             return System.Text.Json.JsonSerializer.Deserialize<AudioChapter[]>(json) ?? [];
@@ -742,28 +836,37 @@ public sealed class SqliteLibraryRepository(
     {
         private readonly Dictionary<string, string> _values = new(StringComparer.Ordinal);
 
-        public Track Compact(Track track) => track with
+        public string Read(SqliteDataReader reader, int ordinal)
         {
-            Artist = Shared(track.Artist),
-            AlbumArtist = Shared(track.AlbumArtist),
-            Album = Shared(track.Album),
-            Genre = Shared(track.Genre),
-            Codec = Shared(track.Codec),
-            MediaPath = track.MediaPath is null
-                ? null
-                : Shared(track.MediaPath),
-            CueSheetPath = track.CueSheetPath is null
-                ? null
-                : Shared(track.CueSheetPath),
-            ArtworkPath = track.ArtworkPath is null ? null : Shared(track.ArtworkPath)
-        };
+            if (reader.Handle is { } statement)
+            {
+                var text = SQLitePCL.raw.sqlite3_column_text(statement, ordinal);
+                var length = SQLitePCL.raw.sqlite3_column_bytes(statement, ordinal);
+                ref readonly byte first = ref text.GetPinnableReference();
+                if ((uint)length <= 512 && !Unsafe.IsNullRef(in first))
+                {
+                    if (length == 0) return string.Empty;
+                    // SQLite owns this buffer until the statement advances. The span never leaves this read.
+                    var bytes = MemoryMarshal.CreateReadOnlySpan(in first, length);
+                    Span<char> chars = stackalloc char[length];
+                    return Share(chars[..Encoding.UTF8.GetChars(bytes, chars)]);
+                }
+            }
 
-        private string Shared(string value)
-        {
+            var value = reader.GetString(ordinal);
             if (value.Length == 0) return string.Empty;
             if (_values.TryGetValue(value, out var existing)) return existing;
-            _values.Add(value, value);
+            if (_values.Count < 16_384) _values.Add(value, value);
             return value;
+        }
+
+        private string Share(ReadOnlySpan<char> value)
+        {
+            if (_values.GetAlternateLookup<ReadOnlySpan<char>>().TryGetValue(value, out var existing))
+                return existing;
+            var decoded = new string(value);
+            if (_values.Count < 16_384) _values.Add(decoded, decoded);
+            return decoded;
         }
     }
 

@@ -90,6 +90,9 @@ public sealed class LyricLineViewModel(LyricLine line, bool isSynced = true) : O
     private bool _isPast;
     private bool _isPrevious;
     private bool _isNext;
+    private readonly bool _canIndexWords = HasOrderedWords(line.Words);
+    private int _startedWords;
+    private bool? _settledWords = false;
     public LyricLine Line { get; } = line;
     public string Text => Line.Text;
     public LyricLineRole Role => Line.Role;
@@ -110,7 +113,75 @@ public sealed class LyricLineViewModel(LyricLine line, bool isSynced = true) : O
         if (!IsSynced) return;
         IsActive = Line.IsActive(position);
         IsPast = !IsActive && Line.Start < position;
-        foreach (var word in Words) word.UpdatePosition(position, animateWords);
+        if (!IsActive)
+        {
+            SettleWords(IsPast);
+            return;
+        }
+
+        _settledWords = null;
+        if (!_canIndexWords)
+        {
+            foreach (var word in Words) word.UpdatePosition(position, animateWords);
+            return;
+        }
+
+        var low = 0;
+        var high = Words.Count;
+        while (low < high)
+        {
+            var middle = low + (high - low) / 2;
+            if (Line.Words[middle].Start < position) low = middle + 1;
+            else high = middle;
+        }
+        SetStartedWords(low, position, animateWords);
+    }
+
+    internal void SetInactive(bool past)
+    {
+        IsActive = false;
+        IsPast = past;
+        SettleWords(past);
+    }
+
+    private void SettleWords(bool past)
+    {
+        if (_settledWords == past) return;
+        _settledWords = past;
+        if (_canIndexWords) SetStartedWords(past ? Words.Count : 0, null, false);
+        else foreach (var word in Words) word.SetProgress(past ? 1 : 0);
+    }
+
+    private void SetStartedWords(int count, TimeSpan? position, bool animate)
+    {
+        if (_startedWords < count)
+        {
+            if (_startedWords > 0) Words[_startedWords - 1].SetProgress(1);
+            for (var index = _startedWords; index < count - 1; index++) Words[index].SetProgress(1);
+        }
+        else
+        {
+            for (var index = count; index < _startedWords; index++) Words[index].SetProgress(0);
+        }
+
+        if (count > 0)
+        {
+            var current = Words[count - 1];
+            if (position is { } time) current.UpdatePosition(time, animate);
+            else current.SetProgress(1);
+        }
+        _startedWords = count;
+    }
+
+    private static bool HasOrderedWords(IReadOnlyList<LyricWord> words)
+    {
+        for (var index = 1; index < words.Count; index++)
+        {
+            var previous = words[index - 1];
+            var start = words[index].Start;
+            if (previous.Start > start || previous.End is { } end && end > start) return false;
+        }
+        return true;
     }
 
     private static string FormatTime(TimeSpan time) => time.ToString(time.TotalHours >= 1 ? @"h\:mm\:ss" : @"m\:ss");
@@ -121,6 +192,7 @@ public sealed class LyricWordViewModel(LyricWord word) : ObservableObject
     private double _progress;
     public string Text => word.Text;
     public double Progress { get => _progress; private set => Set(ref _progress, value); }
+    internal void SetProgress(double value) => Progress = value;
 
     public void UpdatePosition(TimeSpan position, bool animate = true)
     {

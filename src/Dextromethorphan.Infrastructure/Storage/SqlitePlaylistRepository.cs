@@ -206,19 +206,40 @@ public sealed class SqlitePlaylistRepository(SqliteLibraryRepository library) : 
         var playlist = await GetAsync(playlistId, cancellationToken) ?? throw new KeyNotFoundException("Playlist was not found.");
         await using var connection = await library.OpenAsync(cancellationToken);
         await using var command = connection.CreateCommand();
+        ConfigureTrackQuery(command, playlist, idsOnly: false);
+        return await SqliteLibraryRepository.ReadManyAsync(command, cancellationToken);
+    }
+
+    public async Task<IReadOnlyList<long>> GetTrackIdsAsync(Playlist playlist, CancellationToken cancellationToken = default)
+    {
+        await using var connection = await library.OpenAsync(cancellationToken);
+        await using var command = connection.CreateCommand();
+        ConfigureTrackQuery(command, playlist, idsOnly: true);
+        var ids = new List<long>();
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            ids.Add(reader.GetInt64(0));
+        }
+        return ids;
+    }
+
+    private static void ConfigureTrackQuery(SqliteCommand command, Playlist playlist, bool idsOnly)
+    {
         if (playlist.Kind == PlaylistKind.Manual)
         {
-            command.CommandText = "SELECT t.* FROM playlist_tracks p JOIN tracks t ON t.id=p.track_id WHERE p.playlist_id=$id ORDER BY p.position";
-            command.Parameters.AddWithValue("$id", playlistId);
+            var projection = idsOnly ? "t.id" : "t.*";
+            command.CommandText = $"SELECT {projection} FROM playlist_tracks p JOIN tracks t ON t.id=p.track_id WHERE p.playlist_id=$id ORDER BY p.position";
+            command.Parameters.AddWithValue("$id", playlist.Id);
         }
         else
         {
             var compiled = SmartPlaylistSqlCompiler.Compile(playlist.Rules ?? new SmartPlaylistDefinition(), DateTimeOffset.UtcNow);
-            command.CommandText = $"SELECT * FROM tracks WHERE {compiled.Where} ORDER BY {compiled.OrderBy}" + (compiled.Limit is null ? "" : " LIMIT $limit");
+            command.CommandText = $"SELECT {(idsOnly ? "id" : "*")} FROM tracks WHERE {compiled.Where} ORDER BY {compiled.OrderBy}" + (compiled.Limit is null ? "" : " LIMIT $limit");
             foreach (var (name, value) in compiled.Parameters) command.Parameters.AddWithValue(name, value);
             if (compiled.Limit is not null) command.Parameters.AddWithValue("$limit", compiled.Limit.Value);
         }
-        return await SqliteLibraryRepository.ReadManyAsync(command, cancellationToken);
     }
 
     private async Task<PlaylistSummary> GetSmartSummaryAsync(Playlist playlist, CancellationToken cancellationToken)

@@ -5,6 +5,7 @@ using Dextromethorphan.Core.Models;
 
 namespace Dextromethorphan.Tests;
 
+[Collection(WpfTestCollection.Name)]
 public sealed class ThemeManagerTests
 {
     [Theory]

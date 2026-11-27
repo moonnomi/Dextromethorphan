@@ -1,3 +1,4 @@
+using Dextromethorphan.Core.Library;
 using Dextromethorphan.Core.Models;
 
 namespace Dextromethorphan.Core.Abstractions;
@@ -38,6 +39,7 @@ public interface ILibraryRepository
 {
     Task InitializeAsync(CancellationToken cancellationToken = default);
     Task<Track?> GetByPathAsync(string path, CancellationToken cancellationToken = default);
+    Task<IReadOnlyDictionary<string, Track>> GetByPathsAsync(IReadOnlyCollection<string> paths, CancellationToken cancellationToken = default);
     Task<IReadOnlyDictionary<string, LibraryFileStamp>> GetFileIndexAsync(CancellationToken cancellationToken = default);
     Task UpsertAsync(Track track, CancellationToken cancellationToken = default);
     Task UpsertBatchAsync(IReadOnlyCollection<Track> tracks, CancellationToken cancellationToken = default);
@@ -51,6 +53,7 @@ public interface ILibraryRepository
     Task<long> CountUnderRootAsync(string root, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<Track>> GetAllAsync(CancellationToken cancellationToken = default);
     Task<IReadOnlyList<Track>> SearchAsync(string query, int limit = 250, CancellationToken cancellationToken = default);
+    Task<IReadOnlyList<Track>> SearchStructuredAsync(LibrarySearchQuery query, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<Track>> GetRecentlyAddedAsync(int limit = 100, CancellationToken cancellationToken = default);
     Task<LibraryStats> GetStatsAsync(CancellationToken cancellationToken = default);
     Task SetRatingAsync(long trackId, int rating, bool loved, CancellationToken cancellationToken = default);
@@ -79,6 +82,7 @@ public interface IPlaylistRepository
     Task AddTracksAsync(long playlistId, IReadOnlyList<long> trackIds, CancellationToken cancellationToken = default);
     Task MoveTracksAsync(long playlistId, IReadOnlyList<long> trackIds, int destinationIndex, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<Track>> GetTracksAsync(long playlistId, CancellationToken cancellationToken = default);
+    Task<IReadOnlyList<long>> GetTrackIdsAsync(Playlist playlist, CancellationToken cancellationToken = default);
 }
 
 public interface IPlaylistInterchangeService
