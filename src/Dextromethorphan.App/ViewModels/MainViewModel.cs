@@ -5027,7 +5027,7 @@ public sealed class MainViewModel : ObservableObject
                 SettingsWorkspace.InterfaceFontSize,
                 SettingsWorkspace.BackgroundOpacity);
         if (AmbienceEnabled && !IsSafeMode && _ambienceColor is not null)
-            configuration = configuration with { AccentColor = _ambienceColor, AmbienceColor = _ambienceColor };
+            configuration = configuration with { AmbienceColor = _ambienceColor };
         configuration = configuration with { AnimateTransition = animateAmbience && AnimationsEnabled && !IsSafeMode };
         ThemeManager.ApplyToCurrentApplication(configuration);
     }

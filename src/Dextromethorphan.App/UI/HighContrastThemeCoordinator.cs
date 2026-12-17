@@ -3,6 +3,7 @@ using System.Windows;
 using System.Windows.Media;
 using System.Windows.Threading;
 using Microsoft.Win32;
+using Windows.UI.ViewManagement;
 
 namespace Dextromethorphan.App.UI;
 
@@ -18,6 +19,9 @@ internal sealed class HighContrastThemeCoordinator : IDisposable
     private readonly Action _applyHighContrast;
     private readonly Action _restoreRequestedTheme;
     private readonly bool _subscribeToSystemEvents;
+    private readonly Func<bool> _effectsEnabled;
+    private bool _hadEffects;
+    private UISettings? _effectsSource;
     private bool _wasHighContrast;
     private bool _started;
     private bool _disposed;
@@ -29,7 +33,7 @@ internal sealed class HighContrastThemeCoordinator : IDisposable
             () => SystemParameters.HighContrast,
             () => ThemeManager.ApplyHighContrastToApplication(application),
             () => ThemeManager.RestoreRequestedTheme(application),
-            subscribeToSystemEvents: true)
+            subscribeToSystemEvents: true, effectsEnabled: () => GlassMaterials.EffectsEnabled)
     {
     }
 
@@ -38,7 +42,7 @@ internal sealed class HighContrastThemeCoordinator : IDisposable
         Func<bool> isHighContrast,
         Action applyHighContrast,
         Action restoreRequestedTheme,
-        bool subscribeToSystemEvents = false)
+        bool subscribeToSystemEvents = false, Func<bool>? effectsEnabled = null)
     {
         _dispatcher = dispatcher
             ?? throw new ArgumentNullException(nameof(dispatcher));
@@ -49,6 +53,7 @@ internal sealed class HighContrastThemeCoordinator : IDisposable
         _restoreRequestedTheme = restoreRequestedTheme
             ?? throw new ArgumentNullException(nameof(restoreRequestedTheme));
         _subscribeToSystemEvents = subscribeToSystemEvents;
+        _effectsEnabled = effectsEnabled ?? (() => false);
     }
 
     public void Start()
@@ -57,10 +62,13 @@ internal sealed class HighContrastThemeCoordinator : IDisposable
         if (_started) return;
         _started = true;
         _wasHighContrast = _isHighContrast();
+        _hadEffects = _effectsEnabled();
         if (_subscribeToSystemEvents)
         {
             SystemParameters.StaticPropertyChanged += SystemPreferenceChanged;
             SystemEvents.UserPreferenceChanged += SystemUserPreferenceChanged;
+            _effectsSource = GlassMaterials.SystemSettings;
+            if (_effectsSource is not null) _effectsSource.AdvancedEffectsEnabledChanged += AdvancedEffectsChanged;
         }
         if (_wasHighContrast)
             _applyHighContrast();
@@ -70,18 +78,22 @@ internal sealed class HighContrastThemeCoordinator : IDisposable
     {
         if (_disposed || !_started) return;
         var isHighContrast = _isHighContrast();
+        var effects = _effectsEnabled();
         if (isHighContrast)
         {
             // Reapply even when the mode itself did not change: Windows can
             // replace individual High Contrast colors while it remains active.
             _applyHighContrast();
         }
-        else if (_wasHighContrast)
+        else if (_wasHighContrast || effects != _hadEffects)
         {
             _restoreRequestedTheme();
         }
         _wasHighContrast = isHighContrast;
+        _hadEffects = effects;
     }
+
+    private void AdvancedEffectsChanged(UISettings sender, object args) => QueueRefresh();
 
     private void SystemPreferenceChanged(
         object? sender,
@@ -114,6 +126,8 @@ internal sealed class HighContrastThemeCoordinator : IDisposable
         {
             SystemParameters.StaticPropertyChanged -= SystemPreferenceChanged;
             SystemEvents.UserPreferenceChanged -= SystemUserPreferenceChanged;
+            if (_effectsSource is not null) _effectsSource.AdvancedEffectsEnabledChanged -= AdvancedEffectsChanged;
+            _effectsSource = null;
         }
     }
 }

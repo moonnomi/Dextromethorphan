@@ -1,8 +1,14 @@
 # Native library shell
 
-The main window uses WPF custom chrome: the library tabs occupy the former title-bar area while native resize behavior and explicit minimize, maximize, and close actions remain available. The default 1360×800 window fits common desktop work areas and can be resized down to 800×600.
+The main window uses WPF custom chrome: a left rail switches between library views, while the title bar holds an icon-only Now Playing shortcut, the temporary collection tab, search and window controls. The default 1360×800 window fits common desktop work areas and can be resized down to 800×600.
 
 Branding is derived from the supplied open-record and waveform mark. Compact surfaces use the symbol alone, while startup uses the full native-text lockup. The startup presentation runs inside the main window, covers real initialization, and adds only a short 420 ms minimum plus a 220 ms reveal.
+
+## Matte surfaces and playback glass
+
+Keep art, rows, the rail and the queue on matte surfaces. The persistent transport is the main glass layer: a fine directional rim, a reflection concentrated near the sleeve, and a polished play control. Search and the collection tab echo the edge without taking on the album's color. These are ordinary WPF brushes, not live blur or desktop capture.
+
+The transport uses the selected accent by default. Open the title-bar overflow, then **Now Playing modules > Ambience mode**, to use the current cover's sampled tint instead. This never changes the library background or your saved accent. Missing art falls back to the selected accent. Windows **Transparency effects** off gives opaque controls; **Contrast themes** uses the system palette. No reveal or color transition runs continuously.
 
 ## Navigation
 

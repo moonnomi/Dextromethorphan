@@ -65,6 +65,7 @@ public sealed record ThemePalette(
     ThemeContrastResult AccentContrast,
     double AccentForegroundContrastRatio)
 {
+    public Color MaterialTint { get; init; }
     public string NormalizedAccent => ThemeManager.ToHex(Accent);
 }
 
@@ -192,20 +193,6 @@ public static class ThemeManager
                 Color.FromRgb(178, 177, 188))
         };
 
-        if (TryParseAccent(configuration.AmbienceColor, out var ambience))
-        {
-            var hsl = ToHsl(ambience);
-            Color Tint(double lightness) => FromHsl(hsl.Hue, Math.Min(hsl.Saturation, 0.45), lightness);
-            var light = theme == "Light";
-            baseColors = baseColors with
-            {
-                Background = Tint(light ? 0.96 : 0.055),
-                Surface = Tint(light ? 0.99 : 0.08),
-                SurfaceRaised = Tint(light ? 0.94 : 0.115),
-                SurfaceHover = Tint(light ? 0.90 : 0.15)
-            };
-        }
-
         TryParseAccent(
             NormalizeAccent(configuration.AccentColor),
             out var requestedAccent);
@@ -242,7 +229,11 @@ public static class ThemeManager
             accentSoft,
             opacity,
             contrast,
-            ContrastRatio(accentForeground, contrast.Adjusted));
+            ContrastRatio(accentForeground, contrast.Adjusted))
+        {
+            MaterialTint = TryParseAccent(configuration.AmbienceColor, out var art)
+                ? Opaque(art) : contrast.Adjusted
+        };
     }
 
     /// <summary>
@@ -377,6 +368,7 @@ public static class ThemeManager
             palette,
             normalizedFont,
             normalizedSize,
+            GlassMaterials.Freeze(GlassMaterials.Create(palette, GlassMaterials.EffectsEnabled)),
             new HashSet<ResourceDictionary>(ReferenceEqualityComparer.Instance),
             ensureAllResources: true);
     }
@@ -395,6 +387,7 @@ public static class ThemeManager
         // palette. This lets High Contrast remain authoritative without losing
         // live changes made in Settings, and gives the coordinator an exact
         // theme to restore when High Contrast is turned off.
+        var previous = application.Properties[RequestedThemeConfigurationKey] as ThemeConfiguration;
         application.Properties[RequestedThemeConfigurationKey] = configuration;
         if (SystemParameters.HighContrast)
         {
@@ -403,7 +396,35 @@ public static class ThemeManager
             return requestedPalette;
         }
 
+        // Artwork samples are not global theme switches. Replace four shared resources,
+        // not every control and brush in a 50,000-track library, when only the sleeve changes.
+        if (previous is not null
+            && (previous with { AmbienceColor = configuration.AmbienceColor,
+                                 AnimateTransition = configuration.AnimateTransition }) == configuration)
+        {
+            var palette = CreatePalette(configuration);
+            if (!string.Equals(previous.AmbienceColor, configuration.AmbienceColor, StringComparison.OrdinalIgnoreCase))
+                ApplyTransportTint(application, palette, configuration.AnimateTransition);
+            return palette;
+        }
         return ApplyStandardToApplication(application, configuration);
+    }
+
+    private static void ApplyTransportTint(Application application, ThemePalette palette, bool animate)
+    {
+        var effects = GlassMaterials.EffectsEnabled;
+        var next = GlassMaterials.Transport(palette, effects);
+        var transition = effects && animate && SystemParameters.ClientAreaAnimation;
+        foreach (var (key, target) in next)
+        {
+            if (transition && application.TryFindResource(key) is Brush previous)
+                TransitionBrush(target, previous, 440);
+            if (!target.HasAnimatedProperties && target.CanFreeze) target.Freeze();
+            // Local dynamic resources shadow the same startup keys in Theme.xaml.
+            application.Resources[key] = target;
+            foreach (Window window in application.Windows)
+                window.Resources[key] = target;
+        }
     }
 
     public static void ApplyCurrentToWindow(
@@ -502,6 +523,7 @@ public static class ThemeManager
             palette,
             NormalizeFontFamily(fontFamily),
             NormalizeFontSize(fontSize),
+            GlassMaterials.Freeze(GlassMaterials.HighContrast(palette)),
             new HashSet<ResourceDictionary>(
                 ReferenceEqualityComparer.Instance),
             ensureAllResources: true);
@@ -548,11 +570,11 @@ public static class ThemeManager
         return palette;
     }
 
-    private static void TransitionBrush(Brush target, Brush previous)
+    private static void TransitionBrush(Brush target, Brush previous, int milliseconds = 1600)
     {
         if (target.IsFrozen) return;
-        static ColorAnimation Animation(Color from, Color to) => new(from, to,
-            new Duration(TimeSpan.FromMilliseconds(1600)))
+        ColorAnimation Animation(Color from, Color to) => new(from, to,
+            new Duration(TimeSpan.FromMilliseconds(milliseconds)))
         {
             EasingFunction = new CubicEase { EasingMode = EasingMode.EaseInOut },
             FillBehavior = FillBehavior.Stop
@@ -627,6 +649,7 @@ public static class ThemeManager
         ThemePalette palette,
         string fontFamily,
         double fontSize,
+        IReadOnlyDictionary<string, Brush> material,
         HashSet<ResourceDictionary> visited,
         bool ensureAllResources)
     {
@@ -637,6 +660,7 @@ public static class ThemeManager
                 palette,
                 fontFamily,
                 fontSize,
+                material,
                 visited,
                 ensureAllResources: false);
 
@@ -658,8 +682,8 @@ public static class ThemeManager
 
         if (resources.Contains("AccentGradient"))
             resources["AccentGradient"] = CreateAccentGradient(palette.Accent);
-        if (resources.Contains("PlayerGradient"))
-            resources["PlayerGradient"] = CreatePlayerGradient(palette);
+        foreach (var (key, brush) in material)
+            if (ensureAllResources || resources.Contains(key)) resources[key] = brush;
         if (resources.Contains("NowPlayingScrimBrush"))
             resources["NowPlayingScrimBrush"] = CreateNowPlayingScrimBrush(palette);
     }
@@ -669,6 +693,7 @@ public static class ThemeManager
         HighContrastThemePalette palette,
         string fontFamily,
         double fontSize,
+        IReadOnlyDictionary<string, Brush> material,
         HashSet<ResourceDictionary> visited,
         bool ensureAllResources)
     {
@@ -679,6 +704,7 @@ public static class ThemeManager
                 palette,
                 fontFamily,
                 fontSize,
+                material,
                 visited,
                 ensureAllResources: false);
 
@@ -702,8 +728,8 @@ public static class ThemeManager
         // selection and player surfaces legible.
         if (resources.Contains("AccentGradient"))
             resources["AccentGradient"] = new SolidColorBrush(palette.Highlight);
-        if (resources.Contains("PlayerGradient"))
-            resources["PlayerGradient"] = new SolidColorBrush(palette.Window);
+        foreach (var (key, brush) in material)
+            if (ensureAllResources || resources.Contains(key)) resources[key] = brush;
         if (resources.Contains("NowPlayingScrimBrush"))
             resources["NowPlayingScrimBrush"] = new SolidColorBrush(palette.Window);
     }
@@ -839,19 +865,6 @@ public static class ThemeManager
             FromHsl((hsl.Hue + 28) % 360, hsl.Saturation, Math.Clamp(hsl.Lightness - 0.08, 0, 1)),
             new Point(0, 0),
             new Point(1, 1));
-    }
-
-    private static LinearGradientBrush CreatePlayerGradient(ThemePalette palette)
-    {
-        var brush = new LinearGradientBrush
-        {
-            StartPoint = new Point(0, 0),
-            EndPoint = new Point(1, 0)
-        };
-        brush.GradientStops.Add(new GradientStop(WithAlpha(palette.Surface, 245), 0));
-        brush.GradientStops.Add(new GradientStop(WithAlpha(palette.SurfaceRaised, 248), 0.5));
-        brush.GradientStops.Add(new GradientStop(WithAlpha(palette.Surface, 245), 1));
-        return brush;
     }
 
     private static LinearGradientBrush CreateNowPlayingScrimBrush(ThemePalette palette)
