@@ -88,6 +88,43 @@ public sealed class GlassMaterialTests
         Assert.Equal(2, refreshed);
     }
 
+    [Theory]
+    [InlineData("Dark")]
+    [InlineData("Light")]
+    [InlineData("Amoled")]
+    public void OpticalTransmissionAndAlbumAccentStayLegible(string theme)
+    {
+        foreach (var art in new[] { "#FFFFFF", "#000000", "#FF0635", "#00FF00", "#0000FF" })
+        foreach (var accent in new[] { "#111111", "#8290FF", "#EFEFEF" })
+        {
+            var p = ThemeManager.CreatePalette(new ThemeConfiguration(theme, accent, "Segoe UI", 14, AmbienceColor: art));
+            var profile = Assert.IsType<TransportOpticalProfile>(GlassMaterials.CreateOpticsProfile(p, effects: true));
+            var controls = GlassMaterials.Create(p, effects: true);
+            var seek = Assert.IsType<SolidColorBrush>(controls[GlassMaterials.MaterialAccent]).Color;
+            foreach (var stop in Assert.IsType<LinearGradientBrush>(controls[GlassMaterials.Plate]).GradientStops)
+            for (var i = 0; i <= 6; i++)
+            for (var j = 0; j <= 6; j++)
+            {
+                var transmission = Mix(profile.Smoke, profile.Transmission, i / 6d);
+                var background = Mix(stop.Color, transmission, profile.ArtworkStrength * j / 6d);
+                Assert.True(ThemeManager.ContrastRatio(p.TextMuted, background) >= 4.5, $"{theme}/{art} dock label");
+                Assert.True(ThemeManager.ContrastRatio(seek, background) >= 3, $"{theme}/{art} seek thumb");
+            }
+            foreach (var stop in Assert.IsType<LinearGradientBrush>(controls[GlassMaterials.ActiveNav]).GradientStops)
+                Assert.True(ThemeManager.ContrastRatio(p.Text, stop.Color) >= 4.5, $"{theme}/{art} navigation");
+            Assert.Null(GlassMaterials.CreateOpticsProfile(p, effects: false));
+        }
+    }
+
+    [Theory]
+    [InlineData(0, true, false, false)]
+    [InlineData(1, true, false, false)]
+    [InlineData(2, false, false, false)]
+    [InlineData(2, true, true, false)]
+    [InlineData(2, true, false, true)]
+    public void ShaderRequiresTierTwoAndAnActualHardwarePath(int tier, bool ps2, bool software, bool expected) =>
+        Assert.Equal(expected, TransportOptics.CanUseHardware(tier, ps2, software));
+
     private static Color Mix(Color a, Color b, double t)
     {
         static byte Lerp(byte x, byte y, double t) => (byte)Math.Round(x + (y-x)*t);

@@ -363,12 +363,14 @@ public static class ThemeManager
         ArgumentNullException.ThrowIfNull(palette);
         var normalizedFont = NormalizeFontFamily(fontFamily);
         var normalizedSize = NormalizeFontSize(fontSize);
+        var effects = GlassMaterials.EffectsEnabled;
+        resources[GlassMaterials.OpticsProfile] = GlassMaterials.CreateOpticsProfile(palette, effects);
         ApplyRecursive(
             resources,
             palette,
             normalizedFont,
             normalizedSize,
-            GlassMaterials.Freeze(GlassMaterials.Create(palette, GlassMaterials.EffectsEnabled)),
+            GlassMaterials.Freeze(GlassMaterials.Create(palette, effects)),
             new HashSet<ResourceDictionary>(ReferenceEqualityComparer.Instance),
             ensureAllResources: true);
     }
@@ -396,8 +398,8 @@ public static class ThemeManager
             return requestedPalette;
         }
 
-        // Artwork samples are not global theme switches. Replace four shared resources,
-        // not every control and brush in a 50,000-track library, when only the sleeve changes.
+        // Artwork samples are not global theme switches. Replace just the glass and
+        // active-state resources, not the library's rows or global palette.
         if (previous is not null
             && (previous with { AmbienceColor = configuration.AmbienceColor,
                                  AnimateTransition = configuration.AnimateTransition }) == configuration)
@@ -425,6 +427,10 @@ public static class ThemeManager
             foreach (Window window in application.Windows)
                 window.Resources[key] = target;
         }
+        var profile = GlassMaterials.CreateOpticsProfile(palette, effects);
+        application.Resources[GlassMaterials.OpticsProfile] = profile;
+        foreach (Window window in application.Windows)
+            window.Resources[GlassMaterials.OpticsProfile] = profile;
     }
 
     public static void ApplyCurrentToWindow(
@@ -518,6 +524,7 @@ public static class ThemeManager
     {
         ArgumentNullException.ThrowIfNull(resources);
         ArgumentNullException.ThrowIfNull(palette);
+        resources[GlassMaterials.OpticsProfile] = null;
         ApplyHighContrastRecursive(
             resources,
             palette,

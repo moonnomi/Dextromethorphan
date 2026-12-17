@@ -12,14 +12,16 @@
              Loaded="QueueInspectorView_Loaded"
              Unloaded="QueueInspectorView_Unloaded"
              IsVisibleChanged="QueueInspectorView_IsVisibleChanged">
-    <Border Background="{DynamicResource SurfaceBrush}"
-            BorderBrush="{DynamicResource BorderBrush}">
+    <!-- A neutral smoked inspector, set just inside the library instead of separated
+         by a window-height rule. One shared surface; no effects or artwork sampling on rows. -->
+    <Border Background="{DynamicResource FieldGlassBrush}" CornerRadius="14"
+            BorderBrush="{DynamicResource FieldGlassRimBrush}" BorderThickness="0,1,0,0">
         <Border.Style>
             <Style TargetType="Border">
-                <Setter Property="BorderThickness" Value="1,0,0,0"/>
+                <Setter Property="Margin" Value="3,6,7,1"/>
                 <Style.Triggers>
                     <DataTrigger Binding="{Binding QueuePanelDockSide}" Value="Left">
-                        <Setter Property="BorderThickness" Value="0,0,1,0"/>
+                        <Setter Property="Margin" Value="7,6,3,1"/>
                     </DataTrigger>
                 </Style.Triggers>
             </Style>
@@ -32,7 +34,7 @@
             </Grid.RowDefinitions>
 
             <!-- Queue header & summary -->
-            <StackPanel Margin="18,19,16,12">
+            <StackPanel Margin="16,15,12,10">
                 <Grid>
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="*"/>
@@ -40,9 +42,9 @@
                         <ColumnDefinition Width="Auto"/>
                     </Grid.ColumnDefinitions>
                     <StackPanel VerticalAlignment="Center" Margin="0,0,8,0">
-                        <TextBlock Text="LISTENING SESSION" FontSize="10" FontWeight="SemiBold"
+                        <TextBlock Text="LISTENING SESSION" FontSize="{StaticResource TypeCaptionSize}" FontWeight="Medium"
                                    Foreground="{DynamicResource TextMutedBrush}" Margin="0,0,0,3"/>
-                        <TextBlock Text="Play queue" FontSize="23" FontWeight="SemiBold"/>
+                        <TextBlock Text="Play queue" FontSize="{StaticResource TypeTitleSize}" FontWeight="SemiBold"/>
                         <TextBlock Text="{Binding QueueSummaryText}"
                                    FontSize="12"
                                    Foreground="{DynamicResource TextMutedBrush}"
@@ -167,7 +169,7 @@
                             <Setter Property="Background" Value="Transparent"/>
                             <Setter Property="BorderBrush" Value="Transparent"/>
                             <Setter Property="BorderThickness" Value="0"/>
-                            <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+                            <Setter Property="FocusVisualStyle" Value="{StaticResource QueueKeyboardFocus}"/>
                             <Setter Property="AutomationProperties.Name" Value="{Binding AutomationName}"/>
                             <Setter Property="AutomationProperties.HelpText" Value="{Binding PlaybackStateDescription}"/>
                             <Setter Property="ToolTip" Value="{Binding ToolTipText}"/>
@@ -184,17 +186,6 @@
                                                 SnapsToDevicePixels="True">
                                             <ContentPresenter/>
                                         </Border>
-                                        <ControlTemplate.Triggers>
-                                            <Trigger Property="IsSelected" Value="True">
-                                                <Setter TargetName="ContainerSurface" Property="Background" Value="{DynamicResource QueueSelectionBrush}"/>
-                                                <Setter TargetName="ContainerSurface" Property="BorderBrush" Value="{DynamicResource QueueSelectionBorderBrush}"/>
-                                            </Trigger>
-                                            <Trigger Property="IsKeyboardFocusWithin" Value="True">
-                                                <Setter TargetName="ContainerSurface" Property="BorderBrush" Value="{DynamicResource AccentBrush}"/>
-                                                <Setter TargetName="ContainerSurface" Property="BorderThickness" Value="2"/>
-                                                <Setter TargetName="ContainerSurface" Property="Padding" Value="0"/>
-                                            </Trigger>
-                                        </ControlTemplate.Triggers>
                                     </ControlTemplate>
                                 </Setter.Value>
                             </Setter>
@@ -245,16 +236,13 @@
                                             </MultiDataTrigger>
                                             <DataTrigger Binding="{Binding IsNext}" Value="True">
                                                 <Setter Property="Background" Value="{DynamicResource QueueNextBackgroundBrush}"/>
-                                                <Setter Property="BorderBrush" Value="{DynamicResource QueueNextBorderBrush}"/>
                                             </DataTrigger>
                                             <DataTrigger Binding="{Binding IsPlaying}" Value="True">
                                                 <Setter Property="Background" Value="{DynamicResource QueuePlayingBackgroundBrush}"/>
-                                                <Setter Property="BorderBrush" Value="{DynamicResource AccentBrush}"/>
                                             </DataTrigger>
                                             <DataTrigger Binding="{Binding IsSelected, RelativeSource={RelativeSource AncestorType=ListBoxItem}}" Value="True">
                                                 <Setter Property="Opacity" Value="1"/>
                                                 <Setter Property="Background" Value="{DynamicResource QueueSelectionBrush}"/>
-                                                <Setter Property="BorderBrush" Value="{DynamicResource QueueSelectionBorderBrush}"/>
                                             </DataTrigger>
                                             <DataTrigger Binding="{Binding HasPlaybackError}" Value="True">
                                                 <Setter Property="BorderBrush" Value="{DynamicResource QueueErrorBorderBrush}"/>
@@ -277,7 +265,7 @@
                                             Background="{DynamicResource AccentBrush}"
                                             Visibility="{Binding IsPlaying, Converter={StaticResource BoolToVisibility}}"/>
 
-                                    <Border Grid.Column="1"
+                                    <ui:RoundedSleeve Grid.Column="1"
                                             Width="44"
                                             Height="44"
                                             CornerRadius="5"
@@ -293,7 +281,7 @@
                                                    ui:AsyncArtwork.Priority="Visible"
                                                    Stretch="UniformToFill"/>
                                         </Grid>
-                                    </Border>
+                                    </ui:RoundedSleeve>
 
                                     <StackPanel Grid.Column="2" Margin="8,0,4,0" VerticalAlignment="Center">
                                         <TextBlock FontSize="10" FontWeight="SemiBold" Margin="0,0,0,2">
@@ -427,7 +415,7 @@
             </Grid>
 
             <!-- A single live line, not another lyrics list or lookup. The full editor/seek lives in Now Playing. -->
-            <Border Grid.Row="2" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0,1,0,0" Padding="10,8">
+            <Border Grid.Row="2" Background="{DynamicResource SurfaceBrush}" CornerRadius="11" Margin="6,4,6,6" Padding="4,4">
                 <Border.Style>
                     <Style TargetType="Border">
                         <Setter Property="Visibility" Value="Collapsed"/>

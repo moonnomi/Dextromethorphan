@@ -18,6 +18,7 @@
     <Resource Include="Assets\Brand\dextromethorphan-128.png" />
     <Resource Include="Assets\Brand\dextromethorphan-256.png" />
     <Resource Include="Assets\Brand\dextromethorphan.ico" />
+    <Resource Include="UI\TransportOptics.ps" />
     <Content Include="..\..\docs\THIRD-PARTY-NOTICES.md">
       <Link>licenses\THIRD-PARTY-NOTICES.md</Link>
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>

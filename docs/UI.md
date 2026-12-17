@@ -6,9 +6,13 @@ Branding is derived from the supplied open-record and waveform mark. Compact sur
 
 ## Matte surfaces and playback glass
 
-Keep art, rows, the rail and the queue on matte surfaces. The persistent transport is the main glass layer: a fine directional rim, a reflection concentrated near the sleeve, and a polished play control. Search and the collection tab echo the edge without taking on the album's color. These are ordinary WPF brushes, not live blur or desktop capture.
+Album art and library rows stay matte. The floating transport is the main glass layer. Search, the active navigation pill, the collection tab, the smoked queue and menus give quieter echoes without putting blur under large blocks of text. Keyboard focus remains distinct from selection.
 
-The transport uses the selected accent by default. Open the title-bar overflow, then **Now Playing modules > Ambience mode**, to use the current cover's sampled tint instead. This never changes the library background or your saved accent. Missing art falls back to the selected accent. Windows **Transparency effects** off gives opaque controls; **Contrast themes** uses the system palette. No reveal or color transition runs continuously.
+The transport and seek accent use the selected accent by default. Open the title-bar overflow, then **Now Playing modules > Ambience mode**, to refract a softly sampled copy of the current cover at the dock edge and tint the seek thumb and active navigation pill. It uses the same cached thumbnail the mini-player already displays. Missing art falls back to the selected accent; the library background and saved accent never change.
+
+The retained WPF effect computes a rounded signed-distance edge in display-independent units and bends four texture taps there. It draws only the material. Playback controls, labels and the seek track are separate native visuals. No desktop or window capture, extra cover decode, or continuous animation is needed. The shader is hardware-only on compatible WPF tier-2 surfaces and has a bounded render-target size; other surfaces keep the lighter brush plate. Windows **Transparency effects** off or a Windows **Contrast theme** disables the lens. Contrast themes also replace the material brushes with system colors.
+
+Regular .NET builds embed the checked-in shader. After editing `TransportOptics.hlsl`, developers with the Windows SDK can regenerate it with `./scripts/build-transport-optics.ps1` or verify the bytecode with `-Check`. A test-only software render of the same shader can prove pixel displacement in an offscreen WPF capture; it is not a production software fallback.
 
 ## Navigation
 
