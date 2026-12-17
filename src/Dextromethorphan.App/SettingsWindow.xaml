@@ -55,7 +55,7 @@
                         <TextBlock FontFamily="Segoe Fluent Icons" Text="&#xE721;" Foreground="{DynamicResource TextMutedBrush}" HorizontalAlignment="Left" VerticalAlignment="Center" Margin="11,0,0,0" IsHitTestVisible="False"/>
                         <Popup x:Name="SettingsSearchPopup" Placement="Bottom" PlacementTarget="{Binding ElementName=SettingsSearchBox}" StaysOpen="False" AllowsTransparency="True">
                             <Border Width="320" MaxHeight="360" Background="{DynamicResource SurfaceRaisedBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="9" Padding="6">
-                                <ListBox x:Name="SettingsSearchResults" Background="Transparent" BorderThickness="0" MouseDoubleClick="SettingsSearchResult_Click" AutomationProperties.Name="Settings search results" AutomationProperties.HelpText="Use arrow keys to choose a result and Enter to open its settings page.">
+                                <ListBox x:Name="SettingsSearchResults" Background="Transparent" BorderThickness="0" MouseDoubleClick="SettingsSearchResult_Click" PreviewKeyDown="SettingsSearchResults_PreviewKeyDown" AutomationProperties.Name="Settings search results" AutomationProperties.HelpText="Use arrow keys to choose a result and Enter to open its settings page.">
                                     <ListBox.ItemTemplate>
                                         <DataTemplate>
                                             <Button Click="SettingsSearchResult_Click" HorizontalContentAlignment="Stretch" Padding="10,8" AutomationProperties.Name="{Binding Title}" AutomationProperties.HelpText="{Binding Description}">
@@ -494,6 +494,10 @@
                             <CheckBox Content="Glow around bottom-player artwork" IsChecked="{Binding PlayerArtworkGlow}" Margin="0,10,0,0"/>
                             <CheckBox Content="Glow around Now Playing artwork" IsChecked="{Binding NowPlayingArtworkGlow}" Margin="0,10,0,0"/>
                             <CheckBox Content="Enable visualizer" IsChecked="{Binding VisualizerEnabled}" Margin="0,10,0,0"/>
+                            <CheckBox Content="Show cached waveform in seek bar (PCM only)"
+                                      IsChecked="{Binding WaveformSeekBarEnabled}"
+                                      Margin="0,10,0,0"
+                                      AutomationProperties.HelpText="Opt-in offline peak preview behind the seek slider. Disabled by default and skipped for DSD/DoP."/>
                             <CheckBox Content="Hide navigation bar in full screen" IsChecked="{Binding SettingsWorkspace.FullscreenHideNavigation}" Margin="0,10,0,0"/>
                         </StackPanel>
                     </Border>

@@ -204,6 +204,37 @@ public sealed class LibraryGroupingIndexTests
             selectedCard: null));
     }
 
+    [Fact]
+    public void ResetAndWatcherKeepDistinctKindsStableTiesAndCaseInsensitiveMembership()
+    {
+        var index = new LibraryGroupingIndex();
+        var last = Track(1, @"C:\Music\Shared\z.flac", "Last", "Shared;Guest", "Shared")
+            with { AlbumArtist = "Shared", Genre = "SHARED;shared", DiscNumber = 2, TrackNumber = 1 };
+        var tie1 = last with
+        {
+            Id = 2, Path = @"C:\Music\Shared\b.flac", Title = "Tie", Artist = "SHARED",
+            Genre = "Shared", DiscNumber = 1, TrackNumber = 3
+        };
+        var tie2 = tie1 with { Id = 3, Path = @"C:\Music\Shared\a.flac", Album = "sHaReD" };
+        var first = tie1 with { Id = 4, Path = @"C:\Music\Shared\c.flac", Title = "First", TrackNumber = 1 };
+        var missing = first with { Id = 5, Path = @"C:\Music\Shared\missing.flac", IsMissing = true };
+        var initial = index.Reset([last, tie1, tie2, first, missing]);
+
+        var album = Assert.Single(initial.Albums);
+        Assert.Equal([3, 1, 2, 0], album.TrackIndexes);
+        Assert.Same(first, album.RepresentativeTrack);
+        Assert.Equal([2, 1, 3, 0], Assert.Single(initial.Folders).TrackIndexes);
+        Assert.Equal(4, Assert.Single(initial.Genres).TrackCount);
+        Assert.Equal(4, Assert.Single(initial.Artists, c => c.Key.Equals("shared", StringComparison.OrdinalIgnoreCase)).TrackCount);
+        Assert.Equal([0], Assert.Single(initial.Artists, c => c.Key == "Guest").TrackIndexes);
+
+        var promoted = last with { DiscNumber = 1, TrackNumber = 0 };
+        index.Apply([new(new(LibraryFileChangeKind.AddedOrUpdated, promoted.Path), promoted)]);
+        var after = Assert.Single(index.Snapshot().Albums);
+        Assert.Equal([0, 3, 1, 2], after.TrackIndexes);
+        Assert.Same(promoted, after.RepresentativeTrack);
+    }
+
     private static Track Track(
         long id,
         string path,

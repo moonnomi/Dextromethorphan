@@ -57,31 +57,64 @@ public partial class MetadataEditDialog : Window
     {
         try
         {
-            var fields = MetadataEditFields.None;
-            var multiple = _tracks.Count > 1;
-            var patch = new MetadataEditPatch
-            {
-                Fields = fields,
-                Title = Field(TitleBox.Text, MetadataEditFields.Title, ref fields, multiple),
-                Artists = Values(ArtistsBox.Text, MetadataEditFields.Artists, ref fields, multiple),
-                AlbumArtists = Values(AlbumArtistBox.Text, MetadataEditFields.AlbumArtists, ref fields, multiple),
-                Album = Field(AlbumBox.Text, MetadataEditFields.Album, ref fields, multiple),
-                Genres = Values(GenresBox.Text, MetadataEditFields.Genres, ref fields, multiple),
-                Comment = Field(CommentBox.Text, MetadataEditFields.Comment, ref fields, multiple),
-                Year = Number(YearBox.Text, MetadataEditFields.Year, ref fields, multiple),
-                TrackNumber = Number(TrackNumberBox.Text, MetadataEditFields.TrackNumber, ref fields, multiple),
-                DiscNumber = Number(DiscNumberBox.Text, MetadataEditFields.DiscNumber, ref fields, multiple),
-                Artwork = _artwork,
-                RemoveArtwork = RemoveArtworkCheck.IsChecked == true
-            } with { Fields = fields | (_artwork is not null || RemoveArtworkCheck.IsChecked == true ? MetadataEditFields.Artwork : MetadataEditFields.None) };
-            if (fields == MetadataEditFields.None && !patch.Fields.HasFlag(MetadataEditFields.Artwork))
-                throw new ArgumentException("Choose at least one field to apply.");
-            if (patch.Fields.HasFlag(MetadataEditFields.Title) && string.IsNullOrWhiteSpace(patch.Title))
-                throw new ArgumentException("Title cannot be empty.");
+            var patch = BuildPatch(
+                _tracks.Count,
+                ApplyEmptyFieldsCheck.IsChecked == true,
+                TitleBox.Text,
+                ArtistsBox.Text,
+                AlbumArtistBox.Text,
+                AlbumBox.Text,
+                GenresBox.Text,
+                CommentBox.Text,
+                YearBox.Text,
+                TrackNumberBox.Text,
+                DiscNumberBox.Text,
+                _artwork,
+                RemoveArtworkCheck.IsChecked == true);
             Request = new MetadataEditRequest(patch, (WriteModeBox.SelectedItem as ComboBoxItem)?.Tag?.ToString() == nameof(MetadataWriteMode.WriteToFile) ? MetadataWriteMode.WriteToFile : MetadataWriteMode.DatabaseOnly);
             DialogResult = true;
         }
         catch (Exception exception) { MessageBox.Show(this, exception.Message, "Metadata", MessageBoxButton.OK, MessageBoxImage.Warning); }
+    }
+
+    internal static MetadataEditPatch BuildPatch(
+        int trackCount,
+        bool applyEmptyFields,
+        string title,
+        string artists,
+        string albumArtist,
+        string album,
+        string genres,
+        string comment,
+        string year,
+        string trackNumber,
+        string discNumber,
+        byte[]? artwork = null,
+        bool removeArtwork = false)
+    {
+        var fields = MetadataEditFields.None;
+        var multiple = trackCount > 1;
+        var skipBlank = multiple && !applyEmptyFields;
+        var patch = new MetadataEditPatch
+        {
+            Fields = fields,
+            Title = Field(title, MetadataEditFields.Title, ref fields, skipBlank: multiple),
+            Artists = Values(artists, MetadataEditFields.Artists, ref fields, skipBlank),
+            AlbumArtists = Values(albumArtist, MetadataEditFields.AlbumArtists, ref fields, skipBlank),
+            Album = Field(album, MetadataEditFields.Album, ref fields, skipBlank),
+            Genres = Values(genres, MetadataEditFields.Genres, ref fields, skipBlank),
+            Comment = Field(comment, MetadataEditFields.Comment, ref fields, skipBlank),
+            Year = Number(year, MetadataEditFields.Year, ref fields, skipBlank),
+            TrackNumber = Number(trackNumber, MetadataEditFields.TrackNumber, ref fields, skipBlank),
+            DiscNumber = Number(discNumber, MetadataEditFields.DiscNumber, ref fields, skipBlank),
+            Artwork = artwork,
+            RemoveArtwork = removeArtwork
+        } with { Fields = fields | (artwork is not null || removeArtwork ? MetadataEditFields.Artwork : MetadataEditFields.None) };
+        if (patch.Fields == MetadataEditFields.None)
+            throw new ArgumentException("Choose at least one field to apply.");
+        if (patch.Fields.HasFlag(MetadataEditFields.Title) && string.IsNullOrWhiteSpace(patch.Title))
+            throw new ArgumentException("Title cannot be empty.");
+        return patch;
     }
 
     private async void ChooseArtwork_Click(object sender, RoutedEventArgs e)
@@ -132,23 +165,31 @@ public partial class MetadataEditDialog : Window
         return normalized.Distinct(StringComparer.Ordinal).Count() == 1 ? normalized[0] : string.Empty;
     }
 
-    private static string? Field(string text, MetadataEditFields field, ref MetadataEditFields fields, bool multiple)
+    private static string? Field(string text, MetadataEditFields field, ref MetadataEditFields fields, bool skipBlank)
     {
-        if (text.Length == 0 && multiple) return null;
+        if (text.Length == 0 && skipBlank) return null;
         fields |= field; return text;
     }
 
-    private static IReadOnlyList<string>? Values(string text, MetadataEditFields field, ref MetadataEditFields fields, bool multiple)
+    private static IReadOnlyList<string>? Values(string text, MetadataEditFields field, ref MetadataEditFields fields, bool skipBlank)
     {
-        if (text.Length == 0 && multiple) return null;
+        if (text.Length == 0 && skipBlank) return null;
         fields |= field;
         return text.Split([';', '/', '|', ','], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToArray();
     }
 
-    private static int? Number(string text, MetadataEditFields field, ref MetadataEditFields fields, bool multiple)
+    private static int? Number(string text, MetadataEditFields field, ref MetadataEditFields fields, bool skipBlank)
     {
-        if (text.Length == 0 && multiple) return null;
-        if (!int.TryParse(text, out var value)) throw new ArgumentException("Numeric fields must contain whole numbers.");
-        fields |= field; return value;
+        var trimmed = text.Trim();
+        if (trimmed.Length == 0)
+        {
+            if (skipBlank) return null;
+            fields |= field;
+            return null;
+        }
+        if (!int.TryParse(trimmed, out var value) || value < 0)
+            throw new ArgumentException("Numeric fields must contain whole numbers.");
+        fields |= field;
+        return value;
     }
 }

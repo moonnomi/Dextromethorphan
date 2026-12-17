@@ -8,12 +8,12 @@
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="TabItem">
-                        <Border x:Name="Item" Margin="8,2" Padding="14,11" CornerRadius="8" Background="Transparent" BorderBrush="Transparent" BorderThickness="1">
-                            <ContentPresenter ContentSource="Header" RecognizesAccessKey="True"/>
+                        <Border x:Name="Item" Margin="8,2" Padding="14,9" CornerRadius="5" Background="Transparent" BorderBrush="Transparent" BorderThickness="1">
+                            <Grid><Border x:Name="SelectionMark" Background="{DynamicResource AccentBrush}" CornerRadius="1.5" Width="3" Height="15" VerticalAlignment="Center" HorizontalAlignment="Left" Margin="-9,0,0,0" Opacity="0"/><ContentPresenter ContentSource="Header" RecognizesAccessKey="True"/></Grid>
                         </Border>
                         <ControlTemplate.Triggers>
-                            <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Item" Property="Background" Value="{DynamicResource SurfaceHoverBrush}"/><Setter Property="Foreground" Value="{DynamicResource TextBrush}"/></Trigger>
-                            <Trigger Property="IsSelected" Value="True"><Setter TargetName="Item" Property="Background" Value="{DynamicResource AccentSoftBrush}"/><Setter Property="Foreground" Value="{DynamicResource TextBrush}"/><Setter Property="FontWeight" Value="SemiBold"/></Trigger>
+                            <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Item" Property="Background" Value="{DynamicResource QueueHoverBrush}"/><Setter Property="Foreground" Value="{DynamicResource TextBrush}"/></Trigger>
+                            <Trigger Property="IsSelected" Value="True"><Setter TargetName="SelectionMark" Property="Opacity" Value="1"/><Setter TargetName="Item" Property="Background" Value="{DynamicResource QueueSelectionBrush}"/><Setter Property="Foreground" Value="{DynamicResource QueueSelectionForegroundBrush}"/><Setter Property="FontWeight" Value="SemiBold"/></Trigger>
                             <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Item" Property="BorderBrush" Value="{DynamicResource AccentBrush}"/></Trigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>
@@ -28,9 +28,9 @@
                     <ControlTemplate TargetType="TabControl">
                         <Grid Background="{TemplateBinding Background}"><Grid.ColumnDefinitions><ColumnDefinition Width="190"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
                             <Border Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0,0,1,0">
-                                <ScrollViewer x:Name="PART_CategoryScrollViewer" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False" Padding="0,12" ui:SmoothScrollBehavior.Enabled="True">
+                                <DockPanel><TextBlock DockPanel.Dock="Top" Text="PREFERENCES" Style="{DynamicResource RailSectionLabel}" Margin="23,20,8,5"/><ScrollViewer x:Name="PART_CategoryScrollViewer" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False" Padding="0,12" ui:SmoothScrollBehavior.Enabled="True">
                                     <StackPanel IsItemsHost="True" KeyboardNavigation.TabNavigation="Once"/>
-                                </ScrollViewer>
+                                </ScrollViewer></DockPanel>
                             </Border>
                             <ContentPresenter x:Name="PART_SelectedContentHost" Grid.Column="1" ContentSource="SelectedContent"/>
                         </Grid>

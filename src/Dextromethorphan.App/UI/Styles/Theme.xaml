@@ -6,15 +6,15 @@
         <ResourceDictionary Source="DesignTokens.xaml"/>
     </ResourceDictionary.MergedDictionaries>
 
-    <Color x:Key="BackgroundColor">#0B0C10</Color>
-    <Color x:Key="SurfaceColor">#111319</Color>
-    <Color x:Key="SurfaceRaisedColor">#181B23</Color>
-    <Color x:Key="SurfaceHoverColor">#222631</Color>
-    <Color x:Key="BorderColor">#292E3A</Color>
-    <Color x:Key="TextColor">#F4F6FA</Color>
-    <Color x:Key="TextMutedColor">#9299A8</Color>
+    <Color x:Key="BackgroundColor">#111216</Color>
+    <Color x:Key="SurfaceColor">#17181D</Color>
+    <Color x:Key="SurfaceRaisedColor">#212229</Color>
+    <Color x:Key="SurfaceHoverColor">#2C2D36</Color>
+    <Color x:Key="BorderColor">#383942</Color>
+    <Color x:Key="TextColor">#F2F1F5</Color>
+    <Color x:Key="TextMutedColor">#B2B1BC</Color>
     <Color x:Key="AccentColor">#8290FF</Color>
-    <Color x:Key="AccentForegroundColor">#0B0C10</Color>
+    <Color x:Key="AccentForegroundColor">#111216</Color>
     <SolidColorBrush x:Key="BackgroundBrush" Color="{StaticResource BackgroundColor}"/>
     <!-- Compatibility alias used by secondary dialogs. Keeping this in the
          shared theme prevents an error dialog from failing while reporting a
@@ -30,6 +30,18 @@
     <SolidColorBrush x:Key="AccentBrush" Color="{StaticResource AccentColor}"/>
     <SolidColorBrush x:Key="AccentSoftBrush" Color="#2C8290FF"/>
     <SolidColorBrush x:Key="AccentForegroundBrush" Color="{StaticResource AccentForegroundColor}"/>
+    <!-- Semantic queue, scrim, and lyric brushes updated dynamically across themes and High Contrast. -->
+    <SolidColorBrush x:Key="QueueHoverBrush" Color="#16FFFFFF"/>
+    <SolidColorBrush x:Key="QueueSelectionBrush" Color="#22F4F6FA"/>
+    <SolidColorBrush x:Key="QueueSelectionBorderBrush" Color="#7AF4F6FA"/>
+    <SolidColorBrush x:Key="QueueSelectionForegroundBrush" Color="{StaticResource TextColor}"/>
+    <SolidColorBrush x:Key="QueuePlayingBackgroundBrush" Color="#2C8290FF"/>
+    <SolidColorBrush x:Key="QueueNextBackgroundBrush" Color="#148290FF"/>
+    <SolidColorBrush x:Key="QueueNextBorderBrush" Color="#4D8290FF"/>
+    <SolidColorBrush x:Key="QueueErrorBorderBrush" Color="#FFE87575"/>
+    <SolidColorBrush x:Key="QueueErrorTextBrush" Color="#FFE87575"/>
+    <SolidColorBrush x:Key="ArtworkPlaceholderBrush" Color="#30F4F6FA"/>
+    <SolidColorBrush x:Key="LyricsInactiveBrush" Color="#76F4F6FA"/>
     <!-- Status foreground/background pairs remain legible in every app theme
          and when Windows High Contrast is active. Use each pair together. -->
     <SolidColorBrush x:Key="WarningBrush" Color="#5F3B00"/>
@@ -47,6 +59,9 @@
     </LinearGradientBrush>
     <LinearGradientBrush x:Key="PlayerGradient" StartPoint="0,0" EndPoint="1,0">
         <GradientStop Color="#F30E1015" Offset="0"/><GradientStop Color="#F713151C" Offset="0.5"/><GradientStop Color="#F30E1015" Offset="1"/>
+    </LinearGradientBrush>
+    <LinearGradientBrush x:Key="NowPlayingScrimBrush" StartPoint="0,0" EndPoint="0,1">
+        <GradientStop Color="#C90B0C10" Offset="0"/><GradientStop Color="#A80B0C10" Offset="0.48"/><GradientStop Color="#ED0B0C10" Offset="1"/>
     </LinearGradientBrush>
     <!-- Compatibility key for existing artwork and transient surfaces. -->
     <DropShadowEffect x:Key="SoftShadow" BlurRadius="28" ShadowDepth="6" Opacity="0.35" Color="#000000"/>
@@ -306,7 +321,7 @@
         <Setter Property="FontFamily" Value="Segoe Fluent Icons, Segoe MDL2 Assets"/><Setter Property="FontSize" Value="16"/><Setter Property="Width" Value="40"/><Setter Property="Height" Value="40"/><Setter Property="Padding" Value="0"/><Setter Property="HorizontalContentAlignment" Value="Center"/><Setter Property="VerticalContentAlignment" Value="Center"/>
     </Style>
     <Style x:Key="WindowButton" TargetType="Button" BasedOn="{StaticResource IconButton}">
-        <Setter Property="Width" Value="46"/><Setter Property="Height" Value="62"/>
+        <Setter Property="Width" Value="46"/><Setter Property="Height" Value="52"/>
     </Style>
     <Style x:Key="CloseWindowButton" TargetType="Button" BasedOn="{StaticResource WindowButton}">
         <Style.Triggers><Trigger Property="IsMouseOver" Value="True"><Setter Property="Background" Value="{DynamicResource DangerBrush}"/></Trigger></Style.Triggers>
@@ -391,8 +406,54 @@
             </ControlTemplate.Triggers>
         </ControlTemplate></Setter.Value></Setter>
     </Style>
+    <!-- The record shelf has one navigation grammar in every width class. The same
+         radio remains focused and its access key works when the rail shows glyphs only. -->
+    <Geometry x:Key="RecordRunoutGeometry">M 50,5 A45,45 0 1 1 49.99,5 Z M 50,12 A38,38 0 1 1 49.99,12 Z M 50,17 A33,33 0 1 1 49.99,17 Z M 50,34 A16,16 0 1 1 49.99,34 Z</Geometry>
+    <Style x:Key="RailSectionLabel" TargetType="TextBlock">
+        <Setter Property="Margin" Value="13,12,2,7"/><Setter Property="FontSize" Value="10"/>
+        <Setter Property="FontWeight" Value="SemiBold"/><Setter Property="Foreground" Value="{DynamicResource TextMutedBrush}"/>
+    </Style>
+    <Style x:Key="LibraryRailTab" TargetType="RadioButton">
+        <Setter Property="HorizontalContentAlignment" Value="Stretch"/><Setter Property="MinHeight" Value="35"/>
+        <Setter Property="Margin" Value="0,1"/><Setter Property="Foreground" Value="{DynamicResource TextMutedBrush}"/>
+        <Setter Property="Cursor" Value="Hand"/><Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+        <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="RadioButton">
+            <Grid Background="Transparent" ClipToBounds="True">
+                <Border x:Name="Tile" CornerRadius="5" Background="Transparent" BorderThickness="1" BorderBrush="Transparent"/>
+                <Grid Margin="3,0"><Grid.ColumnDefinitions><ColumnDefinition Width="34"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                    <TextBlock Text="{TemplateBinding Tag}" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="16" Foreground="{TemplateBinding Foreground}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                    <ContentPresenter Grid.Column="1" Margin="4,0,5,0" VerticalAlignment="Center" RecognizesAccessKey="True"/>
+                </Grid>
+                <Border x:Name="Indicator" Width="3" Height="17" CornerRadius="1.5" HorizontalAlignment="Left" VerticalAlignment="Center" Background="{DynamicResource AccentBrush}" Opacity="0"/>
+            </Grid>
+            <ControlTemplate.Triggers>
+                <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Tile" Property="Background" Value="{DynamicResource QueueHoverBrush}"/><Setter Property="Foreground" Value="{DynamicResource TextBrush}"/></Trigger>
+                <Trigger Property="IsChecked" Value="True"><Setter TargetName="Tile" Property="Background" Value="{DynamicResource QueueSelectionBrush}"/><Setter TargetName="Indicator" Property="Opacity" Value="1"/><Setter Property="Foreground" Value="{DynamicResource QueueSelectionForegroundBrush}"/><Setter Property="FontWeight" Value="SemiBold"/></Trigger>
+                <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Tile" Property="BorderBrush" Value="{DynamicResource AccentBrush}"/><Setter TargetName="Tile" Property="BorderThickness" Value="2"/></Trigger>
+                <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="{StaticResource StateDisabledOpacity}"/></Trigger>
+            </ControlTemplate.Triggers>
+        </ControlTemplate></Setter.Value></Setter>
+    </Style>
+    <Style x:Key="SourceRailButton" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+        <Setter Property="Background" Value="Transparent"/><Setter Property="Height" Value="35"/><Setter Property="Padding" Value="3,0"/><Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+        <Setter Property="ContentTemplate"><Setter.Value><DataTemplate>
+            <Grid ClipToBounds="True"><Grid.ColumnDefinitions><ColumnDefinition Width="34"/><ColumnDefinition/></Grid.ColumnDefinitions>
+                <TextBlock Text="{Binding Tag, RelativeSource={RelativeSource AncestorType=Button}}" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                <TextBlock Grid.Column="1" Text="{Binding}" Margin="4,0" VerticalAlignment="Center" TextWrapping="NoWrap"/>
+            </Grid>
+        </DataTemplate></Setter.Value></Setter>
+    </Style>
+    <Style x:Key="WordmarkButton" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+        <Setter Property="Padding" Value="10,0"/><Setter Property="Margin" Value="5,5,8,5"/>
+        <Setter Property="Background" Value="Transparent"/><Setter Property="BorderBrush" Value="Transparent"/>
+    </Style>
+    <Style x:Key="SleevePlayButton" TargetType="Button" BasedOn="{StaticResource IconButton}">
+        <Setter Property="Background" Value="{DynamicResource SurfaceRaisedBrush}"/>
+        <Setter Property="Foreground" Value="{DynamicResource TextBrush}"/>
+        <Setter Property="BorderBrush" Value="{DynamicResource BorderBrush}"/><Setter Property="BorderThickness" Value="1"/>
+    </Style>
     <Style x:Key="CardButton" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
-        <Setter Property="Background" Value="{DynamicResource SurfaceRaisedBrush}"/><Setter Property="BorderBrush" Value="{DynamicResource BorderBrush}"/><Setter Property="Padding" Value="0"/><Setter Property="HorizontalContentAlignment" Value="Stretch"/><Setter Property="VerticalContentAlignment" Value="Stretch"/>
+        <Setter Property="Background" Value="Transparent"/><Setter Property="BorderBrush" Value="Transparent"/><Setter Property="Padding" Value="0"/><Setter Property="HorizontalContentAlignment" Value="Stretch"/><Setter Property="VerticalContentAlignment" Value="Stretch"/>
         <Style.Triggers><DataTrigger Binding="{Binding IsSelected}" Value="True"><Setter Property="BorderBrush" Value="{DynamicResource AccentBrush}"/><Setter Property="Background" Value="{DynamicResource AccentSoftBrush}"/></DataTrigger></Style.Triggers>
     </Style>
     <Style x:Key="SidebarCardButton" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">

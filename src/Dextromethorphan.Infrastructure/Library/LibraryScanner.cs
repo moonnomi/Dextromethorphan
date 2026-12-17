@@ -770,6 +770,7 @@ public sealed class LibraryScanner(
             fileIndex.TryGetValue(path, out var existing);
             var preferredArtwork = PreferredArtwork(path, directoryArtwork, cancellationToken);
             if (existing is not null
+                && !existing.IsMissing
                 && existing.ModifiedAt.ToUnixTimeMilliseconds()
                     == new DateTimeOffset(info.LastWriteTimeUtc, TimeSpan.Zero).ToUnixTimeMilliseconds()
                 && existing.Size == info.Length)

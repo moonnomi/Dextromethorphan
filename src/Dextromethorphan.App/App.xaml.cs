@@ -79,6 +79,8 @@ public partial class App : Application
         services.AddSingleton<ISleepTimerService, SleepTimerService>();
         services.AddSingleton<IShortcutService, WindowsShortcutService>();
         services.AddSingleton<ISystemMediaTransportService, SystemMediaTransportService>();
+        services.AddSingleton<WaveformCacheStore>();
+        services.AddSingleton<IWaveformService, WaveformPeakService>();
         services.AddSingleton<MainViewModel>();
         services.AddSingleton<MainWindow>();
         return services.BuildServiceProvider(new ServiceProviderOptions

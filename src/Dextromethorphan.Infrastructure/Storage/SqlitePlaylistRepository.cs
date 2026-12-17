@@ -29,8 +29,8 @@ public sealed class SqlitePlaylistRepository(SqliteLibraryRepository library) : 
         await using (var connection = await library.OpenAsync(cancellationToken))
         await using (var command = connection.CreateCommand())
         {
-            command.CommandText = """
-                SELECT t.*, p.id AS playlist_id, COUNT(pt.track_id) AS track_count
+            command.CommandText = $"""
+                SELECT {SqliteLibraryRepository.BrowseColumnsPrefixedSql}, p.id AS playlist_id, COUNT(pt.track_id) AS track_count
                 FROM playlists p
                 LEFT JOIN playlist_tracks pt ON pt.playlist_id = p.id
                 LEFT JOIN tracks t ON t.id = (
@@ -49,7 +49,7 @@ public sealed class SqlitePlaylistRepository(SqliteLibraryRepository library) : 
                 var playlistId = reader.GetInt64(reader.GetOrdinal("playlist_id"));
                 var playlist = playlists.First(x => x.Id == playlistId);
                 var idOrdinal = reader.GetOrdinal("id");
-                var representative = reader.IsDBNull(idOrdinal) ? null : SqliteLibraryRepository.ReadTrack(reader);
+                var representative = reader.IsDBNull(idOrdinal) ? null : SqliteLibraryRepository.ReadTrack(reader, includeLyrics: false);
                 summaries[playlistId] = new PlaylistSummary(
                     playlist,
                     checked((int)reader.GetInt64(reader.GetOrdinal("track_count"))),
@@ -207,7 +207,7 @@ public sealed class SqlitePlaylistRepository(SqliteLibraryRepository library) : 
         await using var connection = await library.OpenAsync(cancellationToken);
         await using var command = connection.CreateCommand();
         ConfigureTrackQuery(command, playlist, idsOnly: false);
-        return await SqliteLibraryRepository.ReadManyAsync(command, cancellationToken);
+        return await SqliteLibraryRepository.ReadManyAsync(command, cancellationToken, includeLyrics: false);
     }
 
     public async Task<IReadOnlyList<long>> GetTrackIdsAsync(Playlist playlist, CancellationToken cancellationToken = default)
@@ -229,14 +229,14 @@ public sealed class SqlitePlaylistRepository(SqliteLibraryRepository library) : 
     {
         if (playlist.Kind == PlaylistKind.Manual)
         {
-            var projection = idsOnly ? "t.id" : "t.*";
+            var projection = idsOnly ? "t.id" : SqliteLibraryRepository.BrowseColumnsPrefixedSql;
             command.CommandText = $"SELECT {projection} FROM playlist_tracks p JOIN tracks t ON t.id=p.track_id WHERE p.playlist_id=$id ORDER BY p.position";
             command.Parameters.AddWithValue("$id", playlist.Id);
         }
         else
         {
             var compiled = SmartPlaylistSqlCompiler.Compile(playlist.Rules ?? new SmartPlaylistDefinition(), DateTimeOffset.UtcNow);
-            command.CommandText = $"SELECT {(idsOnly ? "id" : "*")} FROM tracks WHERE {compiled.Where} ORDER BY {compiled.OrderBy}" + (compiled.Limit is null ? "" : " LIMIT $limit");
+            command.CommandText = $"SELECT {(idsOnly ? "id" : SqliteLibraryRepository.BrowseColumnsSql)} FROM tracks WHERE {compiled.Where} ORDER BY {compiled.OrderBy}" + (compiled.Limit is null ? "" : " LIMIT $limit");
             foreach (var (name, value) in compiled.Parameters) command.Parameters.AddWithValue(name, value);
             if (compiled.Limit is not null) command.Parameters.AddWithValue("$limit", compiled.Limit.Value);
         }
@@ -255,10 +255,10 @@ public sealed class SqlitePlaylistRepository(SqliteLibraryRepository library) : 
         var trackCount = checked((int)Convert.ToInt64(await count.ExecuteScalarAsync(cancellationToken)));
 
         await using var representative = connection.CreateCommand();
-        representative.CommandText = $"SELECT * FROM tracks WHERE {compiled.Where} ORDER BY {compiled.OrderBy} LIMIT 1";
+        representative.CommandText = $"SELECT {SqliteLibraryRepository.BrowseColumnsSql} FROM tracks WHERE {compiled.Where} ORDER BY {compiled.OrderBy} LIMIT 1";
         AddSmartParameters(representative, compiled, includeLimit: false);
         await using var reader = await representative.ExecuteReaderAsync(cancellationToken);
-        var track = await reader.ReadAsync(cancellationToken) ? SqliteLibraryRepository.ReadTrack(reader) : null;
+        var track = await reader.ReadAsync(cancellationToken) ? SqliteLibraryRepository.ReadTrack(reader, includeLyrics: false) : null;
         return new PlaylistSummary(playlist, trackCount, track);
     }
 

@@ -48,7 +48,13 @@ public sealed class MainViewModel : ObservableObject
     private readonly IMetadataMatchService _metadataMatcher;
     private readonly IPlaylistFileService _playlistFiles;
     private readonly IPlaylistBackupService _playlistBackups;
+    private readonly IWaveformService? _waveform;
     private readonly CancellationTokenSource _lifetime = new();
+    private readonly IUiDispatcher _ui;
+    private readonly BackgroundTaskCoordinator _tasks;
+    private readonly PlaybackLifecycleCoordinator _playback;
+    private readonly QueuePresentationController _queueController;
+    private readonly object _shutdownGate = new();
     private readonly ArtworkResolutionState _resolvedArtwork = new();
     private readonly ConcurrentDictionary<string, string> _playbackFailures = new(StringComparer.OrdinalIgnoreCase);
     private readonly Stack<NavigationEntry> _backHistory = new();
@@ -62,15 +68,10 @@ public sealed class MainViewModel : ObservableObject
     private readonly SemaphoreSlim _groupingGate = new(1, 1);
     private readonly object _pendingLibraryChangeGate = new();
     private readonly List<LibraryFileChange> _pendingLibraryChanges = [];
+    private bool _libraryChangePumpRunning;
     private readonly ConcurrentDictionary<long, Lazy<Task<IReadOnlyList<Track>>>> _playlistTrackLoads = new();
-    private CancellationTokenSource? _searchCancellation;
-    private CancellationTokenSource? _quickFilterCancellation;
     private CancellationTokenSource? _artworkCancellation;
     private CancellationTokenSource? _artworkReconciliationCancellation;
-    private CancellationTokenSource? _queueArtworkCancellation;
-    private CancellationTokenSource? _sessionSaveCancellation;
-    private CancellationTokenSource? _volumeCancellation;
-    private CancellationTokenSource? _libraryChangeCancellation;
     private CancellationTokenSource? _replayGainAnalysisCancellation;
     private Task? _shellInitialization;
     private Task? _libraryInitialization;
@@ -111,6 +112,7 @@ public sealed class MainViewModel : ObservableObject
     private string _statusText = "Starting…";
     private string _playGlyph = "▶";
     private string _positionText = "0:00";
+    private string _seekStatusText = "0:00";
     private string _durationText = "0:00";
     private double _positionSeconds;
     private double _durationSeconds = 1;
@@ -129,9 +131,20 @@ public sealed class MainViewModel : ObservableObject
     private bool _isCollectionDetailOpen;
     private bool _isUserSeeking;
     private long _seekVersion;
-    private long _playbackPresentationVersion;
     private bool _animationsEnabled = true;
     private bool _visualizerEnabled;
+    private bool _waveformSeekBarEnabled;
+    private float[]? _currentWaveformPeaks;
+    private long _waveformRequestVersion;
+    private PlaybackState _playbackState = PlaybackState.Stopped;
+    private bool _shellAllowsSpectrum = true;
+    private bool _spectrumLoaded;
+    private bool _spectrumVisible;
+    private bool _spectrumHasDrawableSpace;
+    private bool _isWindowMinimized;
+    private bool _isAudioSupportedForSpectrum;
+    private bool _isSpectrumRenderingActive;
+    private bool _isShuttingDown;
     private bool _diagnosticsVisible;
     private bool _restoringSession;
     private bool _stopAfterCurrent;
@@ -180,9 +193,8 @@ public sealed class MainViewModel : ObservableObject
     private bool _restoringViewSelection;
     private bool _isLibraryReady;
     private bool _isSafeMode;
-    private PlaybackState? _lastLoggedPlaybackState;
-    private string? _lastLoggedTrackPath;
-    private string? _lastLoggedAudioError;
+    private AudioDiagnostics? _latestDiagnostics;
+    private bool _hasPresentedDiagnostics;
     private string _artworkCacheStatus = "Calculating cache size…";
 
     private string _duplicateScanStatus =
@@ -232,7 +244,71 @@ public sealed class MainViewModel : ObservableObject
         IMetadataEditService metadataEditor,
         IMetadataMatchService metadataMatcher,
         IPlaylistFileService playlistFiles,
-        IPlaylistBackupService playlistBackups)
+        IPlaylistBackupService playlistBackups,
+        IWaveformService? waveformService = null)
+        : this(
+            settings,
+            repository,
+            playlists,
+            scanner,
+            artwork,
+            metadataReader,
+            audio,
+            queue,
+            sleepTimer,
+            shortcuts,
+            systemMedia,
+            applicationLog,
+            diagnostics,
+            artworkUpdates,
+            artworkImages,
+            diagnosticsBundles,
+            userDataBackups,
+            duplicates,
+            decoderCapabilities,
+            replayGainAnalysis,
+            lyricsDocuments,
+            onlineLyrics,
+            metadataEditor,
+            metadataMatcher,
+            playlistFiles,
+            playlistBackups,
+            uiDispatcher: null,
+            utcNow: null,
+            waveformService: waveformService)
+    {
+    }
+
+    internal MainViewModel(
+        ISettingsService settings,
+        ILibraryRepository repository,
+        IPlaylistRepository playlists,
+        ILibraryScanner scanner,
+        IArtworkCache artwork,
+        ITrackMetadataReader metadataReader,
+        IAudioEngine audio,
+        IPlaybackQueue queue,
+        ISleepTimerService sleepTimer,
+        IShortcutService shortcuts,
+        ISystemMediaTransportService systemMedia,
+        IApplicationLog applicationLog,
+        DeveloperDiagnostics diagnostics,
+        ArtworkPropertyUpdateBatcher artworkUpdates,
+        ArtworkImageService artworkImages,
+        DiagnosticsBundleExporter diagnosticsBundles,
+        UserDataBackupService userDataBackups,
+        DuplicateDetectionService duplicates,
+        AudioDecoderCapabilityService decoderCapabilities,
+        ReplayGainAnalysisService replayGainAnalysis,
+        LyricsDocumentService lyricsDocuments,
+        LrclibLyricsProvider onlineLyrics,
+        IMetadataEditService metadataEditor,
+        IMetadataMatchService metadataMatcher,
+        IPlaylistFileService playlistFiles,
+        IPlaylistBackupService playlistBackups,
+        IUiDispatcher? uiDispatcher,
+        Func<DateTimeOffset>? utcNow,
+        IWaveformService? waveformService = null)
     {
         _settings = settings; _debugMode = settings.Current.DebugMode; _repository = repository; _playlists = playlists; _scanner = scanner; _artwork = artwork; _metadataReader = metadataReader;
         _audio = audio; _queue = queue; _sleepTimer = sleepTimer; _shortcuts = shortcuts; _systemMedia = systemMedia;
@@ -249,6 +325,33 @@ public sealed class MainViewModel : ObservableObject
         _metadataMatcher = metadataMatcher;
         _playlistFiles = playlistFiles;
         _playlistBackups = playlistBackups;
+        _waveform = waveformService;
+        _ui = uiDispatcher ?? new WpfUiDispatcher();
+        _tasks = new BackgroundTaskCoordinator(_applicationLog, _ui, _lifetime.Token, message => StatusText = message);
+        _playback = new PlaybackLifecycleCoordinator(
+            _audio,
+            _queue,
+            _sleepTimer,
+            _settings,
+            _repository,
+            _systemMedia,
+            _applicationLog,
+            _ui,
+            _tasks,
+            new PlaybackHostAdapter(this),
+            _lifetime.Token,
+            utcNow);
+        _queueController = new QueuePresentationController(
+            _queue,
+            _resolvedArtwork,
+            path => _playbackFailures.GetValueOrDefault(path),
+            ResolveArtworkAsync,
+            _artworkUpdates,
+            _applicationLog,
+            _lifetime.Token);
+        _queueController.SetPanelExpanded(QueuePanelExpanded);
+        _queueController.CurrentEntryChanged += (_, id) => CurrentQueueEntryChanged?.Invoke(this, id);
+        _queueController.SummaryChanged += (_, _) => Raise(nameof(QueueSummaryText));
         SettingsWorkspace = new SettingsWorkspaceViewModel(
             _settings,
             _shortcuts,
@@ -256,16 +359,17 @@ public sealed class MainViewModel : ObservableObject
         SettingsWorkspace.ThemeApplyRequested += (_, _) => ApplyWorkspaceTheme();
         OutputProfile.PropertyChanged += (_, _) =>
             SettingsWorkspace.NotifyOutputProfileDraftChanged();
+        var timerDispatcher = (_ui as WpfUiDispatcher)?.Dispatcher ?? WpfUiDispatcher.ResolveDefaultDispatcher();
         _scheduledScanTimer = new DispatcherTimer(
             TimeSpan.FromMinutes(1),
             DispatcherPriority.Background,
             ScheduledScanTimerOnTick,
-            Application.Current?.Dispatcher ?? Dispatcher.CurrentDispatcher);
+            timerDispatcher);
         _noticeTimer = new DispatcherTimer(
             TimeSpan.FromSeconds(3.2),
             DispatcherPriority.Background,
             NoticeTimerOnTick,
-            Application.Current?.Dispatcher ?? Dispatcher.CurrentDispatcher);
+            timerDispatcher);
         DismissNoticeCommand = new RelayCommand(_ => DismissNotice());
         NavigateCommand = new RelayCommand(p => Navigate(p?.ToString()));
         SelectGroupCommand = new RelayCommand(p => SelectGroup(p as LibraryCardViewModel));
@@ -275,7 +379,7 @@ public sealed class MainViewModel : ObservableObject
         AddGroupToQueueCommand = new AsyncRelayCommand(p => AddGroupToQueueAsync(p as LibraryCardViewModel), p => p is LibraryCardViewModel card && card.TrackCount > 0);
         PlaySelectedCommand = new AsyncRelayCommand(_ => PlaySelectedAsync(), _ => SelectedTrack is not null);
         TogglePlaybackCommand = new AsyncRelayCommand(_ => TogglePlaybackAsync());
-        NextCommand = new AsyncRelayCommand(_ => ChangeTrackAsync(_queue.Advance()));
+        NextCommand = new AsyncRelayCommand(_ => ChangeTrackAsync(_queue.Advance(manual: true)));
         PreviousCommand = new AsyncRelayCommand(_ => HandlePreviousAsync());
         AddToQueueCommand = new RelayCommand(p =>
         {
@@ -357,6 +461,9 @@ public sealed class MainViewModel : ObservableObject
         MoveSelectedQueueBottomCommand = new RelayCommand(_ => MoveSelectedQueue(toTop: false), _ => SelectedQueueEntries.Any(entry => entry.CanReorder));
         ToggleStopAfterCurrentCommand = new RelayCommand(_ => ToggleStopMode(stopAfterCurrent: true));
         ToggleStopAfterQueueCommand = new RelayCommand(_ => ToggleStopMode(stopAfterCurrent: false));
+        JumpToPlayingCommand = new RelayCommand(
+            _ => JumpToPlayingRequested?.Invoke(this, EventArgs.Empty),
+            _ => CurrentQueueEntryId is not null);
         SetPlaybackSpeedCommand = new AsyncRelayCommand(p => SetPlaybackSpeedAsync(p));
         SetPitchCommand = new AsyncRelayCommand(p => SetPitchAsync(p));
         TogglePreservePitchCommand = new AsyncRelayCommand(_ => TogglePreservePitchAsync());
@@ -414,15 +521,23 @@ public sealed class MainViewModel : ObservableObject
         _audio.TrackTransitioned += AudioOnTrackTransitioned;
         _audio.PlaybackEnded += AudioOnPlaybackEnded;
         _audio.OutputDevicesChanged += AudioOnOutputDevicesChanged;
-        _queue.Changed += QueueOnChanged;
+        _queue.QueueChanged += QueueOnChanged;
+        _queueController.OffscreenStateChanged += (_, _) =>
+        {
+            Raise(nameof(IsJumpToPlayingVisible));
+            JumpToPlayingCommand.RaiseCanExecuteChanged();
+        };
+        CurrentQueueEntryChanged += (_, _) => JumpToPlayingCommand.RaiseCanExecuteChanged();
+        Bookmarks.CollectionChanged += (_, _) => UpdateSeekStatusText();
         _scanner.ProgressChanged += ScannerOnProgressChanged;
         _scanner.FailureOccurred += ScannerOnFailureOccurred;
         _scanner.SourceStatusesChanged += ScannerOnSourceStatusesChanged;
         _scanner.FilesChanged += ScannerOnFilesChanged;
         _scanner.ArtworkChanged += ScannerOnArtworkChanged;
-        _sleepTimer.Expired += (_, _) => _ = _audio.StopAsync();
+        _sleepTimer.Expired += SleepTimerOnExpired;
         _shortcuts.ActionInvoked += ShortcutsOnActionInvoked;
         _systemMedia.CommandReceived += SystemMediaOnCommandReceived;
+        SystemParameters.StaticPropertyChanged += SystemParametersOnStaticPropertyChanged;
     }
 
     public ObservableCollection<Track> BrowseTracks { get => _browseTracks; private set => Set(ref _browseTracks, value); }
@@ -436,7 +551,133 @@ public sealed class MainViewModel : ObservableObject
     public ObservableCollection<LibraryCardViewModel> Folders { get; } = new ObservableRangeCollection<LibraryCardViewModel>();
     public ObservableCollection<FolderTreeNodeViewModel> FolderTree { get; } = new ObservableRangeCollection<FolderTreeNodeViewModel>();
     public ObservableCollection<LibraryCardViewModel> Playlists { get; } = new ObservableRangeCollection<LibraryCardViewModel>();
-    public ObservableCollection<QueueEntryViewModel> Queue { get; } = new ObservableRangeCollection<QueueEntryViewModel>();
+    public ObservableCollection<QueueEntryViewModel> Queue => _queueController.Queue;
+    public Guid? CurrentQueueEntryId => _queueController.CurrentEntryId;
+    public bool IsJumpToPlayingVisible => _queueController.IsCurrentEntryOffscreen;
+    public string QueueSummaryText => QueuePresentationController.FormatQueueSummary(
+        _queue.Items.Count,
+        _queueController.RemainingUpcomingCount,
+        _queueController.RemainingKnownDuration,
+        _queueController.UnknownUpcomingDurationCount,
+        _queue.RepeatMode,
+        _queue.Shuffle,
+        StopAfterCurrent,
+        StopAfterQueue);
+    public event EventHandler<Guid?>? CurrentQueueEntryChanged;
+    public event EventHandler? JumpToPlayingRequested;
+    public void SetQueueVisibleRange(int firstVisibleIndex, int lastVisibleIndex) =>
+        _queueController.SetVisibleRange(firstVisibleIndex, lastVisibleIndex);
+    public QueueEntryViewModel? FindCurrentQueueRow() => _queueController.FindCurrentRow();
+
+    internal void StageWindowingSmokeState(bool populated)
+    {
+        if (!populated)
+        {
+            _playbackFailures.Clear();
+            _queue.Replace([]);
+            CurrentTrack = null;
+            Lyrics.Clear();
+            RaiseLyricsState();
+            return;
+        }
+
+        var source = _allTracks.Count > 0 ? _allTracks : [.. BrowseTracks];
+        var tracks = source.Take(12).ToList();
+        if (tracks.Count < 4)
+        {
+            tracks.Add(new Track
+            {
+                Path = "smoke://sample-1",
+                Title = "Long Title Without Artwork · Late Night Resonance (Extended CJK 日本語 / العربية Edition)",
+                Artist = "Test Artist — Long Metadata String",
+                Album = "Test Album",
+                Genre = "Ambient",
+                Year = 2026,
+                DiscNumber = 1,
+                TrackNumber = 1,
+                Duration = TimeSpan.FromMinutes(4),
+                SampleRate = 44100,
+                BitsPerSample = 24,
+                Channels = 2,
+                Bitrate = 1411,
+                Codec = "FLAC",
+                FileSize = 12_000_000,
+                AddedAt = DateTimeOffset.UtcNow
+            });
+            tracks.Add(new Track
+            {
+                Path = "smoke://sample-2",
+                Title = "Next Upcoming Track",
+                Artist = "Second Artist",
+                Album = "Second Album",
+                Genre = "Electronic",
+                Year = 2026,
+                DiscNumber = 1,
+                TrackNumber = 2,
+                Duration = TimeSpan.FromMinutes(3),
+                SampleRate = 48000,
+                BitsPerSample = 24,
+                Channels = 2,
+                Bitrate = 1536,
+                Codec = "FLAC",
+                FileSize = 9_000_000,
+                AddedAt = DateTimeOffset.UtcNow
+            });
+            tracks.Add(new Track
+            {
+                Path = "smoke://sample-error",
+                Title = "Unreachable Source Track",
+                Artist = "Offline Artist",
+                Album = "Missing Vault",
+                Genre = "Electronic",
+                Year = 2026,
+                DiscNumber = 1,
+                TrackNumber = 3,
+                Duration = TimeSpan.FromMinutes(5),
+                SampleRate = 44100,
+                BitsPerSample = 16,
+                Channels = 2,
+                Bitrate = 1000,
+                Codec = "FLAC",
+                FileSize = 8_000_000,
+                AddedAt = DateTimeOffset.UtcNow
+            });
+        }
+
+        _queue.Replace(tracks, 0);
+        var errorTrack = tracks[Math.Min(2, tracks.Count - 1)];
+        _playbackFailures[errorTrack.Path] = "File offline during smoke capture";
+        _queueController.UpdateFailureForPath(errorTrack.Path);
+        CurrentTrack = tracks[0];
+        DurationSeconds = Math.Max(1, tracks[0].Duration.TotalSeconds);
+        PositionSeconds = Math.Min(DurationSeconds, 10);
+        PositionText = FormatTime(TimeSpan.FromSeconds(PositionSeconds));
+        DurationText = FormatTime(TimeSpan.FromSeconds(DurationSeconds));
+
+        var focusPosition = TimeSpan.FromSeconds(10);
+        var demoLines = Enumerable.Range(0, 24)
+            .Select(i =>
+            {
+                var start = TimeSpan.FromSeconds(i * 4);
+                var line = new LyricLine(
+                    start,
+                    start + TimeSpan.FromSeconds(4),
+                    i == 2
+                        ? "Long multi-script lyric line: 東京の夜 · استماع هادئ — quiet precision across every viewport"
+                        : $"Smoke test synchronized lyric line #{i + 1:00}",
+                    []);
+                var vm = new LyricLineViewModel(line, isSynced: true);
+                vm.UpdatePosition(focusPosition, animateWords: false);
+                vm.IsPrevious = i == 1;
+                vm.IsNext = i == 3;
+                return vm;
+            })
+            .ToArray();
+        ((ObservableRangeCollection<LyricLineViewModel>)Lyrics).ReplaceRange(demoLines);
+        ActiveLyricLine = demoLines[2];
+        SelectNowPlayingInspectorCommand.Execute("Lyrics");
+        RaiseLyricsState();
+    }
     public ObservableCollection<QueueHistoryEntryViewModel> QueueHistory { get; } = new ObservableRangeCollection<QueueHistoryEntryViewModel>();
     public ObservableCollection<PlaybackBookmark> Bookmarks { get; } = new ObservableRangeCollection<PlaybackBookmark>();
     public ObservableCollection<LyricLineViewModel> Lyrics { get; } = new ObservableRangeCollection<LyricLineViewModel>();
@@ -577,7 +818,7 @@ public sealed class MainViewModel : ObservableObject
             EditMetadataCommand.RaiseCanExecuteChanged();
         }
     }
-    public Track? CurrentTrack { get => _currentTrack; private set { if (Set(ref _currentTrack, value)) { Raise(nameof(HasCurrentTrack)); Raise(nameof(CurrentTitle)); Raise(nameof(CurrentArtist)); Raise(nameof(CurrentArtworkPath)); Raise(nameof(LoveGlyph)); Raise(nameof(LoveText)); Raise(nameof(CurrentRating)); Raise(nameof(CanEditLyrics)); Raise(nameof(CurrentTrackHasPlaybackOverride)); Raise(nameof(PlaybackProcessingText)); RaiseLyricsState(); ReloadLyricsCommand.RaiseCanExecuteChanged(); FetchOnlineLyricsCommand.RaiseCanExecuteChanged(); ToggleLyricsEditorCommand.RaiseCanExecuteChanged(); SaveLyricsCommand.RaiseCanExecuteChanged(); SetCurrentRatingCommand.RaiseCanExecuteChanged(); SaveTrackPlaybackOverrideCommand.RaiseCanExecuteChanged(); ClearTrackPlaybackOverrideCommand.RaiseCanExecuteChanged(); AddBookmarkCommand.RaiseCanExecuteChanged(); } } }
+    public Track? CurrentTrack { get => _currentTrack; private set { if (Set(ref _currentTrack, value)) { Raise(nameof(HasCurrentTrack)); Raise(nameof(CurrentTitle)); Raise(nameof(CurrentArtist)); Raise(nameof(CurrentArtworkPath)); Raise(nameof(LoveGlyph)); Raise(nameof(LoveText)); Raise(nameof(CurrentRating)); Raise(nameof(CanEditLyrics)); Raise(nameof(CurrentTrackHasPlaybackOverride)); Raise(nameof(PlaybackProcessingText)); RaiseLyricsState(); UpdateSeekStatusText(); RefreshWaveformSeekBar(); ReloadLyricsCommand.RaiseCanExecuteChanged(); FetchOnlineLyricsCommand.RaiseCanExecuteChanged(); ToggleLyricsEditorCommand.RaiseCanExecuteChanged(); SaveLyricsCommand.RaiseCanExecuteChanged(); SetCurrentRatingCommand.RaiseCanExecuteChanged(); SaveTrackPlaybackOverrideCommand.RaiseCanExecuteChanged(); ClearTrackPlaybackOverrideCommand.RaiseCanExecuteChanged(); AddBookmarkCommand.RaiseCanExecuteChanged(); } } }
     public IReadOnlyList<QueueEntryViewModel> SelectedQueueEntries
     {
         get => _selectedQueueEntries;
@@ -664,14 +905,13 @@ public sealed class MainViewModel : ObservableObject
     public bool PlayerArtworkGlow
     {
         get => _settings.Current.PlayerArtworkGlow;
-        set { _settings.Current.PlayerArtworkGlow = value; Raise(); _ = _settings.UpdateAsync(x => x.PlayerArtworkGlow = value); }
+        set { _settings.Current.PlayerArtworkGlow = value; Raise(); PersistSettings(x => x.PlayerArtworkGlow = value, nameof(PlayerArtworkGlow)); }
     }
     public bool NowPlayingArtworkGlow
     {
         get => _settings.Current.NowPlayingArtworkGlow;
-        set { _settings.Current.NowPlayingArtworkGlow = value; Raise(); _ = _settings.UpdateAsync(x => x.NowPlayingArtworkGlow = value); }
+        set { _settings.Current.NowPlayingArtworkGlow = value; Raise(); PersistSettings(x => x.NowPlayingArtworkGlow = value, nameof(NowPlayingArtworkGlow)); }
     }
-    private int _ambienceGeneration;
     public bool AmbienceEnabled
     {
         get => _settings.Current.AmbienceEnabled;
@@ -680,25 +920,36 @@ public sealed class MainViewModel : ObservableObject
             if (value == AmbienceEnabled) return;
             _settings.Current.AmbienceEnabled = value;
             Raise();
-            _ = _settings.UpdateAsync(settings => settings.AmbienceEnabled = value);
+            PersistSettings(settings => settings.AmbienceEnabled = value, nameof(AmbienceEnabled));
             RefreshAmbience();
         }
     }
 
-    public async void RefreshAmbience()
+    public void RefreshAmbience()
     {
-        var generation = ++_ambienceGeneration;
         if (!AmbienceEnabled || IsSafeMode)
         {
+            _tasks.CancelSlot("ambience");
             _ambienceColor = null;
             ApplyWorkspaceTheme(animateAmbience: true);
             return;
         }
+
         var path = CurrentArtworkPath;
-        var color = await Task.Run(() => ArtworkAmbience.ReadColor(path));
-        if (generation != _ambienceGeneration || !AmbienceEnabled) return;
-        _ambienceColor = color;
-        ApplyWorkspaceTheme(animateAmbience: true);
+        _ = _tasks.RunLatest(
+            "ambience",
+            "theme",
+            "refresh-ambience",
+            async cancellationToken =>
+            {
+                var color = await Task.Run(() => ArtworkAmbience.ReadColor(path), cancellationToken);
+                await _ui.InvokeAsync(() =>
+                {
+                    if (cancellationToken.IsCancellationRequested || !AmbienceEnabled) return;
+                    _ambienceColor = color;
+                    ApplyWorkspaceTheme(animateAmbience: true);
+                }, cancellationToken);
+            });
     }
     public string LoveGlyph => CurrentTrack?.IsLoved == true ? "♥" : "♡";
     public string LoveText => CurrentTrack?.IsLoved == true
@@ -716,6 +967,7 @@ public sealed class MainViewModel : ObservableObject
             if (!Set(ref _stopAfterCurrent, value)) return;
             Raise(nameof(HasStopMode));
             Raise(nameof(StopModeText));
+            Raise(nameof(QueueSummaryText));
         }
     }
     public bool StopAfterQueue
@@ -726,6 +978,7 @@ public sealed class MainViewModel : ObservableObject
             if (!Set(ref _stopAfterQueue, value)) return;
             Raise(nameof(HasStopMode));
             Raise(nameof(StopModeText));
+            Raise(nameof(QueueSummaryText));
         }
     }
     public bool HasStopMode => StopAfterCurrent || StopAfterQueue;
@@ -891,7 +1144,16 @@ public sealed class MainViewModel : ObservableObject
         }
     }
     public string PlaybackActionText => PlayGlyph == "Ⅱ" ? "Pause" : "Play";
-    public string PositionText { get => _positionText; private set => Set(ref _positionText, value); }
+    public string PositionText
+    {
+        get => _positionText;
+        private set
+        {
+            if (Set(ref _positionText, value))
+                UpdateSeekStatusText();
+        }
+    }
+    public string SeekStatusText { get => _seekStatusText; private set => Set(ref _seekStatusText, value); }
     public string DurationText { get => _durationText; private set => Set(ref _durationText, value); }
     public double PositionSeconds { get => _positionSeconds; private set => Set(ref _positionSeconds, value); }
     public double DurationSeconds { get => _durationSeconds; private set => Set(ref _durationSeconds, Math.Max(1, value)); }
@@ -910,7 +1172,7 @@ public sealed class MainViewModel : ObservableObject
     public bool ScheduledScanEnabled
     {
         get => _scheduledScanEnabled;
-        set { if (Set(ref _scheduledScanEnabled, value)) _ = _settings.UpdateAsync(settings => settings.ScheduledLibraryScanEnabled = value); }
+        set { if (Set(ref _scheduledScanEnabled, value)) PersistSettings(settings => settings.ScheduledLibraryScanEnabled = value, nameof(ScheduledScanEnabled)); }
     }
     public int ScheduledScanIntervalMinutes
     {
@@ -919,18 +1181,18 @@ public sealed class MainViewModel : ObservableObject
         {
             var normalized = Math.Clamp(value, 15, 1440);
             if (Set(ref _scheduledScanIntervalMinutes, normalized))
-                _ = _settings.UpdateAsync(settings => settings.ScheduledLibraryScanIntervalMinutes = normalized);
+                PersistSettings(settings => settings.ScheduledLibraryScanIntervalMinutes = normalized, nameof(ScheduledScanIntervalMinutes));
         }
     }
     public bool AllowScheduledScanOnBattery
     {
         get => _allowScheduledScanOnBattery;
-        set { if (Set(ref _allowScheduledScanOnBattery, value)) _ = _settings.UpdateAsync(settings => settings.AllowScheduledScanOnBattery = value); }
+        set { if (Set(ref _allowScheduledScanOnBattery, value)) PersistSettings(settings => settings.AllowScheduledScanOnBattery = value, nameof(AllowScheduledScanOnBattery)); }
     }
     public bool AllowScheduledScanOnMeteredNetwork
     {
         get => _allowScheduledScanOnMeteredNetwork;
-        set { if (Set(ref _allowScheduledScanOnMeteredNetwork, value)) _ = _settings.UpdateAsync(settings => settings.AllowScheduledScanOnMeteredNetwork = value); }
+        set { if (Set(ref _allowScheduledScanOnMeteredNetwork, value)) PersistSettings(settings => settings.AllowScheduledScanOnMeteredNetwork = value, nameof(AllowScheduledScanOnMeteredNetwork)); }
     }
     public string ScheduledScanStatus { get => _scheduledScanStatus; private set => Set(ref _scheduledScanStatus, value); }
     public bool IsLibraryReady { get => _isLibraryReady; private set { if (Set(ref _isLibraryReady, value)) RaiseLibraryState(); } }
@@ -945,7 +1207,7 @@ public sealed class MainViewModel : ObservableObject
         {
             if (!Set(ref _queueVisible, value)) return;
             RaiseQueuePanelState();
-            _ = _settings.UpdateAsync(settings => settings.QueuePanelVisible = value);
+            PersistSettings(settings => settings.QueuePanelVisible = value, nameof(QueueVisible));
         }
     }
     public bool QueuePanelCompact
@@ -955,7 +1217,7 @@ public sealed class MainViewModel : ObservableObject
         {
             if (!Set(ref _queuePanelCompact, value)) return;
             RaiseQueuePanelState();
-            _ = _settings.UpdateAsync(settings => settings.QueuePanelCompact = value);
+            PersistSettings(settings => settings.QueuePanelCompact = value, nameof(QueuePanelCompact));
         }
     }
     public PanelDockSide QueuePanelDockSide
@@ -968,7 +1230,7 @@ public sealed class MainViewModel : ObservableObject
                 : PanelDockSide.Right;
             if (!Set(ref _queuePanelDockSide, normalized)) return;
             RaiseQueuePanelState();
-            _ = _settings.UpdateAsync(settings => settings.QueuePanelDockSide = normalized);
+            PersistSettings(settings => settings.QueuePanelDockSide = normalized, nameof(QueuePanelDockSide));
         }
     }
     public bool QueuePanelExpanded => QueueVisible && !QueuePanelCompact;
@@ -980,24 +1242,181 @@ public sealed class MainViewModel : ObservableObject
     public string QueuePanelCollapseGlyph => QueuePanelDockSide == PanelDockSide.Left
         ? "\uE76B"
         : "\uE76C";
-    public bool AnimationsEnabled { get => _animationsEnabled; set { if (Set(ref _animationsEnabled, value)) _ = _settings.UpdateAsync(x => x.AnimationsEnabled = value); } }
+    public bool AnimationsEnabled
+    {
+        get => _animationsEnabled;
+        set
+        {
+            if (!Set(ref _animationsEnabled, value)) return;
+            UpdateSpectrumRenderingDemand();
+            PersistSettings(x => x.AnimationsEnabled = value, nameof(AnimationsEnabled));
+        }
+    }
     public bool VisualizerEnabled
     {
         get => _visualizerEnabled;
         set
         {
             if (!Set(ref _visualizerEnabled, value)) return;
-            _audio.SetVisualizationEnabled(value);
             Raise(nameof(VisualizerText));
-            _ = _settings.UpdateAsync(x => x.VisualizerEnabled = value);
+            Raise(nameof(IsSpectrumSurfaceVisible));
+            UpdateSpectrumRenderingDemand();
+            PersistSettings(x => x.VisualizerEnabled = value, nameof(VisualizerEnabled));
         }
     }
+    public bool WaveformSeekBarEnabled
+    {
+        get => _waveformSeekBarEnabled;
+        set
+        {
+            if (!Set(ref _waveformSeekBarEnabled, value)) return;
+            Raise(nameof(IsWaveformSeekBarVisible));
+            RefreshWaveformSeekBar();
+            PersistSettings(x => x.WaveformSeekBarEnabled = value, nameof(WaveformSeekBarEnabled));
+        }
+    }
+    public bool IsWaveformSeekBarVisible => WaveformSeekBarEnabled && !IsSafeMode && CurrentWaveformPeaks is { Length: > 0 };
+    public float[]? CurrentWaveformPeaks
+    {
+        get => _currentWaveformPeaks;
+        private set
+        {
+            if (ReferenceEquals(_currentWaveformPeaks, value)) return;
+            _currentWaveformPeaks = value;
+            Raise();
+            Raise(nameof(IsWaveformSeekBarVisible));
+        }
+    }
+    public bool IsPlaybackPlaying => _playbackState == PlaybackState.Playing;
+    public bool IsPlaybackPaused => _playbackState == PlaybackState.Paused;
+    public bool IsSpectrumSurfaceVisible => VisualizerEnabled && !IsSafeMode && _shellAllowsSpectrum;
+    public bool IsSpectrumRenderingActive => _isSpectrumRenderingActive;
     public string VisualizerText => VisualizerEnabled
         ? "Hide audio spectrum"
         : "Show audio spectrum";
+
+    public void SetShellAllowsSpectrum(bool allowed)
+    {
+        if (_shellAllowsSpectrum == allowed) return;
+        _shellAllowsSpectrum = allowed;
+        Raise(nameof(IsSpectrumSurfaceVisible));
+        UpdateSpectrumRenderingDemand();
+    }
+
+    public void SetWindowMinimized(bool minimized)
+    {
+        if (_isWindowMinimized == minimized) return;
+        _isWindowMinimized = minimized;
+        UpdateSpectrumRenderingDemand();
+    }
+
+    public void SetSpectrumSurfaceState(bool isLoaded, bool isVisible, bool hasDrawableSpace)
+    {
+        if (_spectrumLoaded == isLoaded
+            && _spectrumVisible == isVisible
+            && _spectrumHasDrawableSpace == hasDrawableSpace)
+        {
+            return;
+        }
+
+        _spectrumLoaded = isLoaded;
+        _spectrumVisible = isVisible;
+        _spectrumHasDrawableSpace = hasDrawableSpace;
+        UpdateSpectrumRenderingDemand();
+    }
+
+    private void SystemParametersOnStaticPropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName is nameof(SystemParameters.ClientAreaAnimation) or null)
+            RunOnUi(UpdateSpectrumRenderingDemand);
+    }
+
+    private void UpdateSpectrumRenderingDemand()
+    {
+        var shouldRender = SpectrumRenderingPolicy.ShouldRender(new SpectrumDemandInputs(
+            UserEnabled: _visualizerEnabled,
+            IsSafeMode: IsSafeMode,
+            MotionAllowed: MotionPolicy.IsEnabled(_animationsEnabled),
+            IsLoaded: _spectrumLoaded,
+            IsVisible: _spectrumVisible,
+            HasDrawableSpace: _spectrumHasDrawableSpace,
+            IsWindowMinimized: _isWindowMinimized,
+            IsPlaying: _playbackState == PlaybackState.Playing,
+            IsAudioSupported: _isAudioSupportedForSpectrum,
+            IsShuttingDown: _isShuttingDown));
+
+        if (_isSpectrumRenderingActive == shouldRender) return;
+        _isSpectrumRenderingActive = shouldRender;
+        _audio.SetVisualizationEnabled(shouldRender);
+        Raise(nameof(IsSpectrumRenderingActive));
+    }
+
+    private static bool IsDsdTrack(Track track)
+    {
+        var ext = Path.GetExtension(track.EffectiveMediaPath);
+        return ext.Equals(".dsf", StringComparison.OrdinalIgnoreCase)
+            || ext.Equals(".dff", StringComparison.OrdinalIgnoreCase)
+            || track.Codec.Equals("DSD", StringComparison.OrdinalIgnoreCase)
+            || track.Codec.Equals("DST", StringComparison.OrdinalIgnoreCase);
+    }
+
     public AudioVisualizationSnapshot GetVisualizationSnapshot(int bandCount = 40) =>
         _audio.GetVisualizationSnapshot(bandCount);
-    public bool DiagnosticsVisible { get => _diagnosticsVisible; set => Set(ref _diagnosticsVisible, value); }
+    public bool DiagnosticsVisible
+    {
+        get => _diagnosticsVisible;
+        set
+        {
+            if (Set(ref _diagnosticsVisible, value) && value)
+                _playback.RefreshDiagnosticsPresentation();
+        }
+    }
+
+    private void RefreshWaveformSeekBar()
+    {
+        const int defaultWaveformBars = 160;
+        var version = ++_waveformRequestVersion;
+
+        if (_isShuttingDown
+            || !WaveformSeekBarEnabled
+            || IsSafeMode
+            || _waveform is null
+            || CurrentTrack is not { } track
+            || IsDsdTrack(track))
+        {
+            _tasks.CancelSlot("waveform");
+            CurrentWaveformPeaks = null;
+            return;
+        }
+
+        CurrentWaveformPeaks = null;
+        var requestedPath = track.Path;
+        _ = _tasks.RunLatest(
+            "waveform",
+            "waveform",
+            "decode-peaks",
+            async cancellationToken =>
+            {
+                var result = await _waveform.GetWaveformAsync(track, defaultWaveformBars, cancellationToken)
+                    .ConfigureAwait(false);
+                if (cancellationToken.IsCancellationRequested || _isShuttingDown) return;
+
+                await _ui.InvokeAsync(() =>
+                {
+                    if (_isShuttingDown
+                        || version != _waveformRequestVersion
+                        || !WaveformSeekBarEnabled
+                        || IsSafeMode
+                        || !string.Equals(CurrentTrack?.Path, requestedPath, StringComparison.OrdinalIgnoreCase))
+                    {
+                        return;
+                    }
+
+                    CurrentWaveformPeaks = result?.Peaks;
+                });
+            },
+            useThreadPool: true);
+    }
 
     private ViewSettings GetViewSettings()
     {
@@ -1060,11 +1479,16 @@ public sealed class MainViewModel : ObservableObject
     private void PersistViewSettings()
     {
         var viewName = CurrentView;
-        _ = _settings.UpdateAsync(settings =>
+        var sortBy = _sortBy;
+        var sortDescending = _sortDescending;
+        var density = _density;
+        var quickFilter = _quickFilter;
+        var coverSize = _albumTileSize;
+        PersistSettings(settings =>
         {
             if (!settings.ViewSettings.TryGetValue(viewName, out var view)) settings.ViewSettings[viewName] = view = new ViewSettings();
-            view.SortBy = _sortBy; view.SortDescending = _sortDescending; view.Density = _density; view.QuickFilter = _quickFilter; view.CoverSize = _albumTileSize;
-        });
+            view.SortBy = sortBy; view.SortDescending = sortDescending; view.Density = density; view.QuickFilter = quickFilter; view.CoverSize = coverSize;
+        }, "ViewSettings");
     }
 
     private void ApplySortSettings()
@@ -1114,36 +1538,72 @@ public sealed class MainViewModel : ObservableObject
             var normalized = Math.Clamp(value, 64, 4096);
             if (!Set(ref _artworkCacheMegabytes, normalized)) return;
             Raise(nameof(ArtworkCacheLimitText));
-            _ = UpdateArtworkCacheLimitAsync(normalized);
+            _ = _tasks.RunLatest(
+                "artwork-cache-limit",
+                "artwork",
+                "update-cache-limit",
+                cancellationToken => UpdateArtworkCacheLimitAsync(normalized, cancellationToken),
+                exception => StatusText = "Artwork cache limit could not be updated · " + exception.GetBaseException().Message);
         }
     }
     public string ArtworkCacheLimitText => $"{ArtworkCacheMegabytes:N0} MB maximum";
-    public bool HasAudioDiagnostics => _audio.Diagnostics is not null;
+    private AudioDiagnostics? CurrentDiagnostics => _hasPresentedDiagnostics ? _latestDiagnostics : _audio.Diagnostics;
+    public bool HasAudioDiagnostics => CurrentDiagnostics is not null;
     private bool _debugMode;
     public bool DebugMode
     {
         get => _debugMode;
-        set { if (Set(ref _debugMode, value)) _ = _settings.UpdateAsync(settings => settings.DebugMode = value); }
+        set { if (Set(ref _debugMode, value)) PersistSettings(settings => settings.DebugMode = value, nameof(DebugMode)); }
     }
-    public AudioDiagnostics? OutputProbe => _audio.Diagnostics;
-    public string DiagnosticHeadline => _audio.Diagnostics is { IsBitPerfect: true } ? "Bit-perfect signal path" : _audio.Diagnostics is null ? "No active audio pipeline" : "Processed signal path";
-    public string DiagnosticMode => _audio.Diagnostics is { } d ? $"{d.EffectiveMode} WASAPI · {d.PipelineMode}" : "Play a track to inspect the signal path";
-    public string DiagnosticSource => _audio.Diagnostics?.SourceFormat?.ToString() ?? "—";
-    public string DiagnosticOutput => _audio.Diagnostics?.OutputFormat?.ToString() ?? "—";
-    public string DiagnosticDecoder => _audio.Diagnostics?.Decoder ?? "—";
+    public AudioDiagnostics? OutputProbe => CurrentDiagnostics;
+    public string DiagnosticHeadline => FormatDiagnosticHeadline(CurrentDiagnostics);
+    public string DiagnosticMode => FormatDiagnosticMode(CurrentDiagnostics);
+    public string DiagnosticSource => FormatDiagnosticSource(CurrentDiagnostics);
+    public string DiagnosticOutput => FormatDiagnosticOutput(CurrentDiagnostics);
+    public string DiagnosticDecoder => FormatDiagnosticDecoder(CurrentDiagnostics);
     public string DiagnosticBuffer => $"{(_settings.Current.OutputProfiles.FirstOrDefault(x => x.DeviceId == _settings.Current.ActiveOutputDeviceId)?.BufferMilliseconds ?? 100)} ms · event-driven";
-    public string DiagnosticEndpoint => _audio.Diagnostics is { } diagnostics
-        ? diagnostics.FallbackActive
-            ? $"{diagnostics.RequestedDevice} → {diagnostics.EffectiveDevice}"
-            : diagnostics.EffectiveDevice
-        : "—";
-    public string DiagnosticTiming => _audio.Diagnostics is { } diagnostics
-        ? $"last {diagnostics.LastCallbackMilliseconds:0.###} ms · max {diagnostics.MaximumCallbackMilliseconds:0.###} ms · {diagnostics.Underruns} underruns · {diagnostics.RecoveryAttempts} recovery attempts" +
-          (diagnostics.ProcessingLatencyMilliseconds > 0
-              ? $" · {diagnostics.Processor} · {diagnostics.ProcessingLatencyMilliseconds:0.#} ms processing latency · {diagnostics.TimelineClock}"
-              : string.Empty)
-        : "—";
-    public string DiagnosticReason => _audio.Diagnostics?.Reason ?? "Start playback to see decoder, format conversion, WASAPI mode, and bit-perfect status.";
+    public string DiagnosticEndpoint => FormatDiagnosticEndpoint(CurrentDiagnostics);
+    public string DiagnosticTiming => FormatDiagnosticTiming(CurrentDiagnostics);
+    public string DiagnosticReason => FormatDiagnosticReason(CurrentDiagnostics);
+
+    private static string FormatDiagnosticHeadline(AudioDiagnostics? diagnostics) =>
+        diagnostics is { IsBitPerfect: true }
+            ? "Bit-perfect signal path"
+            : diagnostics is null
+                ? "No active audio pipeline"
+                : "Processed signal path";
+
+    private static string FormatDiagnosticMode(AudioDiagnostics? diagnostics) =>
+        diagnostics is { } d
+            ? $"{d.EffectiveMode} WASAPI · {d.PipelineMode}"
+            : "Play a track to inspect the signal path";
+
+    private static string FormatDiagnosticSource(AudioDiagnostics? diagnostics) =>
+        diagnostics?.SourceFormat?.ToString() ?? "—";
+
+    private static string FormatDiagnosticOutput(AudioDiagnostics? diagnostics) =>
+        diagnostics?.OutputFormat?.ToString() ?? "—";
+
+    private static string FormatDiagnosticDecoder(AudioDiagnostics? diagnostics) =>
+        diagnostics?.Decoder ?? "—";
+
+    private static string FormatDiagnosticEndpoint(AudioDiagnostics? diagnostics) =>
+        diagnostics is not null
+            ? diagnostics.FallbackActive
+                ? $"{diagnostics.RequestedDevice} → {diagnostics.EffectiveDevice}"
+                : diagnostics.EffectiveDevice
+            : "—";
+
+    private static string FormatDiagnosticTiming(AudioDiagnostics? diagnostics) =>
+        diagnostics is not null
+            ? $"last {diagnostics.LastCallbackMilliseconds:0.###} ms · max {diagnostics.MaximumCallbackMilliseconds:0.###} ms · {diagnostics.Underruns} underruns · {diagnostics.RecoveryAttempts} recovery attempts" +
+              (diagnostics.ProcessingLatencyMilliseconds > 0
+                  ? $" · {diagnostics.Processor} · {diagnostics.ProcessingLatencyMilliseconds:0.#} ms processing latency · {diagnostics.TimelineClock}"
+                  : string.Empty)
+            : "—";
+
+    private static string FormatDiagnosticReason(AudioDiagnostics? diagnostics) =>
+        diagnostics?.Reason ?? "Start playback to see decoder, format conversion, WASAPI mode, and bit-perfect status.";
     public bool IsShuffleEnabled => _queue.Shuffle;
     public string ShuffleText => IsShuffleEnabled ? "Shuffle on" : "Shuffle off";
     public bool IsRepeatEnabled => _queue.RepeatMode != RepeatMode.Off;
@@ -1161,11 +1621,11 @@ public sealed class MainViewModel : ObservableObject
             var viewName = CurrentView;
             var view = GetViewSettings();
             view.CoverSize = value;
-            _ = _settings.UpdateAsync(settings =>
+            PersistSettings(settings =>
             {
                 settings.AlbumTileSize = value;
                 settings.ViewSettings[viewName] = view;
-            });
+            }, nameof(AlbumTileSize));
         }
     }
     public double GalleryItemWidth => AlbumTileSize + 14;
@@ -1235,7 +1695,7 @@ public sealed class MainViewModel : ObservableObject
             Raise(nameof(LyricsOffsetText));
             if (CurrentTrack is { } track)
             {
-                _ = _settings.UpdateAsync(settings => settings.LyricOffsetsMilliseconds[track.Path] = normalized);
+                PersistSettings(settings => settings.LyricOffsetsMilliseconds[track.Path] = normalized, nameof(LyricsOffsetMilliseconds));
                 if (CurrentLyricsDocument is not null) ApplyLyricsDocument(CurrentLyricsDocument, track);
             }
         }
@@ -1246,32 +1706,32 @@ public sealed class MainViewModel : ObservableObject
     public LyricsDisplayMode LyricsDisplayMode
     {
         get => _lyricsDisplayMode;
-        set { if (Set(ref _lyricsDisplayMode, value)) { _ = _settings.UpdateAsync(settings => settings.LyricsDisplayMode = value); if (CurrentTrack is { } track && CurrentLyricsDocument is not null) ApplyLyricsDocument(CurrentLyricsDocument, track); } }
+        set { if (Set(ref _lyricsDisplayMode, value)) { PersistSettings(settings => settings.LyricsDisplayMode = value, nameof(LyricsDisplayMode)); if (CurrentTrack is { } track && CurrentLyricsDocument is not null) ApplyLyricsDocument(CurrentLyricsDocument, track); } }
     }
-    public double LyricsFontSize { get => _lyricsFontSize; set { var normalized = Math.Clamp(value, 14, 52); if (Set(ref _lyricsFontSize, normalized)) _ = _settings.UpdateAsync(settings => settings.LyricsFontSize = normalized); } }
-    public LyricsTextAlignment LyricsAlignment { get => _lyricsAlignment; set { if (Set(ref _lyricsAlignment, value)) { Raise(nameof(LyricsHorizontalAlignment)); Raise(nameof(LyricsTextAlignmentValue)); _ = _settings.UpdateAsync(settings => settings.LyricsAlignment = value); } } }
+    public double LyricsFontSize { get => _lyricsFontSize; set { var normalized = Math.Clamp(value, 14, 52); if (Set(ref _lyricsFontSize, normalized)) PersistSettings(settings => settings.LyricsFontSize = normalized, nameof(LyricsFontSize)); } }
+    public LyricsTextAlignment LyricsAlignment { get => _lyricsAlignment; set { if (Set(ref _lyricsAlignment, value)) { Raise(nameof(LyricsHorizontalAlignment)); Raise(nameof(LyricsTextAlignmentValue)); PersistSettings(settings => settings.LyricsAlignment = value, nameof(LyricsAlignment)); } } }
     public HorizontalAlignment LyricsHorizontalAlignment => LyricsAlignment switch { LyricsTextAlignment.Center => HorizontalAlignment.Center, LyricsTextAlignment.Right => HorizontalAlignment.Right, _ => HorizontalAlignment.Left };
     public TextAlignment LyricsTextAlignmentValue => LyricsAlignment switch { LyricsTextAlignment.Center => TextAlignment.Center, LyricsTextAlignment.Right => TextAlignment.Right, _ => TextAlignment.Left };
-    public double LyricsLineSpacing { get => _lyricsLineSpacing; set { var normalized = Math.Clamp(value, 0.8, 2); if (Set(ref _lyricsLineSpacing, normalized)) { Raise(nameof(LyricsLineMargin)); _ = _settings.UpdateAsync(settings => settings.LyricsLineSpacing = normalized); } } }
+    public double LyricsLineSpacing { get => _lyricsLineSpacing; set { var normalized = Math.Clamp(value, 0.8, 2); if (Set(ref _lyricsLineSpacing, normalized)) { Raise(nameof(LyricsLineMargin)); PersistSettings(settings => settings.LyricsLineSpacing = normalized, nameof(LyricsLineSpacing)); } } }
     public Thickness LyricsLineMargin => new(0, Math.Max(1, (LyricsLineSpacing - 0.8) * 10), 0, Math.Max(1, (LyricsLineSpacing - 0.8) * 10));
-    public double LyricsBlurStrength { get => _lyricsBlurStrength; set { var normalized = Math.Clamp(value, 0, 20); if (Set(ref _lyricsBlurStrength, normalized)) _ = _settings.UpdateAsync(settings => settings.LyricsBlurStrength = normalized); } }
-    public bool KaraokeWordAnimation { get => _karaokeWordAnimation; set { if (Set(ref _karaokeWordAnimation, value)) _ = _settings.UpdateAsync(settings => settings.KaraokeWordAnimation = value); } }
+    public double LyricsBlurStrength { get => _lyricsBlurStrength; set { var normalized = Math.Clamp(value, 0, 20); if (Set(ref _lyricsBlurStrength, normalized)) PersistSettings(settings => settings.LyricsBlurStrength = normalized, nameof(LyricsBlurStrength)); } }
+    public bool KaraokeWordAnimation { get => _karaokeWordAnimation; set { if (Set(ref _karaokeWordAnimation, value)) PersistSettings(settings => settings.KaraokeWordAnimation = value, nameof(KaraokeWordAnimation)); } }
     public bool OnlineLyricsEnabled
     {
         get => _onlineLyricsEnabled;
         set
         {
             if (!Set(ref _onlineLyricsEnabled, value)) return;
-            _ = _settings.UpdateAsync(settings => settings.OnlineLyricsEnabled = value);
+            PersistSettings(settings => settings.OnlineLyricsEnabled = value, nameof(OnlineLyricsEnabled));
             FetchOnlineLyricsCommand.RaiseCanExecuteChanged();
             if (!value && CurrentLyricsDocument?.Kind == LyricsSourceKind.OnlineCache)
-                _ = ReloadLyricsAsync();
+                _ = _tasks.RunLatest("lyrics-reload", "lyrics", "reload", ct => ReloadLyricsAsync(ct));
         }
     }
-    public bool MetadataLookupEnabled { get => _metadataLookupEnabled; set { if (Set(ref _metadataLookupEnabled, value)) _ = _settings.UpdateAsync(settings => settings.MetadataLookupEnabled = value); } }
-    public bool MusicBrainzLookupEnabled { get => _musicBrainzLookupEnabled; set { if (Set(ref _musicBrainzLookupEnabled, value)) _ = _settings.UpdateAsync(settings => settings.MusicBrainzLookupEnabled = value); } }
-    public bool DiscogsLookupEnabled { get => _discogsLookupEnabled; set { if (Set(ref _discogsLookupEnabled, value)) _ = _settings.UpdateAsync(settings => settings.DiscogsLookupEnabled = value); } }
-    public string DiscogsUserToken { get => _discogsUserToken; set { if (Set(ref _discogsUserToken, value ?? "")) _ = _settings.UpdateAsync(settings => settings.DiscogsUserToken = value ?? ""); } }
+    public bool MetadataLookupEnabled { get => _metadataLookupEnabled; set { if (Set(ref _metadataLookupEnabled, value)) PersistSettings(settings => settings.MetadataLookupEnabled = value, nameof(MetadataLookupEnabled)); } }
+    public bool MusicBrainzLookupEnabled { get => _musicBrainzLookupEnabled; set { if (Set(ref _musicBrainzLookupEnabled, value)) PersistSettings(settings => settings.MusicBrainzLookupEnabled = value, nameof(MusicBrainzLookupEnabled)); } }
+    public bool DiscogsLookupEnabled { get => _discogsLookupEnabled; set { if (Set(ref _discogsLookupEnabled, value)) PersistSettings(settings => settings.DiscogsLookupEnabled = value, nameof(DiscogsLookupEnabled)); } }
+    public string DiscogsUserToken { get => _discogsUserToken; set { if (Set(ref _discogsUserToken, value ?? "")) PersistSettings(settings => settings.DiscogsUserToken = value ?? "", nameof(DiscogsUserToken)); } }
     public bool IsOnlineLyricsBusy
     {
         get => _isOnlineLyricsBusy;
@@ -1325,6 +1785,7 @@ public sealed class MainViewModel : ObservableObject
     public RelayCommand MoveSelectedQueueBottomCommand { get; }
     public RelayCommand ToggleStopAfterCurrentCommand { get; }
     public RelayCommand ToggleStopAfterQueueCommand { get; }
+    public RelayCommand JumpToPlayingCommand { get; }
     public AsyncRelayCommand SetPlaybackSpeedCommand { get; }
     public AsyncRelayCommand SetPitchCommand { get; }
     public AsyncRelayCommand TogglePreservePitchCommand { get; }
@@ -1381,13 +1842,16 @@ public sealed class MainViewModel : ObservableObject
         string message,
         ToastSeverity severity = ToastSeverity.Information)
     {
-        var notification = new ToastNotification(message, severity);
-        ActiveToast = notification;
-        UserNotice = notification.Message;
-        IsUserNoticeVisible = true;
-        _noticeTimer.Stop();
-        _noticeTimer.Interval = notification.DisplayDuration;
-        _noticeTimer.Start();
+        RunOnUi(() =>
+        {
+            var notification = new ToastNotification(message, severity);
+            ActiveToast = notification;
+            UserNotice = notification.Message;
+            IsUserNoticeVisible = true;
+            _noticeTimer.Stop();
+            _noticeTimer.Interval = notification.DisplayDuration;
+            _noticeTimer.Start();
+        });
     }
 
     private void RaiseLibraryState()
@@ -1402,6 +1866,7 @@ public sealed class MainViewModel : ObservableObject
 
     private void RaiseLyricsState()
     {
+        Raise(nameof(HasLyrics));
         Raise(nameof(LyricsStateKind));
         Raise(nameof(LyricsStateTitle));
         Raise(nameof(LyricsStateDescription));
@@ -1443,6 +1908,7 @@ public sealed class MainViewModel : ObservableObject
         Raise(nameof(QueuePanelColumn));
         Raise(nameof(QueuePanelDockText));
         Raise(nameof(QueuePanelCollapseGlyph));
+        _queueController.SetPanelExpanded(QueuePanelExpanded);
     }
 
     private void NoticeTimerOnTick(object? sender, EventArgs e)
@@ -1499,22 +1965,15 @@ public sealed class MainViewModel : ObservableObject
             StopAfterQueue = !StopAfterQueue;
             if (StopAfterQueue) StopAfterCurrent = false;
         }
-        _ = _settings.UpdateAsync(settings =>
+        var stopCurrent = StopAfterCurrent;
+        var stopQueue = StopAfterQueue;
+        PersistSettings(settings =>
         {
-            settings.StopAfterCurrent = StopAfterCurrent;
-            settings.StopAfterQueue = StopAfterQueue;
-        });
-        _ = RefreshQueuedTransitionAsync();
+            settings.StopAfterCurrent = stopCurrent;
+            settings.StopAfterQueue = stopQueue;
+        }, nameof(StopModeText));
+        _ = _playback.RefreshQueuedTransitionAsync();
         ShowNotice(StopModeText);
-    }
-
-    private async Task RefreshQueuedTransitionAsync()
-    {
-        try { await _audio.QueueNextAsync(PeekUpcomingTrack(), _lifetime.Token); }
-        catch (Exception exception) when (TrackFailurePolicy.IsRecoverable(exception))
-        {
-            _applicationLog.Write(ApplicationLogLevel.Warning, "audio", "predecode-next-failed", exception: exception);
-        }
     }
 
     private async Task SetPlaybackSpeedAsync(object? parameter)
@@ -1634,16 +2093,28 @@ public sealed class MainViewModel : ObservableObject
         ShowNotice("Bookmark removed");
     }
 
-    private async Task LoadBookmarksAsync(Track track)
+    private async Task LoadBookmarksAsync(
+        Track track,
+        CancellationToken cancellationToken = default,
+        Func<bool>? isStillCurrent = null)
     {
+        using var linked = cancellationToken.CanBeCanceled
+            ? CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token, cancellationToken)
+            : null;
+        var token = linked?.Token ?? _lifetime.Token;
         var bookmarks = track.Id > 0
-            ? await _repository.GetBookmarksAsync(track.Id, _lifetime.Token)
+            ? await _repository.GetBookmarksAsync(track.Id, token)
             : [];
-        RunOnUi(() =>
+        await _ui.InvokeAsync(() =>
         {
+            if (token.IsCancellationRequested) return;
+            if (isStillCurrent is not null
+                ? !isStillCurrent()
+                : CurrentTrack is { } current && !string.Equals(current.Path, track.Path, StringComparison.OrdinalIgnoreCase))
+                return;
             Replace(Bookmarks, bookmarks);
             Raise(nameof(HasBookmarks));
-        });
+        }, token);
     }
 
     private static bool TryDouble(object? parameter, out double value) =>
@@ -1664,7 +2135,7 @@ public sealed class MainViewModel : ObservableObject
         var view = GetViewSettings();
         if (view.VisibleColumns.Contains(column, StringComparer.OrdinalIgnoreCase)) view.VisibleColumns.RemoveAll(item => item.Equals(column, StringComparison.OrdinalIgnoreCase));
         else view.VisibleColumns.Add(column);
-        _ = _settings.UpdateAsync(settings => settings.ViewSettings[viewName] = view);
+        PersistSettings(settings => settings.ViewSettings[viewName] = view, nameof(VisibleTrackColumns));
         Raise(nameof(VisibleTrackColumns));
     }
 
@@ -1695,7 +2166,7 @@ public sealed class MainViewModel : ObservableObject
         (order[index], order[target]) = (order[target], order[index]);
         var viewName = CurrentView;
         var view = GetViewSettings();
-        _ = _settings.UpdateAsync(settings => settings.ViewSettings[viewName] = view);
+        PersistSettings(settings => settings.ViewSettings[viewName] = view, nameof(TrackColumnOrder));
         Raise(nameof(TrackColumnOrder));
     }
 
@@ -1707,7 +2178,7 @@ public sealed class MainViewModel : ObservableObject
         var viewName = CurrentView;
         var view = GetViewSettings();
         view.ColumnWidths[parts[0]] = Math.Clamp(width, 40, 800);
-        _ = _settings.UpdateAsync(settings => settings.ViewSettings[viewName] = view);
+        PersistSettings(settings => settings.ViewSettings[viewName] = view, nameof(TrackColumnWidths));
         Raise(nameof(TrackColumnWidths));
     }
 
@@ -1720,7 +2191,7 @@ public sealed class MainViewModel : ObservableObject
         else modules.Remove(existing);
         if (modules.Count == 0) modules.Add("Artwork");
         _dashboardModules = modules;
-        _ = _settings.UpdateAsync(settings => settings.DashboardModules = modules.ToList());
+        PersistSettings(settings => settings.DashboardModules = modules.ToList(), nameof(DashboardModules));
         Raise(nameof(DashboardModules));
         Raise(nameof(IsDashboardModuleVisible));
         Raise(nameof(IsArtworkDashboardAvailable));
@@ -1816,7 +2287,7 @@ public sealed class MainViewModel : ObservableObject
             StatusText = $"Playlist '{request.Name}' updated";
             ShowNotice(StatusText, ToastSeverity.Success);
         }
-        _ = BackupPlaylistsAsync();
+        SchedulePlaylistBackup();
         await RefreshLibraryAsync(SearchText, _lifetime.Token);
         RefreshPlaylistHistoryCommands();
     }
@@ -1827,7 +2298,7 @@ public sealed class MainViewModel : ObservableObject
         var duplicate = await _playlists.DuplicateAsync(id, null, _lifetime.Token);
         PushPlaylistHistory(async () => await _playlists.DeleteAsync(duplicate, _lifetime.Token), async () => await _playlists.DuplicateAsync(id, null, _lifetime.Token));
         await RefreshLibraryAsync(SearchText, _lifetime.Token);
-        _ = BackupPlaylistsAsync();
+        SchedulePlaylistBackup();
         StatusText = "Playlist duplicated";
         ShowNotice(StatusText, ToastSeverity.Success);
     }
@@ -1851,7 +2322,7 @@ public sealed class MainViewModel : ObservableObject
             },
             async () => { if (restoredId is { } idToDelete) await _playlists.DeleteAsync(idToDelete, _lifetime.Token); });
         await RefreshLibraryAsync(SearchText, _lifetime.Token);
-        _ = BackupPlaylistsAsync();
+        SchedulePlaylistBackup();
         StatusText = $"Playlist '{playlist.Name}' deleted";
         ShowNotice(StatusText, ToastSeverity.Success);
     }
@@ -1866,7 +2337,7 @@ public sealed class MainViewModel : ObservableObject
             async () => await _playlists.ReplaceTracksAsync(id, before.Select(track => track.Id).ToArray(), _lifetime.Token),
             async () => await _playlists.AddTracksAsync(id, selected.Select(track => track.Id).ToArray(), _lifetime.Token));
         await RefreshLibraryAsync(SearchText, _lifetime.Token);
-        _ = BackupPlaylistsAsync();
+        SchedulePlaylistBackup();
         StatusText = $"Added {SelectedTracks.Count:N0} tracks to playlist";
         ShowNotice(StatusText, ToastSeverity.Success);
     }
@@ -1882,7 +2353,7 @@ public sealed class MainViewModel : ObservableObject
         PushPlaylistHistory(
             async () => await _playlists.ReplaceTracksAsync(id, before.Select(track => track.Id).ToArray(), _lifetime.Token),
             async () => await _playlists.AddTracksAsync(id, tracks.Select(track => track.Id).ToArray(), _lifetime.Token));
-        _ = BackupPlaylistsAsync();
+        SchedulePlaylistBackup();
         await RefreshLibraryAsync(SearchText, _lifetime.Token);
         StatusText = $"Added {tracks.Length:N0} tracks to playlist";
         ShowNotice(StatusText, ToastSeverity.Success);
@@ -1905,7 +2376,7 @@ public sealed class MainViewModel : ObservableObject
             async () => await _playlists.ReplaceTracksAsync(id, before.Select(track => track.Id).ToArray(), _lifetime.Token),
             async () => await _playlists.ReplaceTracksAsync(id, after.Select(track => track.Id).ToArray(), _lifetime.Token));
         await RefreshLibraryAsync(SearchText, _lifetime.Token);
-        _ = BackupPlaylistsAsync();
+        SchedulePlaylistBackup();
         StatusText = $"Moved {selectedIds.Length:N0} playlist track{(selectedIds.Length == 1 ? "" : "s")}";
     }
 
@@ -2033,7 +2504,7 @@ public sealed class MainViewModel : ObservableObject
     public async Task<long> ImportPlaylistFileAsync(string path)
     {
         var id = await _playlistFiles.ImportAsync(path, _lifetime.Token);
-        _ = BackupPlaylistsAsync();
+        SchedulePlaylistBackup();
         await RefreshLibraryAsync(SearchText, _lifetime.Token);
         var report = _playlistFiles.LastImportReport;
         var importedCount = report?.ImportedTracks ?? 0;
@@ -2062,11 +2533,17 @@ public sealed class MainViewModel : ObservableObject
         RedoPlaylistCommand.RaiseCanExecuteChanged();
     }
 
-    private async Task BackupPlaylistsAsync()
+    private void SchedulePlaylistBackup() =>
+        _ = _tasks.RunLatest("playlist-backup", "playlists", "backup", BackupPlaylistsAsync);
+
+    private async Task BackupPlaylistsAsync(CancellationToken cancellationToken)
     {
-        try { await _playlistBackups.BackupAsync(_lifetime.Token); }
-        catch (OperationCanceledException) { }
-        catch (IOException) { }
+        try { await _playlistBackups.BackupAsync(cancellationToken); }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested || _lifetime.IsCancellationRequested) { }
+        catch (IOException exception)
+        {
+            _applicationLog.Write(ApplicationLogLevel.Warning, "playlists", "backup-failed", exception: exception);
+        }
     }
 
     private async Task UndoPlaylistAsync()
@@ -2075,7 +2552,7 @@ public sealed class MainViewModel : ObservableObject
         var entry = _playlistUndo.Pop();
         await entry.Undo();
         _playlistRedo.Push(entry);
-        _ = BackupPlaylistsAsync();
+        SchedulePlaylistBackup();
         await RefreshLibraryAsync(SearchText, _lifetime.Token);
         StatusText = "Playlist change undone";
         RefreshPlaylistHistoryCommands();
@@ -2087,7 +2564,7 @@ public sealed class MainViewModel : ObservableObject
         var entry = _playlistRedo.Pop();
         await entry.Redo();
         _playlistUndo.Push(entry);
-        _ = BackupPlaylistsAsync();
+        SchedulePlaylistBackup();
         await RefreshLibraryAsync(SearchText, _lifetime.Token);
         StatusText = "Playlist change redone";
         RefreshPlaylistHistoryCommands();
@@ -2106,12 +2583,18 @@ public sealed class MainViewModel : ObservableObject
         IsSafeMode = true;
         _animationsEnabled = false;
         _visualizerEnabled = false;
-        _audio.SetVisualizationEnabled(false);
+        _waveformSeekBarEnabled = false;
         _queueVisible = false;
         Raise(nameof(AnimationsEnabled));
+        Raise(nameof(VisualizerEnabled));
+        Raise(nameof(WaveformSeekBarEnabled));
+        Raise(nameof(IsSpectrumSurfaceVisible));
+        Raise(nameof(IsWaveformSeekBarVisible));
         Raise(nameof(PlayerArtworkGlow));
         Raise(nameof(NowPlayingArtworkGlow));
         RaiseQueuePanelState();
+        UpdateSpectrumRenderingDemand();
+        RefreshWaveformSeekBar();
     }
 
     public Task InitializeShellAsync() =>
@@ -2144,9 +2627,14 @@ public sealed class MainViewModel : ObservableObject
         RaiseInspectorState();
         _animationsEnabled = !IsSafeMode && _settings.Current.AnimationsEnabled; Raise(nameof(AnimationsEnabled));
         _visualizerEnabled = !IsSafeMode && _settings.Current.VisualizerEnabled;
-        _audio.SetVisualizationEnabled(_visualizerEnabled);
+        _waveformSeekBarEnabled = !IsSafeMode && _settings.Current.WaveformSeekBarEnabled;
         Raise(nameof(VisualizerEnabled));
+        Raise(nameof(WaveformSeekBarEnabled));
         Raise(nameof(VisualizerText));
+        Raise(nameof(IsSpectrumSurfaceVisible));
+        Raise(nameof(IsWaveformSeekBarVisible));
+        UpdateSpectrumRenderingDemand();
+        RefreshWaveformSeekBar();
         _artworkCacheMegabytes = _settings.Current.ArtworkCacheMegabytes;
         _scheduledScanEnabled = _settings.Current.ScheduledLibraryScanEnabled;
         _scheduledScanIntervalMinutes = _settings.Current.ScheduledLibraryScanIntervalMinutes;
@@ -2205,7 +2693,14 @@ public sealed class MainViewModel : ObservableObject
         StartArtworkReferenceReconciliation();
     }
 
-    private async void ScheduledScanTimerOnTick(object? sender, EventArgs e)
+    private void ScheduledScanTimerOnTick(object? sender, EventArgs e)
+    {
+        if (!IsLibraryReady || _scanner.IsScanning || EnabledSourcePaths().Count == 0) return;
+        if (DateTimeOffset.UtcNow - _lastCompletedLibraryScan < TimeSpan.FromMinutes(ScheduledScanIntervalMinutes)) return;
+        _ = _tasks.RunTracked("scanner", "scheduled-scan", _ => RunScheduledScanAsync());
+    }
+
+    private async Task RunScheduledScanAsync()
     {
         if (!IsLibraryReady || _scanner.IsScanning || EnabledSourcePaths().Count == 0) return;
         if (DateTimeOffset.UtcNow - _lastCompletedLibraryScan < TimeSpan.FromMinutes(ScheduledScanIntervalMinutes)) return;
@@ -2383,32 +2878,52 @@ public sealed class MainViewModel : ObservableObject
         Raise(nameof(PlaybackProcessingText));
     }
 
-    public async Task RefreshOutputDevicesAsync()
+    public Task RefreshOutputDevicesAsync() =>
+        RefreshOutputDevicesAsync(_lifetime.Token);
+
+    private Task RefreshOutputDevicesAsync(CancellationToken cancellationToken)
     {
-        IsOutputProfileBusy = true;
+        using var linked = cancellationToken.CanBeCanceled
+            ? CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token, cancellationToken)
+            : null;
+        return RefreshOutputDevicesCoreAsync(linked?.Token ?? _lifetime.Token);
+    }
+
+    private async Task RefreshOutputDevicesCoreAsync(CancellationToken cancellationToken)
+    {
+        await _ui.InvokeAsync(() => IsOutputProfileBusy = true, cancellationToken);
         try
         {
-            var devices = await _audio.GetOutputDevicesAsync(_lifetime.Token);
-            Replace(OutputDevices, devices);
-            var activeId = _settings.Current.ActiveOutputDeviceId;
-            SelectedOutputDevice = devices.FirstOrDefault(device =>
-                                       device.Id.Equals(
-                                           activeId,
-                                           StringComparison.OrdinalIgnoreCase))
-                                   ?? devices.FirstOrDefault();
-            if (SelectedOutputDevice is not null)
-                await SelectOutputDeviceAsync(SelectedOutputDevice);
-            else
+            var devices = await _audio.GetOutputDevicesAsync(cancellationToken);
+            AudioDeviceInfo? selected = null;
+            await _ui.InvokeAsync(() =>
             {
-                OutputCapabilities = null;
-                OutputProfileStatus = "No active Windows output endpoint was found.";
-            }
+                Replace(OutputDevices, devices);
+                var activeId = _settings.Current.ActiveOutputDeviceId;
+                selected = devices.FirstOrDefault(device =>
+                               device.Id.Equals(
+                                   activeId,
+                                   StringComparison.OrdinalIgnoreCase))
+                           ?? devices.FirstOrDefault();
+                SelectedOutputDevice = selected;
+                if (selected is null)
+                {
+                    OutputCapabilities = null;
+                    OutputProfileStatus = "No active Windows output endpoint was found.";
+                }
+            }, cancellationToken);
+            if (selected is not null)
+                await SelectOutputDeviceAsync(selected, cancellationToken);
         }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested || _lifetime.IsCancellationRequested) { }
         catch (Exception exception)
         {
-            OutputCapabilities = null;
-            OutputProfileStatus =
-                "Output discovery failed: " + exception.GetBaseException().Message;
+            await _ui.InvokeAsync(() =>
+            {
+                OutputCapabilities = null;
+                OutputProfileStatus =
+                    "Output discovery failed: " + exception.GetBaseException().Message;
+            }, CancellationToken.None);
             _applicationLog.Write(
                 ApplicationLogLevel.Warning,
                 "audio",
@@ -2417,7 +2932,7 @@ public sealed class MainViewModel : ObservableObject
         }
         finally
         {
-            IsOutputProfileBusy = false;
+            _ui.Post(() => IsOutputProfileBusy = false);
         }
     }
 
@@ -2446,35 +2961,49 @@ public sealed class MainViewModel : ObservableObject
         }
     }
 
-    public async Task SelectOutputDeviceAsync(AudioDeviceInfo device)
+    public Task SelectOutputDeviceAsync(AudioDeviceInfo device) =>
+        SelectOutputDeviceAsync(device, _lifetime.Token);
+
+    private async Task SelectOutputDeviceAsync(AudioDeviceInfo device, CancellationToken cancellationToken)
     {
-        SelectedOutputDevice = device;
-        var existing = _settings.Current.OutputProfiles.FirstOrDefault(
-            profile => profile.DeviceId.Equals(
-                device.Id,
-                StringComparison.OrdinalIgnoreCase));
-        OutputProfile.Load(
-            existing ?? AudioOutputProfileDefaults.For(device));
-        IsOutputProfileBusy = true;
-        OutputProfileStatus = "Querying exclusive-mode formats…";
+        await _ui.InvokeAsync(() =>
+        {
+            SelectedOutputDevice = device;
+            var existing = _settings.Current.OutputProfiles.FirstOrDefault(
+                profile => profile.DeviceId.Equals(
+                    device.Id,
+                    StringComparison.OrdinalIgnoreCase));
+            OutputProfile.Load(
+                existing ?? AudioOutputProfileDefaults.For(device));
+            IsOutputProfileBusy = true;
+            OutputProfileStatus = "Querying exclusive-mode formats…";
+        }, cancellationToken);
         try
         {
-            OutputCapabilities = await _audio.GetDeviceCapabilitiesAsync(
+            var capabilities = await _audio.GetDeviceCapabilitiesAsync(
                 device.Id,
-                _lifetime.Token);
-            OutputProfileStatus = SupportedExclusiveFormats.Count == 0
-                ? "This endpoint reported no tested exclusive PCM formats. Shared mode remains available."
-                : $"{SupportedExclusiveFormats.Count:N0} exclusive formats accepted · event-driven WASAPI available";
+                cancellationToken);
+            await _ui.InvokeAsync(() =>
+            {
+                OutputCapabilities = capabilities;
+                OutputProfileStatus = SupportedExclusiveFormats.Count == 0
+                    ? "This endpoint reported no tested exclusive PCM formats. Shared mode remains available."
+                    : $"{SupportedExclusiveFormats.Count:N0} exclusive formats accepted · event-driven WASAPI available";
+            }, cancellationToken);
         }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested || _lifetime.IsCancellationRequested) { }
         catch (Exception exception)
         {
-            OutputCapabilities = null;
-            OutputProfileStatus =
-                "Capability query failed: " + exception.GetBaseException().Message;
+            await _ui.InvokeAsync(() =>
+            {
+                OutputCapabilities = null;
+                OutputProfileStatus =
+                    "Capability query failed: " + exception.GetBaseException().Message;
+            }, CancellationToken.None);
         }
         finally
         {
-            IsOutputProfileBusy = false;
+            _ui.Post(() => IsOutputProfileBusy = false);
         }
     }
 
@@ -2500,7 +3029,7 @@ public sealed class MainViewModel : ObservableObject
         OutputProfileStatus =
             $"Saved {profile.Name} · {profile.Mode} · {profile.BufferMilliseconds} ms";
         SettingsWorkspace.NotifyOutputProfileDraftChanged();
-        Raise(nameof(DiagnosticBuffer));
+        _playback.RefreshDiagnosticsPresentation();
     }
 
     public async Task AddLibraryFolderAsync(string folder)
@@ -2709,7 +3238,7 @@ public sealed class MainViewModel : ObservableObject
             if (seek == _seekVersion)
             {
                 _isUserSeeking = false;
-                AudioOnStateChanged(_audio, _audio.Snapshot);
+                _playback.HandleStateChanged(_audio.Snapshot, forceTimelineSync: true);
             }
         }
     }
@@ -2720,16 +3249,39 @@ public sealed class MainViewModel : ObservableObject
         PositionText = FormatTime(position);
         UpdateLyricsPosition(position);
     }
+
+    private void UpdateSeekStatusText()
+    {
+        var chapters = CurrentTrack?.Chapters;
+        if (chapters is not { Count: > 0 } && Bookmarks.Count == 0)
+        {
+            SeekStatusText = _positionText;
+            return;
+        }
+
+        SeekStatusText = SeekFeedbackFormatter.FormatAutomationStatus(
+            TimeSpan.FromSeconds(PositionSeconds),
+            TimeSpan.FromSeconds(DurationSeconds),
+            chapters,
+            Bookmarks);
+    }
     public void StartSleepTimer(TimeSpan duration) => _sleepTimer.Start(duration);
     public void StopAtEndOfTrack() => _sleepTimer.StopAtEndOfTrack();
     public void CancelSleepTimer() => _sleepTimer.Cancel();
 
-    private async Task RefreshArtworkCacheStatsAsync()
+    private async Task RefreshArtworkCacheStatsAsync(CancellationToken cancellationToken = default)
     {
-        var stats = await _artwork.GetStatsAsync(_lifetime.Token);
-        ArtworkCacheStatus =
-            $"{FormatBytes(stats.TotalBytes)} · {stats.OriginalFiles:N0} originals · {stats.ThumbnailFiles:N0} thumbnails" +
-            (stats.TemporaryFiles > 0 ? $" · {stats.TemporaryFiles:N0} temporary" : "");
+        using var linked = cancellationToken.CanBeCanceled
+            ? CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token, cancellationToken)
+            : null;
+        var token = linked?.Token ?? _lifetime.Token;
+        var stats = await _artwork.GetStatsAsync(token);
+        await _ui.InvokeAsync(() =>
+        {
+            ArtworkCacheStatus =
+                $"{FormatBytes(stats.TotalBytes)} · {stats.OriginalFiles:N0} originals · {stats.ThumbnailFiles:N0} thumbnails" +
+                (stats.TemporaryFiles > 0 ? $" · {stats.TemporaryFiles:N0} temporary" : "");
+        }, token);
     }
 
     private async Task ClearArtworkCacheAsync()
@@ -2741,7 +3293,7 @@ public sealed class MainViewModel : ObservableObject
         {
             await StopArtworkReferenceReconciliationAsync();
             _artworkCancellation?.Cancel();
-            _queueArtworkCancellation?.Cancel();
+            _queueController.InvalidateArtwork(reResolve: false);
             _artworkImages.ClearMemoryCache();
             _resolvedArtwork.Clear();
             await ClearManagedArtworkReferencesAsync(_lifetime.Token);
@@ -2774,7 +3326,7 @@ public sealed class MainViewModel : ObservableObject
         {
             await StopArtworkReferenceReconciliationAsync();
             _artworkCancellation?.Cancel();
-            _queueArtworkCancellation?.Cancel();
+            _queueController.InvalidateArtwork(reResolve: false);
             _artworkImages.ClearMemoryCache();
             _resolvedArtwork.Clear();
             var tracks = await ClearManagedArtworkReferencesAsync(_lifetime.Token);
@@ -2903,7 +3455,7 @@ public sealed class MainViewModel : ObservableObject
         IsArtworkCacheBusy = true;
         ArtworkCacheStatus = $"Repairing artwork… 0 / {stale.Length:N0}";
         _artworkCancellation?.Cancel();
-        _queueArtworkCancellation?.Cancel();
+        _tasks.CancelSlot("queue-artwork");
         var repaired = new ConcurrentBag<Track>();
         var completed = 0;
         var recovered = 0;
@@ -3000,11 +3552,11 @@ public sealed class MainViewModel : ObservableObject
         return missing.ToArray();
     }
 
-    private async Task UpdateArtworkCacheLimitAsync(int megabytes)
+    private async Task UpdateArtworkCacheLimitAsync(int megabytes, CancellationToken cancellationToken)
     {
-        await _settings.UpdateAsync(x => x.ArtworkCacheMegabytes = megabytes, _lifetime.Token);
-        await _artwork.PruneAsync(_lifetime.Token);
-        await RefreshArtworkCacheStatsAsync();
+        await _settings.UpdateAsync(x => x.ArtworkCacheMegabytes = megabytes, cancellationToken);
+        await _artwork.PruneAsync(cancellationToken);
+        await RefreshArtworkCacheStatsAsync(cancellationToken);
     }
 
     private static string FormatBytes(long bytes) =>
@@ -3465,7 +4017,11 @@ public sealed class MainViewModel : ObservableObject
             ArtistDiscographyText = $"Discography: {string.Join(" · ", albums.Take(6).Select(album => $"{album.Name}{(album.Year > 0 ? $" ({album.Year})" : string.Empty)} · {album.Count} tracks"))}";
             ArtistProfileAttribution = topTracks.Length == 0 ? "Top tracks are calculated locally" : $"Top tracks: {string.Join(" · ", topTracks)} · calculated locally";
             if (MetadataLookupEnabled && MusicBrainzLookupEnabled)
-                _ = LoadRemoteArtistProfileAsync(card.Title, card.Key);
+                _ = _tasks.RunLatest(
+                    "artist-profile",
+                    "metadata",
+                    "artist-profile-lookup",
+                    ct => LoadRemoteArtistProfileAsync(card.Title, card.Key, ct));
         }
         else { ArtistProfileText = string.Empty; ArtistProfileAttribution = string.Empty; ArtistDiscographyText = string.Empty; }
         if (tracks is null)
@@ -3477,7 +4033,11 @@ public sealed class MainViewModel : ObservableObject
             SelectedGroupTitle = card.Title;
             SelectedGroupSubtitle = $"Loading {card.CountText}…";
             Raise(nameof(HasBrowseTracks));
-            _ = LoadSelectedPlaylistAsync(card, CurrentView, subtitle);
+            _ = _tasks.RunLatest(
+                "playlist-load",
+                "playlists",
+                "load-selected",
+                ct => LoadSelectedPlaylistAsync(card, CurrentView, subtitle, ct));
         }
         else
         {
@@ -3491,19 +4051,21 @@ public sealed class MainViewModel : ObservableObject
         }
     }
 
-    private async Task LoadRemoteArtistProfileAsync(string artist, string cardKey)
+    private async Task LoadRemoteArtistProfileAsync(string artist, string cardKey, CancellationToken cancellationToken)
     {
         try
         {
-            var profile = await _metadataMatcher.GetArtistProfileAsync(artist, MetadataMatchProvider.MusicBrainz, _lifetime.Token);
-            if (profile is null || SelectedCard?.Key is not { } selectedKey || !selectedKey.Equals(cardKey, StringComparison.OrdinalIgnoreCase)) return;
-            RunOnUi(() =>
+            var profile = await _metadataMatcher.GetArtistProfileAsync(artist, MetadataMatchProvider.MusicBrainz, cancellationToken);
+            if (profile is null) return;
+            await _ui.InvokeAsync(() =>
             {
-                if (SelectedCard?.Key is { } currentKey && currentKey.Equals(cardKey, StringComparison.OrdinalIgnoreCase))
+                if (!cancellationToken.IsCancellationRequested
+                    && SelectedCard?.Key is { } currentKey
+                    && currentKey.Equals(cardKey, StringComparison.OrdinalIgnoreCase))
                     ArtistProfileAttribution = $"{profile.Attribution} · matched as {profile.Name}";
-            });
+            }, cancellationToken);
         }
-        catch (OperationCanceledException) { }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested || _lifetime.IsCancellationRequested) { }
         catch (Exception exception)
         {
             _applicationLog.Write(ApplicationLogLevel.Debug, "metadata", "artist-profile-lookup-failed", exception: exception);
@@ -3905,20 +4467,24 @@ public sealed class MainViewModel : ObservableObject
         }
     }
 
-    private async Task LoadSelectedPlaylistAsync(LibraryCardViewModel card, string view, string subtitle)
+    private async Task LoadSelectedPlaylistAsync(
+        LibraryCardViewModel card,
+        string view,
+        string subtitle,
+        CancellationToken cancellationToken)
     {
         try
         {
             var tracks = await GetCardTracksAsync(card);
-            RunOnUi(() =>
+            await _ui.InvokeAsync(() =>
             {
-                if (CurrentView != view || SelectedCard?.PlaylistId != card.PlaylistId) return;
+                if (cancellationToken.IsCancellationRequested || CurrentView != view || SelectedCard?.PlaylistId != card.PlaylistId) return;
                 var key = CollectionViewStateKey(view, card);
                 _trackViews.Remove(key);
                 SetBrowseTracks(tracks, card.Title, subtitle, key);
-            });
+            }, cancellationToken);
         }
-        catch (OperationCanceledException) { }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested || _lifetime.IsCancellationRequested) { }
         catch (Exception exception) { RunOnUi(() => StatusText = exception.Message); }
     }
 
@@ -4023,54 +4589,57 @@ public sealed class MainViewModel : ObservableObject
     {
         // A scan explicitly started by this view model performs its own refresh
         // after completion. Watcher and overflow-rescan changes arrive here.
-        if (_activeScanTask is not null) return;
+        if (_activeScanTask is not null || _tasks.IsShuttingDown) return;
         lock (_pendingLibraryChangeGate)
-            _pendingLibraryChanges.AddRange(args.Changes);
-
-        var previous = _libraryChangeCancellation;
-        previous?.Cancel();
-        previous?.Dispose();
-        _libraryChangeCancellation =
-            CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
-        var token = _libraryChangeCancellation.Token;
-        _ = Task.Run(async () =>
         {
-            try
-            {
-                await Task.Delay(180, token);
-                LibraryFileChange[] changes;
-                lock (_pendingLibraryChangeGate)
-                {
-                    changes = _pendingLibraryChanges.ToArray();
-                    _pendingLibraryChanges.Clear();
-                }
+            _pendingLibraryChanges.AddRange(args.Changes);
+            if (_libraryChangePumpRunning) return;
+            _libraryChangePumpRunning = true;
+        }
 
-                if (changes.Length == 0) return;
-                if (!string.IsNullOrWhiteSpace(SearchText)
-                    || changes.Any(change =>
-                        change.Kind == LibraryFileChangeKind.FullRefresh))
-                {
-                    await RefreshLibraryAsync(SearchText, token);
-                    return;
-                }
-
-                await ApplyLibraryChangesAsync(changes, token);
-            }
-            catch (OperationCanceledException) { }
-            catch (Exception exception)
+        _ = _tasks.RunLatest(
+            "library-changes",
+            "library",
+            "watcher-refresh",
+            async token =>
             {
-                _applicationLog.Write(
-                    ApplicationLogLevel.Warning,
-                    "library",
-                    "watcher-refresh-failed",
-                    new Dictionary<string, object?>
+                try
+                {
+                    while (!token.IsCancellationRequested)
                     {
-                        ["changes"] = args.Changes.Count,
-                        ["fullRefresh"] = args.RequiresFullRefresh
-                    },
-                    exception);
-            }
-        }, token);
+                        await Task.Delay(180, token);
+                        LibraryFileChange[] changes;
+                        lock (_pendingLibraryChangeGate)
+                        {
+                            changes = _pendingLibraryChanges.ToArray();
+                            _pendingLibraryChanges.Clear();
+                        }
+
+                        if (changes.Length == 0) return;
+                        var searchQuery = await _ui.InvokeAsync(() => SearchText, token);
+                        if (!string.IsNullOrWhiteSpace(searchQuery)
+                            || changes.Any(change => change.Kind == LibraryFileChangeKind.FullRefresh))
+                            await RefreshLibraryAsync(searchQuery, token);
+                        else
+                            await ApplyLibraryChangesAsync(changes, token);
+
+                        lock (_pendingLibraryChangeGate)
+                            if (_pendingLibraryChanges.Count == 0) return;
+                    }
+                }
+                finally
+                {
+                    bool pending;
+                    lock (_pendingLibraryChangeGate)
+                    {
+                        _libraryChangePumpRunning = false;
+                        pending = _pendingLibraryChanges.Count > 0;
+                    }
+                    if (pending && !_tasks.IsShuttingDown)
+                        ScannerOnFilesChanged(this, new LibraryFilesChangedEventArgs([]));
+                }
+            },
+            useThreadPool: true);
     }
 
     private async Task ApplyLibraryChangesAsync(
@@ -4109,7 +4678,7 @@ public sealed class MainViewModel : ObservableObject
                 () => FolderTreeBuilder.Build(update.Tracks, _settings.Current.LibrarySources),
                 cancellationToken);
 
-        await Application.Current.Dispatcher.InvokeAsync(() =>
+        await _ui.InvokeAsync(() =>
         {
             _allTracks = update.Tracks;
             _availableTrackCount = _allTracks.Count(track => !track.IsMissing);
@@ -4307,7 +4876,8 @@ public sealed class MainViewModel : ObservableObject
             !IsSafeMode && _settings.Current.AnimationsEnabled;
         _visualizerEnabled =
             !IsSafeMode && _settings.Current.VisualizerEnabled;
-        _audio.SetVisualizationEnabled(_visualizerEnabled);
+        _waveformSeekBarEnabled =
+            !IsSafeMode && _settings.Current.WaveformSeekBarEnabled;
         _artworkCacheMegabytes =
             _settings.Current.ArtworkCacheMegabytes;
         _scheduledScanEnabled = _settings.Current.ScheduledLibraryScanEnabled;
@@ -4335,7 +4905,12 @@ public sealed class MainViewModel : ObservableObject
         Raise(nameof(NowPlayingArtworkGlow));
         Raise(nameof(AmbienceEnabled));
         Raise(nameof(VisualizerEnabled));
+        Raise(nameof(WaveformSeekBarEnabled));
         Raise(nameof(VisualizerText));
+        Raise(nameof(IsSpectrumSurfaceVisible));
+        Raise(nameof(IsWaveformSeekBarVisible));
+        UpdateSpectrumRenderingDemand();
+        RefreshWaveformSeekBar();
         Raise(nameof(ArtworkCacheMegabytes));
         Raise(nameof(ArtworkCacheLimitText));
         Raise(nameof(ScheduledScanEnabled));
@@ -4432,7 +5007,13 @@ public sealed class MainViewModel : ObservableObject
 
     private void ApplyWorkspaceTheme(bool animateAmbience = false)
     {
-        if (Application.Current is null) return;
+        var application = Application.Current;
+        if (application is null
+            || application.Dispatcher.HasShutdownStarted
+            || application.Dispatcher.HasShutdownFinished)
+        {
+            return;
+        }
         var configuration = IsSafeMode
             ? new ThemeConfiguration(
                 ThemeManager.DefaultTheme,
@@ -4592,87 +5173,10 @@ public sealed class MainViewModel : ObservableObject
         await ChangeTrackAsync(SelectedTrack);
     }
 
-    private async Task ChangeTrackAsync(
+    private Task ChangeTrackAsync(
         Track? track,
-        HashSet<string>? failedPaths = null)
-    {
-        if (track is null) return;
-        try
-        {
-            var artwork = await ResolveArtworkAsync(track, _lifetime.Token);
-            if (artwork is not null) track = track with { ArtworkPath = artwork };
-            ApplyTrackPlaybackSettings(track);
-            await _audio.SetPlaybackOptionsAsync(CurrentPlaybackOptions(track), _lifetime.Token);
-            await _audio.LoadAsync(track, _lifetime.Token);
-            try
-            {
-                await _audio.QueueNextAsync(
-                    PeekUpcomingTrack(),
-                    _lifetime.Token);
-            }
-            catch (Exception exception) when (TrackFailurePolicy.IsRecoverable(exception))
-            {
-                _applicationLog.Write(
-                    ApplicationLogLevel.Warning,
-                    "audio",
-                    "predecode-next-failed",
-                    exception: exception);
-            }
-            await _audio.PlayAsync(_lifetime.Token);
-            _playbackFailures.TryRemove(track.Path, out _);
-            _queue.ReplaceTrack(track.Path, track);
-            RecordQueueHistory(track);
-            if (track.Id > 0) await _repository.RecordPlayAsync(track.Id, _lifetime.Token);
-            await LoadBookmarksAsync(track);
-            await LoadLyricsAsync(track);
-        }
-        catch (Exception exception) when (TrackFailurePolicy.IsRecoverable(exception))
-        {
-            failedPaths ??= new HashSet<string>(
-                StringComparer.OrdinalIgnoreCase);
-            failedPaths.Add(track.Path);
-            _playbackFailures[track.Path] = TrackFailurePolicy.FriendlyMessage(exception);
-            ShowNotice(
-                $"Could not play {track.Title}: {TrackFailurePolicy.FriendlyMessage(exception)}",
-                ToastSeverity.Error);
-            QueueOnChanged(this, EventArgs.Empty);
-            StatusText =
-                $"Skipped {track.Title} · {TrackFailurePolicy.FriendlyMessage(exception)}";
-            _applicationLog.Write(
-                ApplicationLogLevel.Warning,
-                "audio",
-                "track-skipped",
-                new Dictionary<string, object?>
-                {
-                    ["path"] = track.Path,
-                    ["attempted"] = failedPaths.Count
-                },
-                exception);
-            var next = failedPaths.Count < _queue.Items.Count
-                ? _queue.Advance()
-                : null;
-            if (next is not null
-                && !failedPaths.Contains(next.Path))
-                await ChangeTrackAsync(next, failedPaths);
-            else
-                await _audio.StopAsync(_lifetime.Token);
-        }
-        catch (Exception exception)
-        {
-            _playbackFailures[track.Path] = exception.GetBaseException().Message;
-            ShowNotice(
-                $"Playback failed: {exception.GetBaseException().Message}",
-                ToastSeverity.Error);
-            QueueOnChanged(this, EventArgs.Empty);
-            StatusText = exception.Message;
-            _applicationLog.Write(
-                ApplicationLogLevel.Error,
-                "audio",
-                "track-load-failed",
-                new Dictionary<string, object?> { ["path"] = track.Path },
-                exception);
-        }
-    }
+        HashSet<string>? failedPaths = null) =>
+        _playback.ChangeTrackAsync(track, failedPaths);
 
     private async Task TogglePlaybackAsync()
     {
@@ -4717,14 +5221,15 @@ public sealed class MainViewModel : ObservableObject
 
     private void MoveQueueEntryNext(QueueEntryViewModel? entry)
     {
-        if (entry is null || !entry.CanReorder || _queue.PlaybackOrder.Count < 2) return;
+        if (entry is null || !entry.CanReorder || _queue.PlaybackCount < 2) return;
         _queue.MoveInPlaybackOrder([entry.Entry.Id], 1);
     }
 
     public void MoveQueueEntry(Guid sourceId, Guid targetId)
     {
-        var to = _queue.PlaybackOrder.ToList().FindIndex(x => x.Id == targetId);
-        if (to >= 0) _queue.MoveInPlaybackOrder([sourceId], to);
+        var target = _queueController.Queue.FirstOrDefault(x => x.Entry.Id == targetId);
+        if (target is { PlaybackIndex: >= 0 })
+            _queue.MoveInPlaybackOrder([sourceId], target.PlaybackIndex);
     }
 
     public void MoveQueueEntries(IReadOnlyCollection<Guid> sourceIds, int targetIndex)
@@ -4761,8 +5266,7 @@ public sealed class MainViewModel : ObservableObject
             ToastSeverity.Success);
     }
 
-    private int QueuePlaybackCount() =>
-        Queue.Count(entry => entry.PlaybackIndex >= 0);
+    public int QueuePlaybackCount() => _queueController.PlaybackCount;
 
     private async Task ToggleLoveAsync()
     {
@@ -4771,12 +5275,42 @@ public sealed class MainViewModel : ObservableObject
         ReplaceTrackState(CurrentTrack with { IsLoved = !CurrentTrack.IsLoved });
     }
 
-    private async Task SetRatingAsync(int rating)
+    public bool ExecuteShortcut(string action)
     {
-        if (CurrentTrack is null) return;
+        switch (action)
+        {
+            case ShortcutActions.TogglePlayback: TogglePlaybackCommand.Execute(null); break;
+            case ShortcutActions.Play: _playback.RequestPlay("shortcut-play"); break;
+            case ShortcutActions.Pause: _playback.RequestPause("shortcut-pause"); break;
+            case ShortcutActions.Stop: _playback.RequestStop("shortcut-stop"); break;
+            case ShortcutActions.Next: NextCommand.Execute(null); break;
+            case ShortcutActions.Previous: PreviousCommand.Execute(null); break;
+            case ShortcutActions.SeekForward: _playback.RequestSeek(PositionSeconds + _settings.Current.SeekStepSeconds, "shortcut-seek-forward"); break;
+            case ShortcutActions.SeekBackward: _playback.RequestSeek(PositionSeconds - _settings.Current.SeekStepSeconds, "shortcut-seek-backward"); break;
+            case ShortcutActions.VolumeUp: Volume += _settings.Current.VolumeStep; break;
+            case ShortcutActions.VolumeDown: Volume -= _settings.Current.VolumeStep; break;
+            case ShortcutActions.RatingUp: _ = _tasks.RunTracked("library", "shortcut-rating-up", ct => SetRatingAsync((CurrentTrack?.Rating ?? 0) + 1, ct)); break;
+            case ShortcutActions.RatingDown: _ = _tasks.RunTracked("library", "shortcut-rating-down", ct => SetRatingAsync((CurrentTrack?.Rating ?? 0) - 1, ct)); break;
+            case ShortcutActions.Love: LoveCommand.Execute(null); break;
+            case ShortcutActions.Search: SearchFocusRequested?.Invoke(this, EventArgs.Empty); break;
+            case ShortcutActions.UndoQueue: UndoQueueCommand.Execute(null); break;
+            default: return false;
+        }
+        return true;
+    }
+
+    private Task SetRatingAsync(int rating) => SetRatingAsync(rating, _lifetime.Token);
+
+    private async Task SetRatingAsync(int rating, CancellationToken cancellationToken)
+    {
+        if (CurrentTrack is not { } track) return;
         rating = Math.Clamp(rating, 0, 5);
-        await _repository.SetRatingAsync(CurrentTrack.Id, rating, CurrentTrack.IsLoved, _lifetime.Token);
-        ReplaceTrackState(CurrentTrack with { Rating = rating });
+        await _repository.SetRatingAsync(track.Id, rating, track.IsLoved, cancellationToken);
+        await _ui.InvokeAsync(() =>
+        {
+            if (CurrentTrack is { } current && current.Path.Equals(track.Path, StringComparison.OrdinalIgnoreCase))
+                ReplaceTrackState(current with { Rating = rating });
+        }, cancellationToken);
     }
 
     private void ReplaceTrackState(Track updated)
@@ -4792,53 +5326,95 @@ public sealed class MainViewModel : ObservableObject
         if (CurrentView == "Favorites" && !updated.IsLoved) ApplyCurrentView(false);
     }
 
-    public bool ExecuteShortcut(string action)
+    private async Task LoadLyricsAsync(
+        Track track,
+        CancellationToken cancellationToken = default,
+        Func<bool>? isStillCurrent = null)
     {
-        switch (action)
-        {
-            case ShortcutActions.TogglePlayback: TogglePlaybackCommand.Execute(null); break;
-            case ShortcutActions.Play: _ = _audio.PlayAsync(_lifetime.Token); break;
-            case ShortcutActions.Pause: _ = _audio.PauseAsync(_lifetime.Token); break;
-            case ShortcutActions.Stop: _ = _audio.StopAsync(_lifetime.Token); break;
-            case ShortcutActions.Next: NextCommand.Execute(null); break;
-            case ShortcutActions.Previous: PreviousCommand.Execute(null); break;
-            case ShortcutActions.SeekForward: _ = SeekAsync(PositionSeconds + _settings.Current.SeekStepSeconds); break;
-            case ShortcutActions.SeekBackward: _ = SeekAsync(PositionSeconds - _settings.Current.SeekStepSeconds); break;
-            case ShortcutActions.VolumeUp: Volume += _settings.Current.VolumeStep; break;
-            case ShortcutActions.VolumeDown: Volume -= _settings.Current.VolumeStep; break;
-            case ShortcutActions.RatingUp: _ = SetRatingAsync((CurrentTrack?.Rating ?? 0) + 1); break;
-            case ShortcutActions.RatingDown: _ = SetRatingAsync((CurrentTrack?.Rating ?? 0) - 1); break;
-            case ShortcutActions.Love: LoveCommand.Execute(null); break;
-            case ShortcutActions.Search: SearchFocusRequested?.Invoke(this, EventArgs.Empty); break;
-            case ShortcutActions.UndoQueue: UndoQueueCommand.Execute(null); break;
-            default: return false;
-        }
-        return true;
-    }
-
-    private async Task LoadLyricsAsync(Track track)
-    {
+        using var linked = cancellationToken.CanBeCanceled
+            ? CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token, cancellationToken)
+            : null;
+        var token = linked?.Token ?? _lifetime.Token;
         try
         {
-            var sources = (await _lyricsDocuments.DiscoverAsync(track, _lifetime.Token)).ToList();
-            var rememberedOnline = await _onlineLyrics.LoadSelectedAsync(track, _lifetime.Token);
+            var effectiveTrack = track;
+            if (!effectiveTrack.HasLoadedLyrics)
+            {
+                var stored = await _repository.GetLyricsAsync(effectiveTrack.Path, token);
+                effectiveTrack = stored is { } hydrated
+                    ? effectiveTrack with
+                    {
+                        Lyrics = hydrated.Lyrics,
+                        LyricsSource = hydrated.Source,
+                        HasLoadedLyrics = true
+                    }
+                    : effectiveTrack with { HasLoadedLyrics = true };
+            }
+
+            if (effectiveTrack.LyricsSource == LyricsOrigin.Legacy && File.Exists(effectiveTrack.EffectiveMediaPath))
+            {
+                var verifiedEmbedded = await _metadataReader.ReadEmbeddedLyricsAsync(effectiveTrack.EffectiveMediaPath, token);
+                if (verifiedEmbedded is not null)
+                {
+                    var verifiedOrigin = string.IsNullOrWhiteSpace(verifiedEmbedded)
+                        ? LyricsOrigin.None
+                        : LyricsOrigin.Embedded;
+                    effectiveTrack = effectiveTrack with
+                    {
+                        Lyrics = verifiedEmbedded,
+                        LyricsSource = verifiedOrigin,
+                        HasLoadedLyrics = true
+                    };
+                    await _repository.UpdateTrackLyricsAsync(effectiveTrack.Path, verifiedEmbedded, verifiedOrigin, token);
+                }
+            }
+
+            var sources = (await _lyricsDocuments.DiscoverAsync(effectiveTrack, token)).ToList();
+            var rememberedOnline = await _onlineLyrics.LoadSelectedAsync(effectiveTrack, token);
+            _settings.Current.SelectedLyricSources.TryGetValue(effectiveTrack.Path, out var explicitSelection);
+
             if (rememberedOnline is not null)
             {
-                var insertionIndex = sources.FindIndex(source => source.Kind == LyricsSourceKind.Embedded);
-                sources.Insert(insertionIndex < 0 ? sources.Count : insertionIndex, rememberedOnline);
+                if (string.Equals(explicitSelection, "OnlineCache", StringComparison.Ordinal))
+                    sources.Insert(0, rememberedOnline);
+                else
+                    sources.Add(rememberedOnline);
             }
-            RunOnUi(() =>
+
+            if (string.Equals(explicitSelection, "Embedded", StringComparison.Ordinal))
             {
+                var embeddedIndex = sources.FindIndex(source => source.Kind == LyricsSourceKind.Embedded);
+                if (embeddedIndex > 0)
+                {
+                    var embeddedSource = sources[embeddedIndex];
+                    sources.RemoveAt(embeddedIndex);
+                    sources.Insert(0, embeddedSource);
+                }
+            }
+
+            await _ui.InvokeAsync(() =>
+            {
+                if (token.IsCancellationRequested) return;
+                if (isStillCurrent is not null
+                    ? !isStillCurrent()
+                    : CurrentTrack is { } current && !string.Equals(current.Path, effectiveTrack.Path, StringComparison.OrdinalIgnoreCase))
+                    return;
                 Replace(LyricsSources, sources);
                 var selected = sources.FirstOrDefault();
-                ApplyLyricsDocument(selected, track);
-            });
+                ApplyLyricsDocument(selected, effectiveTrack);
+            }, token);
         }
-        catch (OperationCanceledException) { }
+        catch (OperationCanceledException) when (token.IsCancellationRequested || _lifetime.IsCancellationRequested) { }
         catch (Exception exception)
         {
+            _applicationLog.Write(ApplicationLogLevel.Warning, "lyrics", "load-failed", new Dictionary<string, object?> { ["path"] = track.Path }, exception);
             RunOnUi(() =>
             {
+                if (token.IsCancellationRequested) return;
+                if (isStillCurrent is not null
+                    ? !isStillCurrent()
+                    : CurrentTrack is { } current && !string.Equals(current.Path, track.Path, StringComparison.OrdinalIgnoreCase))
+                    return;
                 LyricsStatus = "Lyrics could not be loaded · " + exception.GetBaseException().Message;
                 ApplyLyricsDocument(null, track);
             });
@@ -4994,10 +5570,8 @@ public sealed class MainViewModel : ObservableObject
 
     private static TimeSpan MaxZero(TimeSpan value) => value < TimeSpan.Zero ? TimeSpan.Zero : value;
 
-    private async Task ReloadLyricsAsync()
-    {
-        if (CurrentTrack is { } track) await LoadLyricsAsync(track);
-    }
+    private Task ReloadLyricsAsync(CancellationToken cancellationToken = default) =>
+        CurrentTrack is { } track ? LoadLyricsAsync(track, cancellationToken) : Task.CompletedTask;
 
     private async Task FetchOnlineLyricsAsync()
     {
@@ -5033,9 +5607,33 @@ public sealed class MainViewModel : ObservableObject
     public async Task SelectLyricsSourceAsync(LyricsDocument? document)
     {
         if (document is null || CurrentTrack is not { } track) return;
-        if (document.FilePath is { } path) document = await _lyricsDocuments.ChooseAsync(track, path, _lifetime.Token);
-        if (document.Kind == LyricsSourceKind.OnlineCache)
+        if (document.Kind == LyricsSourceKind.LocalFile && document.FilePath is { } path)
+        {
+            document = await _lyricsDocuments.ChooseAsync(track, path, _lifetime.Token);
+            await _settings.UpdateAsync(settings =>
+            {
+                settings.SelectedLyricSources[track.Path] = "LocalFile";
+                settings.SelectedOnlineLyrics.Remove(track.Path);
+            }, _lifetime.Token);
+        }
+        else if (document.Kind == LyricsSourceKind.OnlineCache)
+        {
             await _onlineLyrics.RememberSelectionAsync(track, document, _lifetime.Token);
+            await _settings.UpdateAsync(settings =>
+            {
+                settings.SelectedLyricSources[track.Path] = "OnlineCache";
+                settings.SelectedLyricFiles.Remove(track.Path);
+            }, _lifetime.Token);
+        }
+        else if (document.Kind == LyricsSourceKind.Embedded)
+        {
+            await _settings.UpdateAsync(settings =>
+            {
+                settings.SelectedLyricSources[track.Path] = "Embedded";
+                settings.SelectedLyricFiles.Remove(track.Path);
+                settings.SelectedOnlineLyrics.Remove(track.Path);
+            }, _lifetime.Token);
+        }
         ApplyLyricsDocument(document, track);
     }
 
@@ -5043,6 +5641,11 @@ public sealed class MainViewModel : ObservableObject
     {
         if (CurrentTrack is not { } track) return;
         var document = await _lyricsDocuments.ChooseAsync(track, path, _lifetime.Token);
+        await _settings.UpdateAsync(settings =>
+        {
+            settings.SelectedLyricSources[track.Path] = "LocalFile";
+            settings.SelectedOnlineLyrics.Remove(track.Path);
+        }, _lifetime.Token);
         await LoadLyricsAsync(track);
         ApplyLyricsDocument(document, track);
     }
@@ -5058,11 +5661,13 @@ public sealed class MainViewModel : ObservableObject
     {
         if (CurrentTrack is not { } track) return;
         var document = await _lyricsDocuments.SaveAsync(track, LyricsEditorText, CurrentLyricsDocument, _lifetime.Token);
-        var updated = track with { Lyrics = LyricsEditorText };
-        if (updated.Id > 0) await _repository.UpsertAsync(updated, _lifetime.Token);
-        CurrentTrack = updated;
-        await LoadLyricsAsync(updated);
-        ApplyLyricsDocument(document, updated);
+        await _settings.UpdateAsync(settings =>
+        {
+            settings.SelectedLyricSources[track.Path] = "LocalFile";
+            settings.SelectedOnlineLyrics.Remove(track.Path);
+        }, _lifetime.Token);
+        await LoadLyricsAsync(track);
+        ApplyLyricsDocument(document, track);
         LyricsStatus = "Lyrics saved";
     }
 
@@ -5070,10 +5675,15 @@ public sealed class MainViewModel : ObservableObject
     {
         if (CurrentTrack is not { } track || CurrentLyricsDocument is not { CanEdit: true } document) return;
         await _lyricsDocuments.RemoveAsync(track, document, _lifetime.Token);
-        var updated = track with { Lyrics = string.Empty };
-        if (updated.Id > 0) await _repository.UpsertAsync(updated, _lifetime.Token);
-        CurrentTrack = updated;
-        await LoadLyricsAsync(updated);
+        await _settings.UpdateAsync(settings =>
+        {
+            if (settings.SelectedLyricSources.TryGetValue(track.Path, out var selected)
+                && string.Equals(selected, "LocalFile", StringComparison.Ordinal))
+            {
+                settings.SelectedLyricSources.Remove(track.Path);
+            }
+        }, _lifetime.Token);
+        await LoadLyricsAsync(track);
         LyricsStatus = "Local lyric file removed";
     }
 
@@ -5091,106 +5701,17 @@ public sealed class MainViewModel : ObservableObject
         ActiveLyric = active.Text;
     }
 
-    private void AudioOnStateChanged(object? sender, PlaybackSnapshot snapshot)
-    {
-        var version = Interlocked.Increment(ref _playbackPresentationVersion);
-        var trackPath = snapshot.Track?.Path;
-        if (_lastLoggedPlaybackState != snapshot.State
-            || !string.Equals(_lastLoggedTrackPath, trackPath, StringComparison.OrdinalIgnoreCase)
-            || !string.Equals(_lastLoggedAudioError, snapshot.Error, StringComparison.Ordinal))
-        {
-            _lastLoggedPlaybackState = snapshot.State;
-            _lastLoggedTrackPath = trackPath;
-            _lastLoggedAudioError = snapshot.Error;
-            _applicationLog.Write(
-                string.IsNullOrWhiteSpace(snapshot.Error)
-                    ? ApplicationLogLevel.Information
-                    : ApplicationLogLevel.Error,
-                "audio",
-                "state-changed",
-                new Dictionary<string, object?>
-                {
-                    ["state"] = snapshot.State.ToString(),
-                    ["track"] = trackPath,
-                    ["error"] = snapshot.Error
-                });
-        }
-        RunOnUi(() =>
-        {
-            if (version != Volatile.Read(ref _playbackPresentationVersion)) return;
-            var track = snapshot.Track;
-            if (track is not null
-                && snapshot.Diagnostics?.SourceFormat is { } sourceFormat)
-            {
-                // Existing database rows may predate a decoder metadata fix.
-                // Enrich only this in-memory presentation from the decoder's
-                // authoritative source format; never rewrite the user's files
-                // or library record during playback.
-                track = track with
-                {
-                    SampleRate = track.SampleRate > 0
-                        ? track.SampleRate
-                        : sourceFormat.SampleRate,
-                    BitsPerSample = track.BitsPerSample > 0
-                        ? track.BitsPerSample
-                        : sourceFormat.BitsPerSample,
-                    Channels = track.Channels > 0
-                        ? track.Channels
-                        : sourceFormat.Channels
-                };
-            }
-            if (track is not null && _resolvedArtwork.TryGet(track.Path, out var artwork) && artwork is not null) track = track with { ArtworkPath = artwork };
-            CurrentTrack = track;
-            PlayGlyph = snapshot.State == PlaybackState.Playing ? "Ⅱ" : "▶";
-            DurationSeconds = snapshot.Duration.TotalSeconds;
-            DurationText = FormatTime(snapshot.Duration);
-            if (!_isUserSeeking) ApplyPlaybackPosition(snapshot.Position);
-            if (!string.IsNullOrWhiteSpace(snapshot.Error)) StatusText = snapshot.Error;
-            Raise(nameof(OutputProbe)); Raise(nameof(HasAudioDiagnostics)); Raise(nameof(DiagnosticHeadline)); Raise(nameof(DiagnosticMode)); Raise(nameof(DiagnosticSource)); Raise(nameof(DiagnosticOutput)); Raise(nameof(DiagnosticDecoder)); Raise(nameof(DiagnosticBuffer)); Raise(nameof(DiagnosticEndpoint)); Raise(nameof(DiagnosticTiming)); Raise(nameof(DiagnosticReason));
-            _systemMedia.Update(snapshot with { Track = track }, HasPreviousTrack(), HasNextTrack());
-            if (CurrentView == "Now Playing") { ViewSubtitle = CurrentArtist; Raise(nameof(ViewTitle)); }
-        });
-    }
+    private void AudioOnStateChanged(object? sender, PlaybackSnapshot snapshot) =>
+        _playback.HandleStateChanged(snapshot);
 
-    private void AudioOnTrackTransitioned(object? sender, TrackTransitionedEventArgs e) => _ = HandleTrackTransitionedAsync(e);
-    private async Task HandleTrackTransitionedAsync(TrackTransitionedEventArgs e)
-    {
-        _sleepTimer.NotifyTrackEnded(); _queue.Advance();
-        _playbackFailures.TryRemove(e.Current.Path, out _);
-        RecordQueueHistory(e.Current);
-        ApplyTrackPlaybackSettings(e.Current);
-        await _audio.SetPlaybackOptionsAsync(CurrentPlaybackOptions(e.Current), _lifetime.Token);
-        if (e.Current.Id > 0) await _repository.RecordPlayAsync(e.Current.Id, _lifetime.Token);
-        var artwork = await ResolveArtworkAsync(e.Current, _lifetime.Token);
-        await LoadBookmarksAsync(e.Current);
-        await LoadLyricsAsync(e.Current);
-        RunOnUi(() => { if (CurrentTrack?.Path.Equals(e.Current.Path, StringComparison.OrdinalIgnoreCase) == true && artwork is not null) CurrentTrack = e.Current with { ArtworkPath = artwork }; });
-        await _audio.QueueNextAsync(PeekUpcomingTrack(), _lifetime.Token);
-    }
+    private void AudioOnTrackTransitioned(object? sender, TrackTransitionedEventArgs e) =>
+        _playback.EnqueueTrackTransitioned(e);
 
-    private void AudioOnPlaybackEnded(object? sender, EventArgs e) => _ = HandlePlaybackEndedAsync();
-    private async Task HandlePlaybackEndedAsync()
-    {
-        _sleepTimer.NotifyTrackEnded();
-        if (StopAfterCurrent || StopAfterQueue && !HasAutomaticQueueSuccessor())
-        {
-            var completedMode = StopModeText;
-            StopAfterCurrent = false;
-            StopAfterQueue = false;
-            await _settings.UpdateAsync(settings =>
-            {
-                settings.StopAfterCurrent = false;
-                settings.StopAfterQueue = false;
-            }, _lifetime.Token);
-            await _audio.StopAsync(_lifetime.Token);
-            ShowNotice(
-                $"{completedMode} completed",
-                ToastSeverity.Success);
-            return;
-        }
-        var next = _queue.Advance();
-        if (next is not null) await ChangeTrackAsync(next);
-    }
+    private void AudioOnPlaybackEnded(object? sender, EventArgs e) =>
+        _playback.EnqueuePlaybackEnded();
+
+    private void SleepTimerOnExpired(object? sender, EventArgs e) =>
+        _playback.RequestStop("sleep-timer");
 
     private void AudioOnOutputDevicesChanged(
         object? sender,
@@ -5205,51 +5726,26 @@ public sealed class MainViewModel : ObservableObject
                 ["kind"] = e.Kind.ToString(),
                 ["detail"] = e.Detail
             });
-        RunOnUi(() => _ = RefreshOutputDevicesAsync());
-    }
-
-    private Track? PeekUpcomingTrack()
-    {
-        if (StopAfterCurrent || StopAfterQueue && !HasAutomaticQueueSuccessor()) return null;
-        if (_queue.PlaybackOrder.Count > 1) return _queue.PlaybackOrder[1].Track;
-        if (_queue.Shuffle || _queue.Items.Count == 0) return null;
-        return _queue.RepeatMode == RepeatMode.All ? _queue.Items[0].Track : null;
+        _ = _tasks.RunLatest(
+            "output-devices",
+            "audio",
+            "refresh-output-devices",
+            ct => _ui.InvokeAsync(() => RefreshOutputDevicesAsync(ct), ct).Unwrap());
     }
 
     private bool HasAutomaticQueueSuccessor()
     {
         if (_queue.Items.Count == 0) return false;
-        if (_queue.Shuffle) return _queue.ShuffleUpcomingPaths.Count > 0;
-        return _queue.CurrentIndex + 1 < _queue.Items.Count;
+        return _queue.UpcomingCount > 0;
     }
 
-    private void QueueOnChanged(object? sender, EventArgs e) => RunOnUi(() =>
+    private void QueueOnChanged(object? sender, QueueChangedEventArgs e) => RunOnUi(() =>
     {
-        var playbackOrder = _queue.PlaybackOrder;
-        var playbackIndexes = playbackOrder
-            .Select((item, index) => (item.Id, index))
-            .GroupBy(pair => pair.Id)
-            .ToDictionary(group => group.Key, group => group.Min(pair => pair.index));
-        var timeline = _queue.TimelineOrder;
-        Replace(Queue, timeline.Select((item, index) =>
-        {
-            var artwork = ExistingArtwork(item.Track);
-            if (artwork is null && _resolvedArtwork.TryGet(item.Track.Path, out var cached)) artwork = cached;
-            _playbackFailures.TryGetValue(item.Track.Path, out var failure);
-            var playbackIndex = playbackIndexes.GetValueOrDefault(item.Id, -1);
-            return new QueueEntryViewModel(
-                item,
-                artwork,
-                index,
-                playbackIndex,
-                playbackIndex < 0,
-                playbackIndex == 1,
-                failure);
-        }));
+        if (!_restoringSession) _ = _playback.RefreshQueuedTransitionAsync();
+        _queueController.Reconcile(e);
         Raise(nameof(HasQueue));
         Raise(nameof(IsShuffleEnabled)); Raise(nameof(ShuffleText)); Raise(nameof(IsRepeatEnabled)); Raise(nameof(IsRepeatOne)); Raise(nameof(RepeatText));
-        _systemMedia.Update(_audio.Snapshot, HasPreviousTrack(), HasNextTrack());
-        StartQueueArtworkResolution();
+        _playback.SyncMediaForQueueChange();
         if (!_restoringSession) ScheduleSessionSave();
     });
 
@@ -5265,15 +5761,16 @@ public sealed class MainViewModel : ObservableObject
         }
         if (session.QueuePaths.Count == 0) return;
         var byPath = FindSessionTracks(_allTracks, session.QueuePaths, session.QueueHistoryPaths);
-        var restored = session.QueuePaths.Where(byPath.ContainsKey).Select(x => byPath[x]).ToArray();
-        if (restored.Length == 0) return;
+        var restored = PlaybackSessionRestorePlan.Build(session, byPath);
+        if (restored.Tracks.Count == 0) return;
         _restoringSession = true;
         try
         {
             _queue.Shuffle = session.Shuffle;
             _queue.RepeatMode = session.RepeatMode;
-            _queue.Replace(restored, Math.Clamp(session.CurrentIndex, 0, restored.Length - 1));
-            _queue.RestoreShuffleUpcoming(session.ShuffleUpcomingPaths);
+            _queue.Replace(restored.Tracks, restored.CurrentIndex);
+            if (restored.UpcomingIndices is { } indices) _queue.RestoreShuffleUpcomingIndices(indices);
+            else if (session.ShuffleUpcomingPaths is { } legacyDeck) _queue.RestoreShuffleUpcoming(legacyDeck);
             Replace(QueueHistory, session.QueueHistoryPaths
                 .Where(byPath.ContainsKey)
                 .Select(path => new QueueHistoryEntryViewModel(byPath[path], DateTimeOffset.UtcNow))
@@ -5286,10 +5783,11 @@ public sealed class MainViewModel : ObservableObject
             await _audio.SetPlaybackOptionsAsync(CurrentPlaybackOptions(track), _lifetime.Token);
             // Restore the track and position as paused. Audio output always
             // waits for an explicit play action after launch.
+            track = _playback.BindLoadedOccurrence(track);
             await _audio.LoadAsync(track, _lifetime.Token);
-            if (session.PositionSeconds > 0 && session.PositionSeconds < track.Duration.TotalSeconds)
-                await _audio.SeekAsync(TimeSpan.FromSeconds(session.PositionSeconds), _lifetime.Token);
-            await _audio.QueueNextAsync(PeekUpcomingTrack(), _lifetime.Token);
+            if (restored.PositionSeconds > 0)
+                await _audio.SeekAsync(TimeSpan.FromSeconds(restored.PositionSeconds), _lifetime.Token);
+            await _playback.RefreshQueuedTransitionAsync(force: true, _lifetime.Token);
             await LoadBookmarksAsync(track);
             await LoadLyricsAsync(track);
         }
@@ -5314,44 +5812,61 @@ public sealed class MainViewModel : ObservableObject
 
     private void ScheduleSessionSave()
     {
-        _sessionSaveCancellation?.Cancel();
-        _sessionSaveCancellation?.Dispose();
-        _sessionSaveCancellation = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
-        var token = _sessionSaveCancellation.Token;
-        _ = Task.Run(async () =>
-        {
-            try { await Task.Delay(500, token); await SaveSessionAsync(token); }
-            catch (OperationCanceledException) { }
-        }, token);
+        _ = _tasks.RunLatest(
+            "session-save",
+            "session",
+            "save",
+            async token =>
+            {
+                await Task.Delay(500, token);
+                await SaveSessionAsync(token);
+            },
+            useThreadPool: true);
     }
 
-    private Task SaveSessionAsync(CancellationToken cancellationToken)
+    private async Task SaveSessionAsync(CancellationToken cancellationToken)
+    {
+        var session = await _ui.InvokeAsync(CaptureSessionSnapshot, cancellationToken);
+        await _settings.UpdateAsync(settings =>
+        {
+            settings.PlaybackSession.QueuePaths = session.QueuePaths;
+            settings.PlaybackSession.CurrentIndex = session.CurrentIndex;
+            settings.PlaybackSession.PositionSeconds = session.PositionSeconds;
+            settings.PlaybackSession.WasPlaying = session.WasPlaying;
+            settings.PlaybackSession.Shuffle = session.Shuffle;
+            settings.PlaybackSession.RepeatMode = session.RepeatMode;
+            settings.PlaybackSession.ShuffleUpcomingPaths = session.ShuffleUpcomingPaths;
+            settings.PlaybackSession.ShuffleUpcomingIndices = session.ShuffleUpcomingIndices;
+            settings.PlaybackSession.QueueHistoryPaths = session.QueueHistoryPaths;
+            settings.PlaybackSession.LastView = session.LastView;
+        }, cancellationToken);
+    }
+
+    private SessionSnapshot CaptureSessionSnapshot()
     {
         var paths = _queue.Items.Select(x => x.Track.Path).ToList();
         var index = Math.Max(0, _queue.CurrentIndex);
         var snapshot = _audio.Snapshot;
-        var position = CurrentSessionPositionSeconds(
-            _queue.Current?.Path,
-            snapshot.Track?.Path,
-            snapshot.Position);
+        var position = _playback.IsAudibleOccurrence(_queue.CurrentEntry, snapshot.Track)
+            ? CurrentSessionPositionSeconds(_queue.Current?.Path, snapshot.Track?.Path, snapshot.Position) : 0;
         var playing = snapshot.State == PlaybackState.Playing;
         var shuffle = _queue.Shuffle;
         var repeat = _queue.RepeatMode;
-        var shuffleUpcoming = _queue.ShuffleUpcomingPaths.ToList();
+        var shuffleIndices = shuffle ? _queue.ShuffleUpcomingIndices.ToList() : null;
+        var shuffleUpcoming = shuffleIndices?.Select(i => paths[i]).ToList() ?? []; // path-only legacy readers
         var historyPaths = QueueHistory.Select(item => item.Track.Path).Take(50).ToList();
         var view = CurrentView;
-        return _settings.UpdateAsync(settings =>
-        {
-            settings.PlaybackSession.QueuePaths = paths;
-            settings.PlaybackSession.CurrentIndex = index;
-            settings.PlaybackSession.PositionSeconds = position;
-            settings.PlaybackSession.WasPlaying = playing;
-            settings.PlaybackSession.Shuffle = shuffle;
-            settings.PlaybackSession.RepeatMode = repeat;
-            settings.PlaybackSession.ShuffleUpcomingPaths = shuffleUpcoming;
-            settings.PlaybackSession.QueueHistoryPaths = historyPaths;
-            settings.PlaybackSession.LastView = view;
-        }, cancellationToken);
+        return new SessionSnapshot(
+            paths,
+            index,
+            position,
+            playing,
+            shuffle,
+            repeat,
+            shuffleUpcoming,
+            shuffleIndices,
+            historyPaths,
+            view);
     }
 
     internal static double CurrentSessionPositionSeconds(
@@ -5382,68 +5897,8 @@ public sealed class MainViewModel : ObservableObject
         });
     }
 
-    private void StartQueueArtworkResolution()
-    {
-        _queueArtworkCancellation?.Cancel();
-        _queueArtworkCancellation?.Dispose();
-        _queueArtworkCancellation = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
-        var token = _queueArtworkCancellation.Token;
-        var groups = Queue.Where(x => x.ArtworkPath is null).GroupBy(x => QueueArtworkKey(x.Track), StringComparer.OrdinalIgnoreCase).Select(x => x.ToArray()).ToArray();
-        if (groups.Length > 0) _ = ResolveQueueArtworkAsync(groups, token);
-    }
-
-    private async Task ResolveQueueArtworkAsync(IReadOnlyList<QueueEntryViewModel[]> groups, CancellationToken cancellationToken)
-    {
-        try
-        {
-            await Parallel.ForEachAsync(groups, new ParallelOptions { MaxDegreeOfParallelism = 4, CancellationToken = cancellationToken }, async (entries, ct) =>
-            {
-                try
-                {
-                    string? artwork = null;
-                    foreach (var entry in entries)
-                    {
-                        artwork = await ResolveArtworkAsync(entry.Track, ct);
-                        if (artwork is not null) break;
-                    }
-                    if (artwork is not null)
-                        _artworkUpdates.Enqueue(
-                            () => { foreach (var entry in entries) entry.ArtworkPath = artwork; },
-                            ct);
-                }
-                catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
-                catch (Exception exception)
-                {
-                    _applicationLog.Write(
-                        ApplicationLogLevel.Warning,
-                        "artwork",
-                        "queue-resolution-item-failed",
-                        new Dictionary<string, object?> { ["track"] = entries.FirstOrDefault()?.Track.Path },
-                        exception);
-                }
-            });
-        }
-        catch (OperationCanceledException) { }
-        catch (Exception exception)
-        {
-            RunOnUi(() => StatusText = "Queue artwork could not be fully resolved · " + exception.GetBaseException().Message);
-            _applicationLog.Write(
-                ApplicationLogLevel.Warning,
-                "artwork",
-                "queue-resolution-failed",
-                exception: exception);
-        }
-    }
-
-    private static string QueueArtworkKey(Track track)
-    {
-        if (string.IsNullOrWhiteSpace(track.Album)) return track.Path;
-        var artist = string.IsNullOrWhiteSpace(track.AlbumArtist) ? track.DisplayArtist : track.AlbumArtist;
-        return artist + "\0" + track.DisplayAlbum;
-    }
-
-    private bool HasPreviousTrack() => _queue.CurrentIndex > 0 || (_queue.RepeatMode == RepeatMode.All && _queue.Items.Count > 1);
-    private bool HasNextTrack() => _queue.PlaybackOrder.Count > 1 || (_queue.RepeatMode == RepeatMode.All && _queue.Items.Count > 1);
+    private bool HasPreviousTrack() => _queue.HasPrevious;
+    private bool HasNextTrack() => _queue.HasNext;
     private void ShortcutsOnActionInvoked(object? sender, string action) => RunOnUi(() => ExecuteShortcut(action));
     private void SystemMediaOnCommandReceived(object? sender, MediaTransportCommandEventArgs e) => RunOnUi(() =>
     {
@@ -5454,7 +5909,7 @@ public sealed class MainViewModel : ObservableObject
             case MediaTransportCommand.Stop: ExecuteShortcut(ShortcutActions.Stop); break;
             case MediaTransportCommand.Next: ExecuteShortcut(ShortcutActions.Next); break;
             case MediaTransportCommand.Previous: ExecuteShortcut(ShortcutActions.Previous); break;
-            case MediaTransportCommand.Seek when e.Position.HasValue: _ = SeekAsync(e.Position.Value.TotalSeconds); break;
+            case MediaTransportCommand.Seek when e.Position.HasValue: _playback.RequestSeek(e.Position.Value.TotalSeconds, "smtc-seek"); break;
         }
     });
 
@@ -5555,66 +6010,69 @@ public sealed class MainViewModel : ObservableObject
 
     private void QueueVolumeUpdate(double volume)
     {
-        _volumeCancellation?.Cancel();
-        _volumeCancellation?.Dispose();
-        _volumeCancellation = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
-        _ = ApplyVolumeAsync(volume, _volumeCancellation.Token);
+        _ = _tasks.RunLatest(
+            "volume",
+            "audio",
+            "apply-volume",
+            token => ApplyVolumeAsync(volume, token));
     }
 
     private async Task ApplyVolumeAsync(double volume, CancellationToken cancellationToken)
     {
-        try
-        {
-            await _audio.SetVolumeAsync(volume, cancellationToken);
-            await Task.Delay(250, cancellationToken);
-            await _settings.UpdateAsync(x => x.Volume = volume, cancellationToken);
-        }
-        catch (OperationCanceledException) { }
-        catch (Exception exception) { RunOnUi(() => StatusText = exception.Message); }
+        await _audio.SetVolumeAsync(volume, cancellationToken);
+        await Task.Delay(250, cancellationToken);
+        await _settings.UpdateAsync(x => x.Volume = volume, cancellationToken);
     }
 
     private void DebounceSearch()
     {
-        _searchCancellation?.Cancel(); _searchCancellation?.Dispose();
-        _searchCancellation = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
-        var token = _searchCancellation.Token;
-        _ = Task.Run(async () => { try { await Task.Delay(220, token); await RefreshLibraryAsync(SearchText, token); } catch (OperationCanceledException) { } }, token);
+        var query = SearchText;
+        _ = _tasks.RunLatest(
+            "search",
+            "library",
+            "debounced-search",
+            async token =>
+            {
+                await Task.Delay(220, token);
+                await RefreshLibraryAsync(query, token);
+            },
+            useThreadPool: true);
     }
 
     private void DebounceQuickFilter()
     {
-        _quickFilterCancellation?.Cancel();
-        _quickFilterCancellation?.Dispose();
-        _quickFilterCancellation = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
-        var token = _quickFilterCancellation.Token;
-        _ = Task.Run(async () =>
-        {
-            try
+        _ = _tasks.RunLatest(
+            "quick-filter",
+            "library",
+            "debounced-quick-filter",
+            async token =>
             {
                 await Task.Delay(160, token);
                 token.ThrowIfCancellationRequested();
-                RunOnUi(() =>
+                await _ui.InvokeAsync(() =>
                 {
                     if (!token.IsCancellationRequested && IsLibraryReady)
                         ApplyViewPresentationSettings();
-                });
-            }
-            catch (OperationCanceledException) { }
-        }, token);
+                }, token);
+            },
+            useThreadPool: true);
     }
 
     private void RememberSearch(string? query)
     {
         if (string.IsNullOrWhiteSpace(query) || query.Trim().Length < 2) return;
         var normalized = query.Trim();
-        _ = _settings.UpdateAsync(settings =>
+        PersistSettings(settings =>
         {
             settings.SearchHistory.RemoveAll(item => item.Equals(normalized, StringComparison.OrdinalIgnoreCase));
             settings.SearchHistory.Insert(0, normalized);
             if (settings.SearchHistory.Count > 50) settings.SearchHistory.RemoveRange(50, settings.SearchHistory.Count - 50);
+        }, nameof(SearchHistory));
+        RunOnUi(() =>
+        {
+            Raise(nameof(SearchHistory));
+            Raise(nameof(SearchSuggestions));
         });
-        Raise(nameof(SearchHistory));
-        Raise(nameof(SearchSuggestions));
     }
 
     private static string FormatTime(TimeSpan time) => time.ToString(time.TotalHours >= 1 ? @"h\:mm\:ss" : @"m\:ss");
@@ -5633,7 +6091,10 @@ public sealed class MainViewModel : ObservableObject
             throw new InvalidOperationException($"{target.GetType().Name} does not support range replacement.");
         range.ReplaceRange(source);
     }
-    private static void RunOnUi(Action action) { if (Application.Current.Dispatcher.CheckAccess()) action(); else Application.Current.Dispatcher.BeginInvoke(action); }
+    private void PersistSettings(Action<AppSettings> update, string settingName) =>
+        _ = _tasks.PersistSettings(_settings, update, settingName);
+
+    private void RunOnUi(Action action) => _ui.Post(action);
 
     internal void ReportLibraryInitializationFailure(Exception exception) =>
         RunOnUi(() => StatusText = "Library could not be loaded · " + exception.GetBaseException().Message);
@@ -5644,16 +6105,44 @@ public sealed class MainViewModel : ObservableObject
         return InitializeLibraryAsync();
     }
 
-    public Task ShutdownAsync() =>
-        _shutdownTask ??= ShutdownCoreAsync();
+    public Task ShutdownAsync()
+    {
+        lock (_shutdownGate)
+            return _shutdownTask ??= ShutdownCoreAsync();
+    }
 
     private async Task ShutdownCoreAsync()
     {
-        _sessionSaveCancellation?.Cancel();
-        _quickFilterCancellation?.Cancel();
-        _libraryChangeCancellation?.Cancel();
+        _tasks.BeginShutdown();
+        _playback.BeginShutdown();
+        _scheduledScanTimer.Stop();
+        _noticeTimer.Stop();
+        _scheduledScanTimer.Tick -= ScheduledScanTimerOnTick;
+        _noticeTimer.Tick -= NoticeTimerOnTick;
+        _scanner.StopWatching();
+        _scanner.ArtworkChanged -= ScannerOnArtworkChanged;
+        _scanner.ProgressChanged -= ScannerOnProgressChanged;
+        _scanner.FailureOccurred -= ScannerOnFailureOccurred;
+        _scanner.SourceStatusesChanged -= ScannerOnSourceStatusesChanged;
+        _scanner.FilesChanged -= ScannerOnFilesChanged;
+        _audio.StateChanged -= AudioOnStateChanged;
+        _audio.TrackTransitioned -= AudioOnTrackTransitioned;
+        _audio.PlaybackEnded -= AudioOnPlaybackEnded;
+        _audio.OutputDevicesChanged -= AudioOnOutputDevicesChanged;
+        _queue.QueueChanged -= QueueOnChanged;
+        _queueController.Shutdown();
+        _isShuttingDown = true;
+        UpdateSpectrumRenderingDemand();
+        RefreshWaveformSeekBar();
+        SystemParameters.StaticPropertyChanged -= SystemParametersOnStaticPropertyChanged;
+        _sleepTimer.Expired -= SleepTimerOnExpired;
+        _shortcuts.ActionInvoked -= ShortcutsOnActionInvoked;
+        _systemMedia.CommandReceived -= SystemMediaOnCommandReceived;
+
+        _tasks.CancelAllSlots();
         _replayGainAnalysisCancellation?.Cancel();
         _artworkReconciliationCancellation?.Cancel();
+        _artworkCancellation?.Cancel();
         _scanner.Cancel();
         var activeScan = _activeScanTask;
         if (activeScan is not null)
@@ -5679,6 +6168,11 @@ public sealed class MainViewModel : ObservableObject
                 "artwork-repair-cancel-timeout",
                 exception: exception);
         }
+
+        await _playback.WaitForActiveTransitionsAsync(TimeSpan.FromSeconds(5));
+        await _tasks.WaitForPendingAsync(TimeSpan.FromSeconds(5));
+        await _tasks.WaitForSettingsWritesAsync(TimeSpan.FromSeconds(5));
+
         await SaveSessionAsync(CancellationToken.None);
         await _settings.UpdateAsync(
             settings =>
@@ -5690,22 +6184,146 @@ public sealed class MainViewModel : ObservableObject
             },
             CancellationToken.None);
         await _settings.SaveAsync(CancellationToken.None);
-        _scheduledScanTimer.Stop();
-        _lifetime.Cancel(); _searchCancellation?.Cancel(); _artworkCancellation?.Cancel(); _queueArtworkCancellation?.Cancel(); _volumeCancellation?.Cancel(); _scanner.StopWatching();
-        _scanner.ArtworkChanged -= ScannerOnArtworkChanged;
-        _scanner.ProgressChanged -= ScannerOnProgressChanged;
-        _scanner.FailureOccurred -= ScannerOnFailureOccurred;
-        _scanner.SourceStatusesChanged -= ScannerOnSourceStatusesChanged;
-        _scanner.FilesChanged -= ScannerOnFilesChanged;
-        _audio.StateChanged -= AudioOnStateChanged;
-        _audio.TrackTransitioned -= AudioOnTrackTransitioned;
-        _audio.PlaybackEnded -= AudioOnPlaybackEnded;
-        _audio.OutputDevicesChanged -= AudioOnOutputDevicesChanged;
-        _shortcuts.ActionInvoked -= ShortcutsOnActionInvoked; _systemMedia.CommandReceived -= SystemMediaOnCommandReceived;
+        _lifetime.Cancel();
         await _scanner.DisposeAsync();
-        _searchCancellation?.Dispose(); _artworkCancellation?.Dispose(); _artworkReconciliationCancellation?.Dispose(); _queueArtworkCancellation?.Dispose(); _sessionSaveCancellation?.Dispose(); _volumeCancellation?.Dispose(); _libraryChangeCancellation?.Dispose(); _replayGainAnalysisCancellation?.Dispose(); _lifetime.Dispose();
+        _tasks.Dispose();
+        _playback.Dispose();
+        _artworkCancellation?.Dispose();
+        _artworkReconciliationCancellation?.Dispose();
+        _replayGainAnalysisCancellation?.Dispose();
+        _lifetime.Dispose();
         _applicationLog.Write(ApplicationLogLevel.Information, "shutdown", "state-flushed");
     }
+
+    private sealed class PlaybackHostAdapter(MainViewModel owner) : IPlaybackLifecycleHost
+    {
+        public Track? CurrentTrack => owner.CurrentTrack;
+        public bool IsUserSeeking => owner._isUserSeeking;
+        public string CurrentView => owner.CurrentView;
+        public string CurrentArtist => owner.CurrentArtist;
+        public bool StopAfterCurrent => owner.StopAfterCurrent;
+        public bool StopAfterQueue => owner.StopAfterQueue;
+        public string StopModeText => owner.StopModeText;
+        public AudioDiagnostics? LatestDiagnostics
+        {
+            get => owner._latestDiagnostics;
+            set
+            {
+                owner._latestDiagnostics = value;
+                owner._hasPresentedDiagnostics = true;
+            }
+        }
+        public bool HasPreviousTrack() => owner.HasPreviousTrack();
+        public bool HasNextTrack() => owner.HasNextTrack();
+        public bool HasAutomaticQueueSuccessor() => owner.HasAutomaticQueueSuccessor();
+        public bool TryGetResolvedArtwork(string path, out string? artwork) => owner._resolvedArtwork.TryGetKnownPath(path, out artwork);
+        public void SetPresentedTrack(Track? track, bool notifyNowPlayingView)
+        {
+            owner.CurrentTrack = track;
+            if (notifyNowPlayingView)
+            {
+                owner.ViewSubtitle = owner.CurrentArtist;
+                owner.Raise(nameof(ViewTitle));
+            }
+        }
+        public void SetPlaybackPresentation(
+            PlaybackState state,
+            bool durationChanged,
+            TimeSpan duration,
+            bool updatePosition,
+            TimeSpan position,
+            string? error)
+        {
+            owner.PlayGlyph = state == PlaybackState.Playing ? "Ⅱ" : "▶";
+            var previousState = owner._playbackState;
+            owner._playbackState = state;
+            if (previousState != state)
+            {
+                owner.Raise(nameof(IsPlaybackPlaying));
+                owner.Raise(nameof(IsPlaybackPaused));
+            }
+            var diagnostics = LatestDiagnostics;
+            var track = owner.CurrentTrack;
+            owner._isAudioSupportedForSpectrum = track is not null
+                && !IsDsdTrack(track)
+                && !string.Equals(diagnostics?.SourceFormat?.Encoding, "Dsd", StringComparison.OrdinalIgnoreCase);
+            owner.UpdateSpectrumRenderingDemand();
+            if (durationChanged)
+            {
+                owner.DurationSeconds = duration.TotalSeconds;
+                owner.DurationText = FormatTime(duration);
+            }
+            if (updatePosition)
+                owner.ApplyPlaybackPosition(position);
+            if (!string.IsNullOrWhiteSpace(error))
+                owner.StatusText = error;
+        }
+        public void ClearStopModes()
+        {
+            owner.StopAfterCurrent = false;
+            owner.StopAfterQueue = false;
+        }
+        public void ClearPlaybackFailure(string path)
+        {
+            if (owner._playbackFailures.TryRemove(path, out _))
+                owner.RunOnUi(() => owner._queueController.UpdateFailureForPath(path));
+        }
+        public void RecordPlaybackFailure(string path, string message)
+        {
+            owner._playbackFailures[path] = message;
+            owner.RunOnUi(() => owner._queueController.UpdateFailureForPath(path));
+        }
+        public void RefreshQueueView()
+        {
+            owner.RunOnUi(() =>
+            {
+                foreach (var path in owner._playbackFailures.Keys)
+                    owner._queueController.UpdateFailureForPath(path);
+            });
+        }
+        public void RecordQueueHistory(Track track) => owner.RecordQueueHistory(track);
+        public void ApplyTrackPlaybackSettings(Track track) => owner.ApplyTrackPlaybackSettings(track);
+        public AudioPlaybackOptions CurrentPlaybackOptions(Track? track = null) => owner.CurrentPlaybackOptions(track);
+        public Task<string?> ResolveArtworkAsync(Track track, CancellationToken cancellationToken) => owner.ResolveArtworkAsync(track, cancellationToken);
+        public void ApplyTransitionedArtwork(Track track, string artwork)
+        {
+            if (owner.CurrentTrack?.Path.Equals(track.Path, StringComparison.OrdinalIgnoreCase) == true)
+                owner.CurrentTrack = owner.CurrentTrack with { ArtworkPath = artwork };
+        }
+        public Task LoadBookmarksAsync(Track track, CancellationToken cancellationToken, Func<bool>? isStillCurrent = null) =>
+            owner.LoadBookmarksAsync(track, cancellationToken, isStillCurrent);
+        public Task LoadLyricsAsync(Track track, CancellationToken cancellationToken, Func<bool>? isStillCurrent = null) =>
+            owner.LoadLyricsAsync(track, cancellationToken, isStillCurrent);
+        public Task CommitSeekAsync(double seconds) => owner.CommitSeekAsync(seconds);
+        public void ShowNotice(string message, ToastSeverity severity = ToastSeverity.Information) => owner.ShowNotice(message, severity);
+        public void SetStatusText(string text) => owner.StatusText = text;
+        public void RaiseDiagnosticProperties(IReadOnlyList<string> propertyNames)
+        {
+            foreach (var propertyName in propertyNames)
+                owner.Raise(propertyName);
+        }
+        public string GetDiagnosticHeadline(AudioDiagnostics? diagnostics) => FormatDiagnosticHeadline(diagnostics);
+        public string GetDiagnosticMode(AudioDiagnostics? diagnostics) => FormatDiagnosticMode(diagnostics);
+        public string GetDiagnosticSource(AudioDiagnostics? diagnostics) => FormatDiagnosticSource(diagnostics);
+        public string GetDiagnosticOutput(AudioDiagnostics? diagnostics) => FormatDiagnosticOutput(diagnostics);
+        public string GetDiagnosticDecoder(AudioDiagnostics? diagnostics) => FormatDiagnosticDecoder(diagnostics);
+        public string GetDiagnosticBuffer() => owner.DiagnosticBuffer;
+        public string GetDiagnosticEndpoint(AudioDiagnostics? diagnostics) => FormatDiagnosticEndpoint(diagnostics);
+        public string GetDiagnosticTiming(AudioDiagnostics? diagnostics) => FormatDiagnosticTiming(diagnostics);
+        public string GetDiagnosticReason(AudioDiagnostics? diagnostics) => FormatDiagnosticReason(diagnostics);
+    }
+
+    private sealed record SessionSnapshot(
+        List<string> QueuePaths,
+        int CurrentIndex,
+        double PositionSeconds,
+        bool WasPlaying,
+        bool Shuffle,
+        RepeatMode RepeatMode,
+        List<string> ShuffleUpcomingPaths,
+        List<int>? ShuffleUpcomingIndices,
+        List<string> QueueHistoryPaths,
+        string LastView);
 
     private sealed record NavigationEntry(string View, string? CardKind, string? CardKey, bool IsCollectionDetail);
     private sealed record CardSelection(string Kind, string Key);

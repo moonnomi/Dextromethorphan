@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.IO;
 using System.Windows;
+using Dextromethorphan.Infrastructure.Storage;
 
 namespace Dextromethorphan.App;
 
@@ -22,7 +23,7 @@ public partial class ErrorDialog : Window
         string context)
     {
         InitializeComponent();
-        _logs = logs;
+        _logs = ResolveLogsDirectory(logs);
         ContextText = context;
         MessageText = exception.GetBaseException().Message;
         DetailsText = exception.ToString();
@@ -34,6 +35,9 @@ public partial class ErrorDialog : Window
     public string MessageText { get; }
     public string DetailsText { get; }
     public Visibility ContinueVisibility { get; }
+    internal string LogsDirectory => _logs;
+    internal static string ResolveLogsDirectory(string? logs) =>
+        string.IsNullOrWhiteSpace(logs) ? new AppPaths().Logs : logs;
     internal ErrorDialogResult Result { get; private set; } = ErrorDialogResult.Exit;
 
     internal static ErrorDialogResult Show(

@@ -64,6 +64,10 @@ public interface ILibraryRepository
     Task<PlaybackBookmark> CreateBookmarkAsync(long trackId, string name, TimeSpan position, CancellationToken cancellationToken = default);
     Task RenameBookmarkAsync(long bookmarkId, string name, CancellationToken cancellationToken = default);
     Task DeleteBookmarkAsync(long bookmarkId, CancellationToken cancellationToken = default);
+    Task<StoredTrackLyrics?> GetLyricsAsync(string path, CancellationToken cancellationToken = default) =>
+        Task.FromResult<StoredTrackLyrics?>(null);
+    Task UpdateTrackLyricsAsync(string path, string lyrics, LyricsOrigin source, CancellationToken cancellationToken = default) =>
+        Task.CompletedTask;
 }
 
 public interface IPlaylistRepository
@@ -106,6 +110,8 @@ public interface IPlaylistBackupService
 public interface ITrackMetadataReader
 {
     Task<Track> ReadAsync(string path, CancellationToken cancellationToken = default);
+    Task<string?> ReadEmbeddedLyricsAsync(string path, CancellationToken cancellationToken = default) =>
+        Task.FromResult<string?>(null);
 }
 
 public interface IMetadataEditService
@@ -185,16 +191,56 @@ public interface IAudioEngine : IAsyncDisposable
         AudioVisualizationSnapshot.Empty(bandCount);
 }
 
+public enum QueueChangeKind
+{
+    Advance,
+    Previous,
+    Select,
+    Insert,
+    Remove,
+    Move,
+    Replace,
+    Clear,
+    ShuffleChanged,
+    RepeatChanged,
+    TrackUpdated,
+    UndoRedo,
+    Restore
+}
+
+public sealed class QueueChangedEventArgs(
+    QueueChangeKind kind,
+    Guid? previousCurrentId = null,
+    Guid? currentId = null,
+    IReadOnlyCollection<Guid>? affectedIds = null) : EventArgs
+{
+    public QueueChangeKind Kind { get; } = kind;
+    public Guid? PreviousCurrentId { get; } = previousCurrentId;
+    public Guid? CurrentId { get; } = currentId;
+    public IReadOnlyCollection<Guid> AffectedIds { get; } = affectedIds ?? [];
+}
+
 public interface IPlaybackQueue
 {
     IReadOnlyList<QueueEntry> Items { get; }
     IReadOnlyList<QueueEntry> PlaybackOrder { get; }
     IReadOnlyList<QueueEntry> TimelineOrder { get; }
     int CurrentIndex { get; }
+    Guid? CurrentEntryId { get; }
+    QueueEntry? CurrentEntry { get; }
+    int PlaybackCount { get; }
+    int UpcomingCount { get; }
+    bool HasNext { get; }
+    bool HasPrevious { get; }
     RepeatMode RepeatMode { get; set; }
     bool Shuffle { get; set; }
     IReadOnlyList<string> ShuffleUpcomingPaths { get; }
     event EventHandler? Changed;
+    event EventHandler<QueueChangedEventArgs>? QueueChanged;
+    QueueEntry? PeekNextEntry();
+    QueueEntry? PeekSuccessor(bool manual = false);
+    QueueEntry? GetEntry(Guid id);
+    int IndexOf(Guid id);
     void Replace(IEnumerable<Track> tracks, int startIndex = 0);
     void Add(IEnumerable<Track> tracks);
     void InsertAtPlaybackIndex(IEnumerable<Track> tracks, int playbackIndex);
@@ -209,9 +255,11 @@ public interface IPlaybackQueue
     void ReplaceTrack(string path, Track replacement);
     Track? Current { get; }
     Track? Select(Guid id);
-    Track? Advance();
+    Track? Advance(bool manual = false);
     Track? Previous();
     void RestoreShuffleUpcoming(IEnumerable<string> paths);
+    IReadOnlyList<int> ShuffleUpcomingIndices { get; }
+    void RestoreShuffleUpcomingIndices(IEnumerable<int> indices);
     bool Undo();
     bool Redo();
 }
@@ -243,4 +291,18 @@ public interface ISystemMediaTransportService : IDisposable
     string? Error { get; }
     void Attach(nint windowHandle);
     void Update(PlaybackSnapshot snapshot, bool hasPrevious, bool hasNext);
+}
+
+public sealed record WaveformPeaks(
+    float[] Peaks,
+    int BarCount,
+    string CacheKey);
+
+public interface IWaveformService : IDisposable
+{
+    Task<WaveformPeaks?> GetWaveformAsync(
+        Track track,
+        int barCount,
+        CancellationToken cancellationToken = default);
+    void InvalidateCache();
 }

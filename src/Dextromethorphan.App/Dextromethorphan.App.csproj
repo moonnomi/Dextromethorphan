@@ -28,6 +28,11 @@
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
       <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
     </Content>
+    <None Include="..\Dextromethorphan.Infrastructure\runtimes\win-x64\native\dextromethorphan_dst.dll"
+          Link="dextromethorphan_dst.dll"
+          Condition="('$(RuntimeIdentifier)' == '' and '$(Platform)' != 'ARM64') or '$(RuntimeIdentifier)' == 'win-x64'"
+          CopyToOutputDirectory="Never"
+          CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="../Dextromethorphan.Core/Dextromethorphan.Core.csproj" />

@@ -28,6 +28,8 @@ The Folders tab builds a hierarchy from enabled source roots and indexed track p
 
 `tracks_fts` is an FTS5 external-content index synchronized by insert, update, and delete triggers. It indexes title, artist, album, album artist, genre, path, and comment with Unicode tokenization, diacritic folding, and 2/3/4-character prefix indexes. User input is converted into quoted prefix terms instead of being treated as raw FTS syntax.
 
+Prefix a word or quoted phrase with a minus sign to exclude it: `-live` hides live recordings; `-"live cut"` excludes that phrase but keeps “Live session.” Field exclusions work too, such as `artist:muse -title:live`. Use `compilation:true` to include tagged compilations and albums whose album artist is “Various Artists”; `compilation:false` selects the rest. The boolean filters also accept `1`/`0` and `yes`/`no`.
+
 The FTS index is created and rebuilt once when an existing database is first upgraded. Subsequent application starts do not rebuild it.
 
 ## Smart playlists

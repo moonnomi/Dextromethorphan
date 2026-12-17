@@ -23,50 +23,58 @@ public sealed class DsfDopWaveStream : WaveStream
     public DsfDopWaveStream(string path)
     {
         _stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 128 * 1024, FileOptions.SequentialScan);
-        using var reader = new BinaryReader(_stream, Encoding.ASCII, true);
-        Require(reader, "DSD ");
-        var dsdChunkSize = reader.ReadInt64();
-        if (dsdChunkSize < 28) throw Invalid("Invalid DSD header size.");
-        _ = reader.ReadInt64(); // file size
-        _ = reader.ReadInt64(); // metadata offset
-        Require(reader, "fmt ");
-        var formatChunkSize = reader.ReadInt64();
-        if (formatChunkSize < 52) throw Invalid("Invalid DSF format chunk.");
-        _ = reader.ReadInt32(); // format version
-        var formatId = reader.ReadInt32();
-        if (formatId != 0) throw Invalid("DST-compressed DSF is not supported for DoP streaming.");
-        _ = reader.ReadInt32(); // channel type
-        _channels = reader.ReadInt32();
-        var dsdSampleRate = reader.ReadInt32();
-        var bitsPerSample = reader.ReadInt32();
-        var sampleCount = reader.ReadInt64();
-        _blockSize = reader.ReadInt32();
-        _ = reader.ReadInt32(); // reserved
-        if (_channels is < 1 or > 8
-            || dsdSampleRate <= 0
-            || dsdSampleRate % 16 != 0
-            || _blockSize < 2
-            || (_blockSize & 1) != 0
-            || sampleCount <= 0)
-            throw Invalid("The DSF stream has invalid channel, rate, sample-count, or block-size fields.");
-        if (bitsPerSample is not (1 or 8)) throw Invalid("Unsupported DSF bit order.");
-        _reverseBits = bitsPerSample == 8;
-        if (formatChunkSize > 52) _stream.Position += formatChunkSize - 52;
-        Require(reader, "data");
-        var dataChunkSize = reader.ReadInt64();
-        if (dataChunkSize < 12) throw Invalid("Invalid DSF data chunk.");
-        _dataOffset = _stream.Position;
-        _bytesPerChannel = (sampleCount + 7) / 8;
-        var storedBlocks = (_bytesPerChannel + _blockSize - 1) / _blockSize;
-        var requiredDataBytes = checked(
-            storedBlocks * _blockSize * _channels);
-        if (dataChunkSize - 12 < requiredDataBytes
-            || requiredDataBytes > _stream.Length - _dataOffset)
-            throw Invalid("The DSF data chunk is truncated.");
-        WaveFormat = new WaveFormat(dsdSampleRate / 16, 24, _channels);
-        Length = (_bytesPerChannel / 2) * WaveFormat.BlockAlign;
-        _dsdBlock = new byte[checked(_blockSize * _channels)];
-        _dopBlock = new byte[checked((_blockSize / 2) * WaveFormat.BlockAlign)];
+        try
+        {
+            using var reader = new BinaryReader(_stream, Encoding.ASCII, true);
+            Require(reader, "DSD ");
+            var dsdChunkSize = reader.ReadInt64();
+            if (dsdChunkSize < 28) throw Invalid("Invalid DSD header size.");
+            _ = reader.ReadInt64(); // file size
+            _ = reader.ReadInt64(); // metadata offset
+            Require(reader, "fmt ");
+            var formatChunkSize = reader.ReadInt64();
+            if (formatChunkSize < 52) throw Invalid("Invalid DSF format chunk.");
+            _ = reader.ReadInt32(); // format version
+            var formatId = reader.ReadInt32();
+            if (formatId != 0) throw Invalid("DST-compressed DSF is not supported for DoP streaming.");
+            _ = reader.ReadInt32(); // channel type
+            _channels = reader.ReadInt32();
+            var dsdSampleRate = reader.ReadInt32();
+            var bitsPerSample = reader.ReadInt32();
+            var sampleCount = reader.ReadInt64();
+            _blockSize = reader.ReadInt32();
+            _ = reader.ReadInt32(); // reserved
+            if (_channels is < 1 or > 8
+                || dsdSampleRate <= 0
+                || dsdSampleRate % 16 != 0
+                || _blockSize < 2
+                || (_blockSize & 1) != 0
+                || sampleCount <= 0)
+                throw Invalid("The DSF stream has invalid channel, rate, sample-count, or block-size fields.");
+            if (bitsPerSample is not (1 or 8)) throw Invalid("Unsupported DSF bit order.");
+            _reverseBits = bitsPerSample == 8;
+            if (formatChunkSize > 52) _stream.Position += formatChunkSize - 52;
+            Require(reader, "data");
+            var dataChunkSize = reader.ReadInt64();
+            if (dataChunkSize < 12) throw Invalid("Invalid DSF data chunk.");
+            _dataOffset = _stream.Position;
+            _bytesPerChannel = (sampleCount + 7) / 8;
+            var storedBlocks = (_bytesPerChannel + _blockSize - 1) / _blockSize;
+            var requiredDataBytes = checked(
+                storedBlocks * _blockSize * _channels);
+            if (dataChunkSize - 12 < requiredDataBytes
+                || requiredDataBytes > _stream.Length - _dataOffset)
+                throw Invalid("The DSF data chunk is truncated.");
+            WaveFormat = new WaveFormat(dsdSampleRate / 16, 24, _channels);
+            Length = (_bytesPerChannel / 2) * WaveFormat.BlockAlign;
+            _dsdBlock = new byte[checked(_blockSize * _channels)];
+            _dopBlock = new byte[checked((_blockSize / 2) * WaveFormat.BlockAlign)];
+        }
+        catch
+        {
+            _stream.Dispose();
+            throw;
+        }
     }
 
     public override WaveFormat WaveFormat { get; }

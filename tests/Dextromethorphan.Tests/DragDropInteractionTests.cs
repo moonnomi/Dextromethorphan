@@ -1,4 +1,6 @@
+using System.Windows;
 using System.Xml.Linq;
+using Dextromethorphan.App.UI.Views;
 using Dextromethorphan.App.ViewModels;
 using Dextromethorphan.Core.Models;
 
@@ -129,6 +131,24 @@ public sealed class DragDropInteractionTests
         Assert.Contains("CreateMusicCard", previewSource);
         Assert.Contains("MusicCardWidth = 292", previewSource);
         Assert.Contains("MusicCardHeight = 68", previewSource);
+    }
+
+    [Theory]
+    [InlineData(false, DragDropEffects.Copy | DragDropEffects.Move, true, DragDropEffects.None)]
+    [InlineData(true, DragDropEffects.Copy, true, DragDropEffects.Copy)]
+    [InlineData(true, DragDropEffects.Copy | DragDropEffects.Move, true, DragDropEffects.Move)]
+    [InlineData(true, DragDropEffects.Copy | DragDropEffects.Move, false, DragDropEffects.Copy)]
+    [InlineData(true, DragDropEffects.Move, false, DragDropEffects.Move)]
+    [InlineData(true, DragDropEffects.None, true, DragDropEffects.None)]
+    public void TrackListDropEffectRespectsAllowedEffectsForCardAndPlaylistDrags(
+        bool hasTrackPaths,
+        DragDropEffects allowedEffects,
+        bool isPlaylistTarget,
+        DragDropEffects expected)
+    {
+        Assert.Equal(
+            expected,
+            TrackListView.ResolveDropEffect(hasTrackPaths, allowedEffects, isPlaylistTarget));
     }
 
     private static string? Attribute(XElement element, string localName) =>

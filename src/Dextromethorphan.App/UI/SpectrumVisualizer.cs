@@ -6,8 +6,8 @@ using Dextromethorphan.App.ViewModels;
 namespace Dextromethorphan.App.UI;
 
 /// <summary>
-/// A capped, presentation-only spectrum. Its timer exists only while the
-/// visualizer is visible and enabled, keeping the disabled cost at zero.
+/// A capped, presentation-only spectrum. Its timer runs only while the
+/// visualizer has live rendering demand, keeping hidden and idle cost at zero.
 /// </summary>
 public sealed class SpectrumVisualizer : FrameworkElement
 {
@@ -24,9 +24,11 @@ public sealed class SpectrumVisualizer : FrameworkElement
             DispatcherPriority.Background,
             OnFrame,
             Dispatcher);
-        Loaded += (_, _) => UpdateTimer();
-        Unloaded += (_, _) => _timer.Stop();
-        IsVisibleChanged += (_, _) => UpdateTimer();
+        Loaded += (_, _) => OnSurfaceStateChanged();
+        Unloaded += (_, _) => OnSurfaceStateChanged();
+        IsVisibleChanged += (_, _) => OnSurfaceStateChanged();
+        SizeChanged += (_, _) => OnSurfaceStateChanged();
+        DataContextChanged += (_, _) => OnSurfaceStateChanged();
     }
 
     public static readonly DependencyProperty IsActiveProperty =
@@ -42,10 +44,25 @@ public sealed class SpectrumVisualizer : FrameworkElement
         set => SetValue(IsActiveProperty, value);
     }
 
+    internal bool HasDrawableSpace =>
+        (double.IsNaN(Width) || Width > 0)
+        && (double.IsNaN(Height) || Height > 0)
+        && ActualWidth > 0
+        && ActualHeight > 0;
+
+    internal bool IsTimerRunning => _timer.IsEnabled;
+
+    protected override void OnPropertyChanged(DependencyPropertyChangedEventArgs e)
+    {
+        base.OnPropertyChanged(e);
+        if (e.Property == WidthProperty || e.Property == HeightProperty)
+            OnSurfaceStateChanged();
+    }
+
     protected override void OnRender(DrawingContext drawingContext)
     {
         base.OnRender(drawingContext);
-        if (!IsActive || ActualWidth <= 0 || ActualHeight <= 0) return;
+        if (!IsActive || !IsVisible || !HasDrawableSpace) return;
         var accent = TryFindResource("AccentBrush") as Brush ?? Brushes.MediumPurple;
         var muted = TryFindResource("TextMutedBrush") as Brush ?? Brushes.Gray;
         var gap = Math.Clamp(ActualWidth / (BandCount * 4), .75, 2);
@@ -67,12 +84,19 @@ public sealed class SpectrumVisualizer : FrameworkElement
 
     private void OnFrame(object? sender, EventArgs e)
     {
-        if (DataContext is not MainViewModel viewModel)
+        if (!IsLoaded || !IsVisible || !IsActive || !HasDrawableSpace)
         {
-            _bands = Array.Empty<double>();
-            InvalidateVisual();
+            UpdateTimer();
+            ClearStaleBars();
             return;
         }
+
+        if (DataContext is not MainViewModel viewModel)
+        {
+            ClearStaleBars();
+            return;
+        }
+
         _bands = viewModel.GetVisualizationSnapshot(BandCount).Bands;
         InvalidateVisual();
     }
@@ -88,9 +112,32 @@ public sealed class SpectrumVisualizer : FrameworkElement
         visualizer.InvalidateVisual();
     }
 
+    private void OnSurfaceStateChanged()
+    {
+        if (DataContext is MainViewModel viewModel)
+            viewModel.SetSpectrumSurfaceState(IsLoaded, IsVisible, HasDrawableSpace);
+        UpdateTimer();
+    }
+
+    private void ClearStaleBars()
+    {
+        if (_bands.Count == 0) return;
+        _bands = Array.Empty<double>();
+        InvalidateVisual();
+    }
+
     private void UpdateTimer()
     {
-        if (IsLoaded && IsVisible && IsActive) _timer.Start();
-        else _timer.Stop();
+        if (IsLoaded && IsVisible && IsActive && HasDrawableSpace)
+        {
+            if (!_timer.IsEnabled)
+                _timer.Start();
+        }
+        else
+        {
+            if (_timer.IsEnabled)
+                _timer.Stop();
+            ClearStaleBars();
+        }
     }
 }

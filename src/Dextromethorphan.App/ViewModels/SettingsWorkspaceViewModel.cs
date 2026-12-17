@@ -1122,6 +1122,7 @@ public static class SettingsOptionCoverage
         nameof(AppSettings.LyricOffsetsMilliseconds),
         nameof(AppSettings.SelectedLyricFiles),
         nameof(AppSettings.SelectedOnlineLyrics),
+        nameof(AppSettings.SelectedLyricSources),
         nameof(AppSettings.KeyBindings),
         nameof(AppSettings.PlaybackSession)
     };

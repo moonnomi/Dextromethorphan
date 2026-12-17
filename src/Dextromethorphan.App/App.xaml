@@ -11,6 +11,8 @@
             <ui:InverseBooleanToVisibilityConverter x:Key="InverseBoolToVisibility"/>
             <ui:RatingAtLeastConverter x:Key="RatingAtLeast"/>
             <ui:BooleanToGridLengthConverter x:Key="BoolToGridLength"/>
+            <ui:PlaybackGlyphStateConverter x:Key="PlaybackGlyphState"/>
+            <ui:InactiveGlyphToVisibilityConverter x:Key="InactiveGlyphVisibility"/>
             <ResourceDictionary.MergedDictionaries>
                 <ResourceDictionary Source="UI/Styles/Theme.xaml"/>
             </ResourceDictionary.MergedDictionaries>

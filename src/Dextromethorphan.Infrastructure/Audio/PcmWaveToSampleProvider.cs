@@ -25,6 +25,8 @@ internal sealed class PcmWaveToSampleProvider : ISampleProvider
         Guid? extensibleSubFormat = null)
     {
         ArgumentNullException.ThrowIfNull(source);
+        if (source is WaveStream stream && AudioDecoderFactory.IsDsdReader(stream))
+            throw new NotSupportedException("DSD DoP streams cannot be converted to PCM samples.");
         _source = source;
         var format = source.WaveFormat;
         _encoding = ResolveEncoding(format, extensibleSubFormat);

@@ -44,7 +44,12 @@ public partial class SettingsWindow : Window
         new("Version and privacy", "Build, runtime, local paths, licenses, and project link", "About")
     ];
 
-    public SettingsWindow() => InitializeComponent();
+    public SettingsWindow()
+    {
+        InitializeComponent();
+        if (Application.Current is { } application)
+            ThemeManager.ApplyCurrentToWindow(application, this);
+    }
 
     protected override void OnSourceInitialized(EventArgs e)
     {
@@ -155,6 +160,13 @@ public partial class SettingsWindow : Window
         SettingsSearchPopup.IsOpen = results.Length > 0;
     }
 
+    private void SettingsSearchResults_PreviewKeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key != Key.Enter) return;
+        SettingsSearchResult_Click(SettingsSearchResults, e);
+        e.Handled = true;
+    }
+
     private void SettingsSearchResult_Click(object sender, RoutedEventArgs e)
     {
         var result = sender switch
@@ -163,15 +175,26 @@ public partial class SettingsWindow : Window
             _ => SettingsSearchResults.SelectedItem as SettingsSearchEntry
         };
         if (result is null) return;
-        var tab = SettingsTabs.Items.OfType<TabItem>().FirstOrDefault(item =>
-            string.Equals(item.Header?.ToString(), result.TabHeader, StringComparison.Ordinal));
-        if (tab is not null)
-        {
-            SettingsTabs.SelectedItem = tab;
-            tab.Focus();
-        }
+        SelectSettingsTab(result.TabHeader);
         SettingsSearchPopup.IsOpen = false;
     }
+
+    internal bool SelectSettingsTab(string tabHeader)
+    {
+        var tab = SettingsTabs.Items.OfType<TabItem>().FirstOrDefault(item =>
+            string.Equals(StripAccessKey(item.Header?.ToString()), tabHeader, StringComparison.OrdinalIgnoreCase));
+        if (tab is null) return false;
+        SettingsTabs.SelectedItem = tab;
+        tab.Focus();
+        return true;
+    }
+
+    internal static string StripAccessKey(string? header) =>
+        string.IsNullOrEmpty(header)
+            ? string.Empty
+            : header.Replace("__", "\0", StringComparison.Ordinal)
+                .Replace("_", string.Empty, StringComparison.Ordinal)
+                .Replace("\0", "_", StringComparison.Ordinal);
 
     private async void CheckDecoders_Click(
         object sender,

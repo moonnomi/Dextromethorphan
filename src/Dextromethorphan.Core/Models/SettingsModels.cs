@@ -11,6 +11,7 @@ public sealed class AppSettings
     public double BackgroundOpacity { get; set; } = 1;
     public bool AnimationsEnabled { get; set; } = true;
     public bool VisualizerEnabled { get; set; }
+    public bool WaveformSeekBarEnabled { get; set; }
     public bool DebugMode { get; set; }
     public bool AmbienceEnabled { get; set; }
     public bool PlayerArtworkGlow { get; set; }
@@ -70,6 +71,7 @@ public sealed class AppSettings
     public Dictionary<string, int> LyricOffsetsMilliseconds { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     public Dictionary<string, string> SelectedLyricFiles { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     public Dictionary<string, long> SelectedOnlineLyrics { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+    public Dictionary<string, string> SelectedLyricSources { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     public bool OnlineLyricsEnabled { get; set; }
     public List<AudioOutputProfile> OutputProfiles { get; set; } = [new()];
     public string ActiveOutputDeviceId { get; set; } = "default";
@@ -175,7 +177,10 @@ public sealed class PlaybackSessionSettings
 {
     public List<string> QueuePaths { get; set; } = [];
     public List<string> QueueHistoryPaths { get; set; } = [];
-    public List<string> ShuffleUpcomingPaths { get; set; } = [];
+    // Paths support older sessions. Indices identify exact occurrences, including duplicate files.
+    // A missing deck predates persistence; an explicitly empty one is exhausted.
+    public List<string>? ShuffleUpcomingPaths { get; set; }
+    public List<int>? ShuffleUpcomingIndices { get; set; }
     public int CurrentIndex { get; set; }
     public double PositionSeconds { get; set; }
     public bool WasPlaying { get; set; }

@@ -1,5 +1,6 @@
 using System.Globalization;
 using Dextromethorphan.Core.Abstractions;
+using Dextromethorphan.Core.Lyrics;
 using Dextromethorphan.Core.Models;
 
 namespace Dextromethorphan.Infrastructure.Library;
@@ -7,6 +8,22 @@ namespace Dextromethorphan.Infrastructure.Library;
 public sealed class TagLibMetadataReader : ITrackMetadataReader
 {
     public Task<Track> ReadAsync(string path, CancellationToken cancellationToken = default) => Task.Run(() => Read(path), cancellationToken);
+
+    public Task<string?> ReadEmbeddedLyricsAsync(string path, CancellationToken cancellationToken = default) =>
+        Task.Run(() => ReadEmbeddedLyrics(path), cancellationToken);
+
+    private static string? ReadEmbeddedLyrics(string path)
+    {
+        if (string.IsNullOrWhiteSpace(path) || !File.Exists(path)) return null;
+        try
+        {
+            using var file = TagLib.File.Create(path);
+            return BoundEmbeddedLyrics(file.Tag.Lyrics);
+        }
+        catch (TagLib.UnsupportedFormatException) { return ""; }
+        catch (IOException) { return null; }
+        catch (UnauthorizedAccessException) { return null; }
+    }
 
     private static Track Read(string path)
     {
@@ -27,7 +44,7 @@ public sealed class TagLibMetadataReader : ITrackMetadataReader
         var albumArtist = First(tag.AlbumArtists) ?? First(tag.Performers) ?? "";
         var artist = Join(tag.Performers);
         var title = string.IsNullOrWhiteSpace(tag.Title) ? Path.GetFileNameWithoutExtension(path) : tag.Title.Trim();
-        var sidecarLyrics = FindSidecarLyrics(path);
+        var embeddedLyrics = BoundEmbeddedLyrics(tag.Lyrics);
 
         return new Track
         {
@@ -61,7 +78,9 @@ public sealed class TagLibMetadataReader : ITrackMetadataReader
             FileModifiedAt = info.LastWriteTimeUtc,
             FileSize = info.Length,
             Artwork = tag.Pictures.FirstOrDefault()?.Data.Data,
-            Lyrics = sidecarLyrics ?? tag.Lyrics ?? "",
+            Lyrics = embeddedLyrics,
+            LyricsSource = string.IsNullOrWhiteSpace(embeddedLyrics) ? LyricsOrigin.None : LyricsOrigin.Embedded,
+            HasLoadedLyrics = true,
             Chapters = ChapterMetadataReader.Read(
                 file,
                 path,
@@ -76,9 +95,17 @@ public sealed class TagLibMetadataReader : ITrackMetadataReader
         Artist = "Unknown artist",
         Album = "Unknown album",
         Codec = Path.GetExtension(info.Name).TrimStart('.').ToUpperInvariant(),
+        LyricsSource = LyricsOrigin.None,
+        HasLoadedLyrics = true,
         FileModifiedAt = info.LastWriteTimeUtc,
         FileSize = info.Length
     };
+
+    private static string BoundEmbeddedLyrics(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value)) return "";
+        return value.Length <= LrcParser.MaximumContentLength ? value : "";
+    }
 
     private static string Join(IEnumerable<string> values) => string.Join("; ", values.Where(x => !string.IsNullOrWhiteSpace(x)).Select(x => x.Trim()).Distinct(StringComparer.OrdinalIgnoreCase));
     private static string? First(IEnumerable<string> values) => values.FirstOrDefault(x => !string.IsNullOrWhiteSpace(x))?.Trim();
@@ -89,19 +116,6 @@ public sealed class TagLibMetadataReader : ITrackMetadataReader
         TagLib.Id3v2.Tag id3 => id3.IsCompilation,
         _ => false
     };
-
-    private static string? FindSidecarLyrics(string path)
-    {
-        var lrc = Path.ChangeExtension(path, ".lrc");
-        var txt = Path.ChangeExtension(path, ".txt");
-        try
-        {
-            if (File.Exists(lrc)) return File.ReadAllText(lrc);
-            if (File.Exists(txt)) return File.ReadAllText(txt);
-        }
-        catch (IOException) { }
-        return null;
-    }
 
     private static int GuessBitsPerSample(string path) => Path.GetExtension(path).ToLowerInvariant() switch
     {

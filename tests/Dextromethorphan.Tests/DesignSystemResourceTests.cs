@@ -4,6 +4,7 @@ using System.Windows.Automation.Peers;
 using System.Windows.Automation.Provider;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
+using System.Windows.Documents;
 using System.Windows.Markup;
 using System.Windows.Media;
 using System.Windows.Threading;
@@ -230,6 +231,46 @@ public sealed class DesignSystemResourceTests
             var gallery = new ListBox { Style = Assert.IsType<Style>(theme["GalleryListStyle"]) };
             Assert.Equal(ScrollBarVisibility.Auto, ScrollViewer.GetVerticalScrollBarVisibility(gallery));
             Assert.True(VirtualizingPanel.GetIsVirtualizing(gallery));
+        });
+        Assert.Null(error);
+    }
+
+    [Fact]
+    public async Task HighlightTextBlockUsesThemedHighContrastRunsAcrossThemes()
+    {
+        var error = await RunOnStaAsync(() =>
+        {
+            var host = new Grid();
+            host.Resources.MergedDictionaries.Add(LoadTheme());
+            var block = new HighlightTextBlock
+            {
+                SourceText = "Ambient Echoes",
+                Query = "Echo"
+            };
+            host.Children.Add(block);
+
+            var runs = block.Inlines.OfType<Run>().ToArray();
+            var highlighted = Assert.Single(runs, run => run.Text == "Echo");
+
+            foreach (var themeName in new[] { "Dark", "Light", "Amoled" })
+            {
+                ThemeManager.Apply(host.Resources, new ThemeConfiguration(themeName, "#8290FF", "Segoe UI", 14));
+                var bg = Assert.IsType<SolidColorBrush>(highlighted.Background);
+                var fg = Assert.IsType<SolidColorBrush>(highlighted.Foreground);
+                Assert.True(
+                    ThemeManager.ContrastRatio(fg.Color, bg.Color) >= 4.5,
+                    $"HighlightTextBlock contrast failed for {themeName} theme.");
+            }
+
+            var hcPalette = new HighContrastThemePalette(
+                Window: Colors.Black,
+                WindowText: Colors.White,
+                Highlight: Color.FromRgb(26, 235, 255),
+                HighlightText: Colors.Black,
+                GrayText: Color.FromRgb(63, 242, 63));
+            ThemeManager.ApplyHighContrast(host.Resources, hcPalette);
+            Assert.Equal(hcPalette.Highlight, Assert.IsType<SolidColorBrush>(highlighted.Background).Color);
+            Assert.Equal(hcPalette.HighlightText, Assert.IsType<SolidColorBrush>(highlighted.Foreground).Color);
         });
         Assert.Null(error);
     }

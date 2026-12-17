@@ -26,13 +26,43 @@ public sealed class TransitionSampleProvider : ISampleProvider, IDisposable
         set { lock (_sync) _shape = (value ?? new()).Normalize(); }
     }
     private bool _completedRaised;
+    private bool _disposed;
     private float[] _currentBuffer = [];
     private float[] _nextBuffer = [];
     private double _outgoingEnergy, _incomingEnergy;
     private long _mixedFrames;
     private bool _readOverlapped;
-    private CrossfadeMeasurement _measurement = new(0, 0, 0, false);
-    public CrossfadeMeasurement Measurement => Volatile.Read(ref _measurement);
+    private long _measurementSequence;
+    private double _measuredOutgoingRms;
+    private double _measuredIncomingRms;
+    private long _measuredMixedFrames;
+    private int _measuredOverlapping;
+
+    public bool IsOverlapping => Volatile.Read(ref _measuredOverlapping) != 0;
+
+    public CrossfadeMeasurement Measurement
+    {
+        get
+        {
+            SpinWait spinner = default;
+            while (true)
+            {
+                var start = Volatile.Read(ref _measurementSequence);
+                if ((start & 1) != 0)
+                {
+                    spinner.SpinOnce();
+                    continue;
+                }
+                var outgoingRms = _measuredOutgoingRms;
+                var incomingRms = _measuredIncomingRms;
+                var mixedFrames = _measuredMixedFrames;
+                var overlapping = _measuredOverlapping != 0;
+                Interlocked.MemoryBarrier();
+                if (Volatile.Read(ref _measurementSequence) == start)
+                    return new CrossfadeMeasurement(outgoingRms, incomingRms, mixedFrames, overlapping);
+            }
+        }
+    }
 
     public TransitionSampleProvider(
         ISampleProvider initial,
@@ -40,12 +70,14 @@ public sealed class TransitionSampleProvider : ISampleProvider, IDisposable
         double crossfadeSeconds = 0,
         IDisposable? owner = null,
         long initialPositionSamples = 0,
-        double initialGain = 1)
+        double initialGain = 1,
+        Track? initialTrack = null,
+        SoundTouchSampleProvider? initialTempo = null)
     {
         ArgumentNullException.ThrowIfNull(initial);
         var alignedTotal = Align(totalSamples, initial.WaveFormat.Channels);
         var alignedPosition = Align(Math.Clamp(initialPositionSamples, 0, alignedTotal), initial.WaveFormat.Channels);
-        _current = new Source(initial, alignedTotal, owner, NormalizeGain(initialGain)) { SamplesRead = alignedPosition };
+        _current = new Source(initial, alignedTotal, owner, NormalizeGain(initialGain), initialTrack, initialTempo) { SamplesRead = alignedPosition };
         WaveFormat = initial.WaveFormat;
         CrossfadeSeconds = crossfadeSeconds;
     }
@@ -55,21 +87,37 @@ public sealed class TransitionSampleProvider : ISampleProvider, IDisposable
     public event EventHandler? Completed;
     public event EventHandler<TransitionTrace>? Trace;
     public double LastTransitionOverlapSeconds { get; private set; }
-    private void EmitTrace(string operation, double overlap = 0) => Trace?.Invoke(this,
-        new(operation, _current.SamplesRead, _current.EndSamples, _next?.SamplesRead ?? 0, CrossfadeSeconds, overlap));
+    private void EmitTrace(string operation, double overlap = 0)
+    {
+        if (Trace is { } trace)
+            trace.Invoke(this, new(operation, _current.SamplesRead, _current.EndSamples, _next?.SamplesRead ?? 0, CrossfadeSeconds, overlap));
+    }
     public long PositionSamples { get { lock (_sync) return _current.SamplesRead; } }
     public long TotalSamples { get { lock (_sync) return _current.TotalSamples; } }
     internal long QueueRevision { get { lock (_sync) return _queueRevision; } }
+    internal Track? CurrentTrack { get { lock (_sync) return _current.Track; } }
+    internal Track? NextTrack { get { lock (_sync) return _next?.Track; } }
+    internal SoundTouchSampleProvider? CurrentTempo { get { lock (_sync) return _current.Tempo; } }
+    internal bool TryGetBoundaryPlanContext(out Track? outgoing, out Track? incoming, out long revision)
+    {
+        lock (_sync)
+        {
+            outgoing = _current.Track;
+            incoming = _next?.Track;
+            revision = _queueRevision;
+            return !_disposed && outgoing is not null && incoming is not null;
+        }
+    }
 
     public double CrossfadeSeconds
     {
-        get => _crossfadeSamples / (double)(WaveFormat.SampleRate * WaveFormat.Channels);
+        get => Volatile.Read(ref _crossfadeSamples) / (double)(WaveFormat.SampleRate * WaveFormat.Channels);
         set
         {
             lock (_sync)
             {
                 var requested = Math.Clamp(value, 0, 10) * WaveFormat.SampleRate * WaveFormat.Channels;
-                _crossfadeSamples = Align((long)requested, WaveFormat.Channels);
+                Volatile.Write(ref _crossfadeSamples, Align((long)requested, WaveFormat.Channels));
             }
         }
     }
@@ -78,10 +126,13 @@ public sealed class TransitionSampleProvider : ISampleProvider, IDisposable
         ISampleProvider? provider,
         long totalSamples = 0,
         IDisposable? owner = null,
-        double gain = 1)
+        double gain = 1,
+        Track? track = null,
+        SoundTouchSampleProvider? tempo = null)
     {
         lock (_sync)
         {
+            ObjectDisposedException.ThrowIf(_disposed, this);
             if (provider is not null && !FormatsMatch(provider.WaveFormat, WaveFormat))
                 throw new ArgumentException("The next source must be normalized to the pipeline format.", nameof(provider));
             if (_activeCrossfadeSamples > 0) EmitTrace("next-replaced-during-overlap", _crossfadeConsumed / (double)(WaveFormat.SampleRate * WaveFormat.Channels));
@@ -93,7 +144,9 @@ public sealed class TransitionSampleProvider : ISampleProvider, IDisposable
                 provider,
                 Align(totalSamples, WaveFormat.Channels),
                 owner,
-                NormalizeGain(gain));
+                NormalizeGain(gain),
+                track,
+                tempo);
             _crossfadeConsumed = 0;
             _activeCrossfadeSamples = 0;
             _completedRaised = false;
@@ -117,6 +170,20 @@ public sealed class TransitionSampleProvider : ISampleProvider, IDisposable
                 _next.Gain = NormalizeGain(queued);
                 if (_originalNext is not null) _originalNext.Gain = _next.Gain;
             }
+        }
+    }
+
+    internal void UpdateSourceGains(Func<Track, double> gainSelector)
+    {
+        ArgumentNullException.ThrowIfNull(gainSelector);
+        lock (_sync)
+        {
+            if (_current.Track is { } currentTrack)
+                _current.Gain = NormalizeGain(gainSelector(currentTrack));
+            if (_next?.Track is { } nextTrack)
+                _next.Gain = NormalizeGain(gainSelector(nextTrack));
+            if (_originalNext?.Track is { } originalTrack)
+                _originalNext.Gain = NormalizeGain(gainSelector(originalTrack));
         }
     }
 
@@ -154,7 +221,7 @@ public sealed class TransitionSampleProvider : ISampleProvider, IDisposable
                     || !FormatsMatch(cue.Provider.WaveFormat, WaveFormat))
                     return false;
                 _originalNext = _next;
-                _next = new Source(cue.Provider, total, cue.Owner, _originalNext.Gain) { SamplesRead = start };
+                _next = new Source(cue.Provider, total, cue.Owner, _originalNext.Gain, _originalNext.Track, _originalNext.Tempo) { SamplesRead = start };
             }
             _current.EndSamples = end;
             CrossfadeSeconds = seconds;
@@ -184,6 +251,7 @@ public sealed class TransitionSampleProvider : ISampleProvider, IDisposable
     {
         lock (_sync)
         {
+            if (_disposed) return 0;
             var channels = WaveFormat.Channels;
             count = Align(count, channels);
             var written = 0;
@@ -239,10 +307,25 @@ public sealed class TransitionSampleProvider : ISampleProvider, IDisposable
                 if (tail == 0) RaiseCompleted();
                 break;
             }
-            Volatile.Write(ref _measurement, new(Rms(_outgoingEnergy, written),
-                Rms(_incomingEnergy, written), _mixedFrames, _readOverlapped));
+            PublishMeasurement(
+                Rms(_outgoingEnergy, written),
+                Rms(_incomingEnergy, written),
+                _mixedFrames,
+                _readOverlapped);
             return written;
         }
+    }
+
+    private void PublishMeasurement(double outgoingRms, double incomingRms, long mixedFrames, bool overlapping)
+    {
+        var sequence = Volatile.Read(ref _measurementSequence);
+        Volatile.Write(ref _measurementSequence, sequence + 1);
+        Interlocked.MemoryBarrier();
+        _measuredOutgoingRms = outgoingRms;
+        _measuredIncomingRms = incomingRms;
+        _measuredMixedFrames = mixedFrames;
+        _measuredOverlapping = overlapping ? 1 : 0;
+        Volatile.Write(ref _measurementSequence, sequence + 2);
     }
 
     private int ReadCrossfade(float[] destination, int offset, int count)
@@ -314,8 +397,10 @@ public sealed class TransitionSampleProvider : ISampleProvider, IDisposable
         if (_next is null) return;
         LastTransitionOverlapSeconds = _crossfadeConsumed / (double)(WaveFormat.SampleRate * WaveFormat.Channels);
         EmitTrace(LastTransitionOverlapSeconds > 0 ? "overlap-completed" : "gapless-switch", LastTransitionOverlapSeconds);
-        var retired = _current.Owner;
-        _current = _next;
+        var previous = _current;
+        var next = _next;
+        var retired = previous.Owner;
+        _current = next;
         _next = null;
         Retire(_originalNext?.Owner);
         _originalNext = null;
@@ -324,7 +409,13 @@ public sealed class TransitionSampleProvider : ISampleProvider, IDisposable
         _activeCrossfadeSamples = 0;
         _completedRaised = false;
         Retire(retired);
-        SourceChanged?.Invoke(this, EventArgs.Empty);
+        SourceChanged?.Invoke(
+            this,
+            new PipelineSourceChangedEventArgs(
+                previous.Track,
+                next.Track,
+                next.Tempo,
+                LastTransitionOverlapSeconds));
     }
 
     private void RaiseCompleted()
@@ -366,12 +457,22 @@ public sealed class TransitionSampleProvider : ISampleProvider, IDisposable
         }
         return read;
     }
-    private static void Retire(IDisposable? disposable) { if (disposable is not null) ThreadPool.QueueUserWorkItem(_ => disposable.Dispose()); }
+    private static void Retire(IDisposable? disposable)
+    {
+        if (disposable is null) return;
+        ThreadPool.QueueUserWorkItem(static state =>
+        {
+            try { ((IDisposable)state!).Dispose(); }
+            catch { }
+        }, disposable);
+    }
 
     public void Dispose()
     {
         lock (_sync)
         {
+            if (_disposed) return;
+            _disposed = true;
             _current.Owner?.Dispose();
             _next?.Owner?.Dispose();
             _originalNext?.Owner?.Dispose();
@@ -387,7 +488,9 @@ public sealed class TransitionSampleProvider : ISampleProvider, IDisposable
         ISampleProvider provider,
         long totalSamples,
         IDisposable? owner,
-        double gain)
+        double gain,
+        Track? track = null,
+        SoundTouchSampleProvider? tempo = null)
     {
         public ISampleProvider Provider { get; } = provider;
         public long TotalSamples { get; } = totalSamples;
@@ -395,5 +498,7 @@ public sealed class TransitionSampleProvider : ISampleProvider, IDisposable
         public IDisposable? Owner { get; } = owner;
         public long SamplesRead { get; set; }
         public double Gain { get; set; } = gain;
+        public Track? Track { get; } = track;
+        public SoundTouchSampleProvider? Tempo { get; } = tempo;
     }
 }

@@ -37,18 +37,9 @@ public partial class MainWindow : Window
     private CancellationTokenSource? _lyricScrollCancellation;
     private bool _lyricsViewNeedsReset;
     private bool _lyricScrollPending;
-    private Point _queueDragStart;
     private Point _queueDragGrip;
-    private QueueEntryViewModel? _queuePointerEntry;
-    private bool _queueDragStarted;
-    private Guid[] _queueDraggedIds = [];
-    private readonly List<ListBoxItem> _queueDragSourceContainers = [];
     private QueueDragAdorner? _queueDragAdorner;
     private AdornerLayer? _queueDragAdornerLayer;
-    private int _queueInsertionPlaybackIndex = -1;
-    private DateTimeOffset _lastQueueEdgeScroll = DateTimeOffset.MinValue;
-    private Guid? _lastQueueFollowedEntryId;
-    private CancellationTokenSource? _queueScrollCancellation;
     private Point _groupCardDragStart;
     private FrameworkElement? _groupCardDragSource;
     private bool _groupCardDragStarted;
@@ -85,15 +76,18 @@ public partial class MainWindow : Window
     private Grid? _titleBarGrid;
     private FrameworkElement? _titleSearchHost;
     private StackPanel? _titleUtilityHost;
-    private UniformGrid? _topTabsHost;
-    private FrameworkElement? _collectionDetailTabHost;
+    private bool _compactSearchOpen;
     private Button? _maximizeWindowButton;
     private Button? _compactSearchButton;
+    private Button? _missingFilesButton;
     private MenuItem? _overflowMissingFilesItem;
-    private Border? _queuePanel;
+    private FrameworkElement? _queuePanel;
     private Grid? _playerGrid;
     private SpectrumVisualizer? _spectrumVisualizer;
     private IReadOnlyList<Button> _secondaryTitleUtilities = [];
+
+    private ListBox QueueList => QueueInspectorPanel.QueueListControl;
+    private ListBox LyricsList => NowPlayingHost.LyricsListControl;
 
     public MainWindow(
         MainViewModel viewModel,
@@ -118,15 +112,9 @@ public partial class MainWindow : Window
         PerformanceOverlay = performanceOverlay;
         PerformanceOverlay.Attach(this);
         DataContext = viewModel;
-        QueueList.SelectionMode = SelectionMode.Extended;
-        QueueList.SelectionChanged += QueueList_SelectionChanged;
-        QueueList.MouseDoubleClick += QueueList_MouseDoubleClick;
-        QueueList.PreviewKeyDown += QueueList_PreviewKeyDown;
-        QueueList.DragLeave += QueueList_DragLeave;
-        ViewModel.Queue.CollectionChanged += QueueCollectionChanged;
         Loaded += ApplyAutomationNames;
-        Loaded += MainWindow_Loaded;
-        SizeChanged += MainWindow_SizeChanged;
+        ShellRoot.Loaded += MainWindow_Loaded;
+        ShellRoot.SizeChanged += MainWindow_SizeChanged;
         StateChanged += MainWindow_StateChanged;
         InstallChapterMarkers();
         ViewModel.PropertyChanged += ViewModelOnPropertyChanged;
@@ -172,203 +160,6 @@ public partial class MainWindow : Window
         }
     }
 
-    private void MainWindow_Loaded(object sender, RoutedEventArgs e)
-    {
-        ResolveResponsiveShellElements();
-        InstallCompactTitleBarActions();
-        ApplyResponsiveShellLayout();
-        UpdateMaximizePresentation();
-    }
-
-    private void MainWindow_SizeChanged(object sender, SizeChangedEventArgs e)
-    {
-        if (e.WidthChanged) ApplyResponsiveShellLayout();
-    }
-
-    private void MainWindow_StateChanged(object? sender, EventArgs e) =>
-        UpdateMaximizePresentation();
-
-    private void ResolveResponsiveShellElements()
-    {
-        _titleBarGrid = TitleBarHost.Child as Grid;
-        if (_titleBarGrid is not null)
-        {
-            _titleSearchHost = _titleBarGrid.Children
-                .OfType<FrameworkElement>()
-                .FirstOrDefault(value => Grid.GetColumn(value) == 2);
-            _titleUtilityHost = _titleBarGrid.Children
-                .OfType<StackPanel>()
-                .FirstOrDefault(value => Grid.GetColumn(value) == 3);
-            var navigationHost = _titleBarGrid.Children
-                .OfType<Grid>()
-                .FirstOrDefault(value => Grid.GetColumn(value) == 1);
-            _topTabsHost = navigationHost?.Children.OfType<UniformGrid>().FirstOrDefault();
-            _collectionDetailTabHost = navigationHost?.Children
-                .OfType<Border>()
-                .FirstOrDefault(value => Grid.GetColumn(value) == 1);
-        }
-
-        _maximizeWindowButton ??= FindVisualChildren<Button>(this)
-            .FirstOrDefault(value =>
-            {
-                var name = AutomationProperties.GetName(value);
-                return name.Contains("Maximize", StringComparison.OrdinalIgnoreCase)
-                       || name.Contains("Restore window", StringComparison.OrdinalIgnoreCase);
-            });
-
-        _queuePanel = QueueInspectorPanel;
-
-        _playerGrid = ShellRoot.Children
-            .OfType<Border>()
-            .Where(value => Grid.GetRow(value) == 2)
-            .Select(value => value.Child as Grid)
-            .FirstOrDefault(value => value?.ColumnDefinitions.Count == 3);
-        _spectrumVisualizer = _playerGrid is null
-            ? null
-            : FindVisualChildren<SpectrumVisualizer>(_playerGrid).FirstOrDefault();
-    }
-
-    private void InstallCompactTitleBarActions()
-    {
-        if (_titleUtilityHost is null || _compactSearchButton is not null) return;
-
-        _compactSearchButton = new Button
-        {
-            Content = "\uE721",
-            ToolTip = "Search library (Ctrl+F)",
-            Style = TryFindResource("IconButton") as Style,
-            Visibility = Visibility.Collapsed
-        };
-        AutomationProperties.SetName(_compactSearchButton, "Search library");
-        _compactSearchButton.Click += (_, _) => FocusSearchBox();
-        _titleUtilityHost.Children.Insert(0, _compactSearchButton);
-
-        var buttons = _titleUtilityHost.Children.OfType<Button>().ToArray();
-        _secondaryTitleUtilities = buttons
-            .Where(value => value != _compactSearchButton
-                            && value.ToolTip is string tooltip
-                            && tooltip is "Favorites" or "Missing files" or "Audio diagnostics")
-            .ToArray();
-        var more = buttons.FirstOrDefault(value =>
-            string.Equals(value.ToolTip as string, "More library views", StringComparison.Ordinal));
-        if (more?.ContextMenu is null
-            || more.ContextMenu.Items.OfType<MenuItem>().Any(value =>
-                Equals(value.Tag, "responsive-title-actions")))
-            return;
-
-        more.ContextMenu.Items.Add(new Separator());
-        var search = new MenuItem
-        {
-            Header = "Search library",
-            InputGestureText = "Ctrl+F",
-            Tag = "responsive-title-actions"
-        };
-        search.Click += (_, _) => FocusSearchBox();
-        more.ContextMenu.Items.Add(search);
-        var favorites = new MenuItem { Header = "Favorites" };
-        favorites.Click += (_, _) => ViewModel.NavigateCommand.Execute("Favorites");
-        more.ContextMenu.Items.Add(favorites);
-        _overflowMissingFilesItem = new MenuItem
-        {
-            Header = "Missing files",
-            IsEnabled = ViewModel.HasMissingTracks
-        };
-        _overflowMissingFilesItem.Click += (_, _) =>
-            ViewModel.NavigateCommand.Execute("Missing");
-        more.ContextMenu.Items.Add(_overflowMissingFilesItem);
-        var diagnostics = new MenuItem { Header = "Audio diagnostics" };
-        diagnostics.Click += (_, _) => ViewModel.ToggleDiagnosticsCommand.Execute(null);
-        more.ContextMenu.Items.Add(diagnostics);
-    }
-
-    private void FocusSearchBox()
-    {
-        SearchBox.Focus();
-        SearchBox.SelectAll();
-    }
-
-    private void ApplyResponsiveShellLayout()
-    {
-        if (!IsLoaded || _titleBarGrid is null) return;
-        var metrics = ResponsiveShellMetrics.ForWidth(ActualWidth);
-        if (_titleSearchHost is not null)
-            _titleSearchHost.Visibility = metrics.ShowFullSearch
-                ? Visibility.Visible
-                : Visibility.Collapsed;
-        if (_titleBarGrid.ColumnDefinitions.Count > 2)
-            _titleBarGrid.ColumnDefinitions[2].Width = new GridLength(metrics.SearchWidth);
-        if (_compactSearchButton is not null)
-            _compactSearchButton.Visibility = metrics.ShowFullSearch
-                ? Visibility.Collapsed
-                : Visibility.Visible;
-        foreach (var button in _secondaryTitleUtilities)
-        {
-            button.Visibility = metrics.ShowSecondaryUtilities
-                ? Visibility.Visible
-                : Visibility.Collapsed;
-        }
-
-        if (_topTabsHost is not null)
-        {
-            _topTabsHost.Visibility = metrics.WidthClass == ShellWidthClass.Compact
-                                      && ViewModel.IsCollectionDetailOpen
-                ? Visibility.Collapsed
-                : Visibility.Visible;
-            foreach (var tab in _topTabsHost.Children.OfType<RadioButton>())
-            {
-                if (metrics.WidthClass == ShellWidthClass.Compact)
-                {
-                    tab.SetCurrentValue(
-                        Control.PaddingProperty,
-                        new Thickness(3, 21, 3, 18));
-                    tab.SetCurrentValue(Control.FontSizeProperty, 11d);
-                }
-                else
-                {
-                    tab.ClearValue(Control.PaddingProperty);
-                    tab.ClearValue(Control.FontSizeProperty);
-                }
-            }
-        }
-        if (_collectionDetailTabHost is not null)
-            _collectionDetailTabHost.MaxWidth = metrics.WidthClass == ShellWidthClass.Compact
-                ? 210
-                : double.PositiveInfinity;
-        if (_queuePanel is not null)
-            _queuePanel.MaxWidth = metrics.QueueMaximumWidth;
-        if (_playerGrid?.ColumnDefinitions.Count >= 3)
-        {
-            _playerGrid.ColumnDefinitions[0].Width =
-                new GridLength(metrics.PlayerIdentityWidth);
-            _playerGrid.ColumnDefinitions[2].Width =
-                new GridLength(metrics.PlayerUtilitiesWidth);
-        }
-        if (_spectrumVisualizer is not null)
-        {
-            _spectrumVisualizer.Width = metrics.VisualizerWidth;
-            _spectrumVisualizer.Margin = metrics.VisualizerWidth > 0
-                ? new Thickness(5, 0, 5, 0)
-                : new Thickness(0);
-        }
-    }
-
-    private void UpdateMaximizePresentation()
-    {
-        if (_maximizeWindowButton is null) return;
-        var maximized = WindowState == WindowState.Maximized;
-        _maximizeWindowButton.Content = maximized ? "\uE923" : "\uE922";
-        _maximizeWindowButton.ToolTip = maximized ? "Restore" : "Maximize";
-        AutomationProperties.SetName(
-            _maximizeWindowButton,
-            maximized ? "Restore window" : "Maximize window");
-    }
-
-    private void HandleMonitorEnvironmentChanged()
-    {
-        _windowPlacement.EnsureVisible(this);
-        ApplyResponsiveShellLayout();
-    }
-
     private async void ViewModel_MetadataEditRequested(object? sender, EventArgs e)
     {
         var request = MetadataEditDialog.Show(
@@ -386,8 +177,7 @@ public partial class MainWindow : Window
         if (WindowState == WindowState.Minimized)
             WindowState = WindowState.Normal;
         Activate();
-        SearchBox.Focus();
-        SearchBox.SelectAll();
+        FocusSearchBox();
     }
 
     private async void ViewModel_PlaylistEditRequested(object? sender, PlaylistEditContext context)
@@ -428,13 +218,7 @@ public partial class MainWindow : Window
         {
             menu.DataContext = source.DataContext;
             UpdateDebugContextMenu(source, menu, e.CursorLeft >= 0);
-            if (source.DataContext is QueueEntryViewModel entry
-                && !menu.Items.OfType<MenuItem>().Any(item => Equals(item.Tag, "locate-playback")))
-            {
-                var locate = new MenuItem { Header = "Locate replacement…", Tag = "locate-playback" };
-                locate.Click += async (_, _) => await LocateQueueTrackAsync(entry);
-                menu.Items.Insert(Math.Min(1, menu.Items.Count), locate);
-            }
+            RefreshLocateQueueMenuItem(menu, source.DataContext, LocateQueueTrackAsync);
             if (menu.Items.OfType<MenuItem>().Any(item => Equals(item.Header, "Remove selected")))
             {
                 foreach (var old in menu.Items.OfType<MenuItem>().Where(item => Equals(item.Tag, "queue-history")).ToArray())
@@ -451,6 +235,39 @@ public partial class MainWindow : Window
         }
     }
 
+    internal static void RefreshLocateQueueMenuItem(
+        ContextMenu menu,
+        object? dataContext,
+        Func<QueueEntryViewModel, Task> locateAsync)
+    {
+        foreach (var old in menu.Items.OfType<MenuItem>().Where(item => Equals(item.Tag, "locate-playback")).ToArray())
+            menu.Items.Remove(old);
+        if (dataContext is not QueueEntryViewModel) return;
+        var locate = new MenuItem { Header = "Locate replacement…", Tag = "locate-playback" };
+        locate.Click += async (_, _) =>
+        {
+            if (menu.DataContext is QueueEntryViewModel currentEntry)
+                await locateAsync(currentEntry);
+        };
+        menu.Items.Insert(Math.Min(1, menu.Items.Count), locate);
+    }
+
+    internal static Visibility ResolveMissingFilesButtonVisibility(
+        bool showSecondaryUtilities,
+        bool hasMissingTracks) =>
+        showSecondaryUtilities && hasMissingTracks
+            ? Visibility.Visible
+            : Visibility.Collapsed;
+
+    private void UpdateMissingFilesButtonVisibility(ResponsiveShellMetrics? metrics = null)
+    {
+        if (_missingFilesButton is null || !IsLoaded) return;
+        var shellMetrics = metrics ?? ResponsiveShellMetrics.ForWidth(ActualWidth);
+        _missingFilesButton.Visibility = ResolveMissingFilesButtonVisibility(
+            shellMetrics.ShowSecondaryUtilities,
+            ViewModel.HasMissingTracks);
+    }
+
     private async Task LocateQueueTrackAsync(QueueEntryViewModel entry)
     {
         var dialog = new OpenFileDialog
@@ -465,72 +282,6 @@ public partial class MainWindow : Window
         if (dialog.ShowDialog(this) != true) return;
         try { await ViewModel.RelinkPlaybackTrackAsync(entry, dialog.FileName); }
         catch (Exception exception) { ErrorDialog.Show(this, exception, "", true, "Track could not be relinked"); }
-    }
-
-    private void QueueCollectionChanged(object? sender, NotifyCollectionChangedEventArgs e)
-    {
-        var currentId = ViewModel.Queue.FirstOrDefault(entry => entry.IsPlaying)?.Entry.Id;
-        if (currentId is null)
-        {
-            _lastQueueFollowedEntryId = null;
-            return;
-        }
-        if (_lastQueueFollowedEntryId == currentId) return;
-        _lastQueueFollowedEntryId = currentId;
-        Dispatcher.BeginInvoke(
-            () => _ = FollowCurrentQueueEntryAsync(currentId.Value),
-            DispatcherPriority.Loaded);
-    }
-
-    private async Task FollowCurrentQueueEntryAsync(Guid? expectedId = null)
-    {
-        if (!QueueList.IsVisible || _queueDragStarted) return;
-        var current = ViewModel.Queue.FirstOrDefault(entry => entry.IsPlaying);
-        if (current is null || expectedId is { } id && current.Entry.Id != id) return;
-
-        _queueScrollCancellation?.Cancel();
-        _queueScrollCancellation?.Dispose();
-        _queueScrollCancellation = new CancellationTokenSource();
-        var token = _queueScrollCancellation.Token;
-        try
-        {
-            await Dispatcher.InvokeAsync(() => { }, DispatcherPriority.Loaded, token);
-            var viewer = FindVisualChild<ScrollViewer>(QueueList);
-            if (viewer is null || viewer.ViewportHeight <= 0) return;
-            var start = viewer.VerticalOffset;
-            var container = QueueList.ItemContainerGenerator.ContainerFromItem(current) as ListBoxItem;
-            if (container is null)
-            {
-                QueueList.ScrollIntoView(current);
-                await Dispatcher.InvokeAsync(() => { }, DispatcherPriority.Loaded, token);
-                container = QueueList.ItemContainerGenerator.ContainerFromItem(current) as ListBoxItem;
-                if (container is null) return;
-            }
-
-            var currentTop = container.TranslatePoint(new Point(0, 0), viewer).Y;
-            var target = Math.Clamp(viewer.VerticalOffset + currentTop - 2, 0, viewer.ScrollableHeight);
-            if (Math.Abs(target - start) < 0.75) return;
-            if (Math.Abs(viewer.VerticalOffset - start) > 0.75)
-                viewer.ScrollToVerticalOffset(start);
-            if (!MotionPolicy.IsEnabled(ViewModel.AnimationsEnabled))
-            {
-                viewer.ScrollToVerticalOffset(target);
-                return;
-            }
-
-            var clock = Stopwatch.StartNew();
-            var duration = Math.Clamp(150 + Math.Abs(target - start) * 0.08, 170, 260);
-            while (clock.Elapsed.TotalMilliseconds < duration)
-            {
-                token.ThrowIfCancellationRequested();
-                var progress = Math.Clamp(clock.Elapsed.TotalMilliseconds / duration, 0, 1);
-                var eased = 1 - Math.Pow(1 - progress, 3);
-                viewer.ScrollToVerticalOffset(start + ((target - start) * eased));
-                await Task.Delay(16, token);
-            }
-            viewer.ScrollToVerticalOffset(target);
-        }
-        catch (OperationCanceledException) { }
     }
 
     private void OpenContextMenu_Click(object sender, RoutedEventArgs e)
@@ -667,54 +418,37 @@ public partial class MainWindow : Window
             ViewModel.SelectFolderNode(node);
     }
 
-    private async void LyricsSource_SelectionChanged(object sender, SelectionChangedEventArgs e)
-    {
-        if (sender is not ComboBox { SelectedItem: LyricsDocument document }
-            || ReferenceEquals(document, ViewModel.CurrentLyricsDocument)) return;
-        if (document.Kind == LyricsSourceKind.OnlineCache
-            && !ConfirmationDialog.Show(
-                this,
-                "Use online lyrics?",
-                $"Use this result from {document.Attribution ?? "LRCLIB"}? It will be remembered for this track, but your audio file and tags will not be changed.",
-                "Use lyrics"))
-        {
-            ((ComboBox)sender).SelectedItem = ViewModel.CurrentLyricsDocument;
-            return;
-        }
-        try { await ViewModel.SelectLyricsSourceAsync(document); }
-        catch (Exception exception) { ErrorDialog.Show(this, exception, "", true, "Lyrics could not be selected"); }
-    }
-
-    private async void ChooseLyrics_Click(object sender, RoutedEventArgs e)
-    {
-        if (ViewModel.CurrentTrack is null) return;
-        var dialog = new OpenFileDialog
-        {
-            Title = "Choose lyrics",
-            Filter = "Lyrics files|*.lrc;*.txt|LRC files|*.lrc|Text files|*.txt",
-            CheckFileExists = true,
-            Multiselect = false
-        };
-        if (dialog.ShowDialog(this) != true) return;
-        try { await ViewModel.ChooseLyricsFileAsync(dialog.FileName); }
-        catch (Exception exception) { ErrorDialog.Show(this, exception, "", true, "Lyrics could not be opened"); }
-    }
-
-    private async void RemoveLyrics_Click(object sender, RoutedEventArgs e)
-    {
-        if (!ViewModel.CanRemoveLyrics
-            || !ConfirmationDialog.Show(
-                this,
-                "Remove local lyrics?",
-                "The selected LRC/TXT sidecar will be deleted. The audio file and embedded tags are not changed.",
-                "Remove")) return;
-        try { await ViewModel.RemoveCurrentLyricsAsync(); }
-        catch (Exception exception) { ErrorDialog.Show(this, exception, "", true, "Lyrics could not be removed"); }
-    }
-
     private void InstallChapterMarkers()
     {
         if (SeekSlider.Parent is not Grid seekGrid) return;
+        Panel.SetZIndex(SeekSlider, 1);
+        var waveform = new WaveformSeekBar
+        {
+            IsHitTestVisible = false,
+            Margin = new Thickness(6, 0, 6, 0),
+            Height = 20,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        waveform.SetBinding(
+            VisibilityProperty,
+            new Binding(nameof(MainViewModel.IsWaveformSeekBarVisible))
+            {
+                Converter = TryFindResource("BoolToVisibility") as System.Windows.Data.IValueConverter
+                            ?? new BooleanToVisibilityConverter()
+            });
+        waveform.SetBinding(
+            WaveformSeekBar.PeaksProperty,
+            new Binding(nameof(MainViewModel.CurrentWaveformPeaks)));
+        waveform.SetBinding(
+            WaveformSeekBar.PositionSecondsProperty,
+            new Binding(nameof(MainViewModel.PositionSeconds)));
+        waveform.SetBinding(
+            WaveformSeekBar.DurationSecondsProperty,
+            new Binding(nameof(MainViewModel.DurationSeconds)));
+        Grid.SetColumn(waveform, 1);
+        Panel.SetZIndex(waveform, 0);
+        seekGrid.Children.Add(waveform);
+
         var markers = new ChapterMarkerBar
         {
             IsHitTestVisible = false,
@@ -953,13 +687,18 @@ public partial class MainWindow : Window
             SeekSlider.GetBindingExpression(RangeBase.ValueProperty)?.UpdateTarget();
         if (e.PropertyName == nameof(MainViewModel.AlbumTileSize))
             Dispatcher.BeginInvoke(UpdateGalleryColumns, DispatcherPriority.Render);
+        if (e.PropertyName is nameof(MainViewModel.QueuePanelExpanded) or nameof(MainViewModel.QueuePanelCollapsed))
+            ApplyResponsiveShellLayout();
         if (e.PropertyName == nameof(MainViewModel.QueueVisible) && ViewModel.QueueVisible)
             Dispatcher.BeginInvoke(
-                () => _ = FollowCurrentQueueEntryAsync(),
+                () => _ = QueueInspectorPanel.FollowCurrentEntryAsync(),
                 DispatcherPriority.Loaded);
-        if (e.PropertyName == nameof(MainViewModel.HasMissingTracks)
-            && _overflowMissingFilesItem is not null)
-            _overflowMissingFilesItem.IsEnabled = ViewModel.HasMissingTracks;
+        if (e.PropertyName == nameof(MainViewModel.HasMissingTracks))
+        {
+            if (_overflowMissingFilesItem is not null)
+                _overflowMissingFilesItem.IsEnabled = ViewModel.HasMissingTracks;
+            UpdateMissingFilesButtonVisibility();
+        }
         if (e.PropertyName == nameof(MainViewModel.HasLyrics))
         {
             _lyricsViewNeedsReset = true;
@@ -1212,201 +951,29 @@ public partial class MainWindow : Window
         _systemMedia.Attach(handle);
     }
 
-    private void QueueList_PreviewMouseLeftButtonDown(object sender, MouseButtonEventArgs e)
+    internal void BeginQueueElementDragPreview(
+        FrameworkElement previewSource,
+        int itemCount,
+        Point grip)
     {
-        _queueDragStart = e.GetPosition(QueueList);
-        _queueDragStarted = false;
-        var container = FindVisualParent<ListBoxItem>(e.OriginalSource as DependencyObject);
-        _queuePointerEntry = container?.DataContext as QueueEntryViewModel;
-        _queueDragGrip = container is null
-            ? new Point(24, 24)
-            : e.GetPosition(container);
+        _queueDragAdornerLayer = AdornerLayer.GetAdornerLayer(ShellRoot);
+        if (_queueDragAdornerLayer is null) return;
+        _queueDragGrip = grip;
+        _queueDragAdorner = new QueueDragAdorner(ShellRoot, previewSource, itemCount);
+        _queueDragAdornerLayer.Add(_queueDragAdorner);
+        _queueDragAdorner.MoveTo(Mouse.GetPosition(ShellRoot), _queueDragGrip);
+        _queueDragAdorner.Show(MotionPolicy.IsEnabled(ViewModel.AnimationsEnabled));
     }
 
-    private void QueueList_PreviewMouseMove(object sender, MouseEventArgs e)
+    internal void UpdateDragPreviewPosition(DragEventArgs e, Point grip) =>
+        _queueDragAdorner?.MoveTo(e.GetPosition(ShellRoot), grip);
+
+    internal void EndQueueElementDragPreview()
     {
-        if (_queuePointerEntry is null
-            || !_queuePointerEntry.CanReorder
-            || e.LeftButton != MouseButtonState.Pressed
-            || _queueDragStarted)
-            return;
-        var position = e.GetPosition(QueueList);
-        if (Math.Abs(position.X - _queueDragStart.X) < SystemParameters.MinimumHorizontalDragDistance && Math.Abs(position.Y - _queueDragStart.Y) < SystemParameters.MinimumVerticalDragDistance) return;
-        _queueDragStarted = true;
-        var entry = _queuePointerEntry;
-        var entries = QueueList.SelectedItems
-            .OfType<QueueEntryViewModel>()
-            .Where(item => item.CanReorder)
-            .ToArray();
-        if (!entries.Contains(entry)) entries = [entry];
-        _queueDraggedIds = entries.Select(item => item.Entry.Id).ToArray();
-        var data = new DataObject();
-        data.SetData(typeof(QueueEntryViewModel), entry);
-        data.SetData("Dextromethorphan.QueueEntryIds", _queueDraggedIds);
-        BeginQueueDragVisuals(entry, entries);
-        try
-        {
-            DragDrop.DoDragDrop(QueueList, data, DragDropEffects.Move);
-        }
-        finally
-        {
-            _queueDragStarted = false;
-            EndQueueDragVisuals();
-            _queuePointerEntry = null;
-        }
-    }
-
-    private void QueueList_PreviewMouseLeftButtonUp(object sender, MouseButtonEventArgs e)
-    {
-        _queuePointerEntry = null;
-        if (!_queueDragStarted) ClearQueueInsertionMarker();
-    }
-
-    private void QueueList_SelectionChanged(object sender, SelectionChangedEventArgs e) =>
-        ViewModel.UpdateQueueSelection(QueueList.SelectedItems.OfType<QueueEntryViewModel>());
-
-    private void QueueList_MouseDoubleClick(object sender, MouseButtonEventArgs e)
-    {
-        if (FindVisualParent<ListBoxItem>(e.OriginalSource as DependencyObject)?.DataContext is not QueueEntryViewModel entry) return;
-        if (ViewModel.PlayQueueEntryCommand.CanExecute(entry)) ViewModel.PlayQueueEntryCommand.Execute(entry);
-        e.Handled = true;
-    }
-
-    private void QueueList_PreviewKeyDown(object sender, KeyEventArgs e)
-    {
-        if (Keyboard.Modifiers == ModifierKeys.Control && e.Key == Key.A)
-        {
-            QueueList.SelectAll();
-            e.Handled = true;
-        }
-        else if (Keyboard.Modifiers == ModifierKeys.None
-                 && e.Key == Key.Enter
-                 && QueueList.SelectedItem is QueueEntryViewModel entry
-                 && ViewModel.PlayQueueEntryCommand.CanExecute(entry))
-        {
-            ViewModel.PlayQueueEntryCommand.Execute(entry);
-            e.Handled = true;
-        }
-        else if (e.Key == Key.Delete)
-        {
-            ViewModel.RemoveSelectedQueueCommand.Execute(null);
-            e.Handled = true;
-        }
-        else if (Keyboard.Modifiers == ModifierKeys.Control && e.Key == Key.Up)
-        {
-            ViewModel.MoveSelectedQueueBy(-1);
-            e.Handled = true;
-        }
-        else if (Keyboard.Modifiers == ModifierKeys.Control && e.Key == Key.Down)
-        {
-            ViewModel.MoveSelectedQueueBy(1);
-            e.Handled = true;
-        }
-        else if (Keyboard.Modifiers == ModifierKeys.Control && e.Key == Key.Z)
-        {
-            ViewModel.UndoQueueCommand.Execute(null);
-            e.Handled = true;
-        }
-        else if (Keyboard.Modifiers == ModifierKeys.Control && e.Key == Key.Y)
-        {
-            ViewModel.RedoQueueCommand.Execute(null);
-            e.Handled = true;
-        }
-    }
-
-    private void QueueList_DragOver(object sender, DragEventArgs e)
-    {
-        var isQueueMove = e.Data.GetDataPresent("Dextromethorphan.QueueEntryIds");
-        var isTrackDrop = e.Data.GetDataPresent("Dextromethorphan.TrackPaths");
-        if (!isQueueMove && !isTrackDrop)
-        {
-            e.Effects = DragDropEffects.None;
-            ClearQueueInsertionMarker();
-            e.Handled = true;
-            return;
-        }
-
-        var pointer = e.GetPosition(QueueList);
-        _queueDragAdorner?.MoveTo(e.GetPosition(ShellRoot), _queueDragGrip);
-        UpdateQueueEdgeScroll(pointer);
-        var hit = QueueList.InputHitTest(pointer) as DependencyObject;
-        var targetContainer = FindVisualParent<ListBoxItem>(hit);
-        if (isQueueMove
-            && targetContainer?.DataContext is QueueEntryViewModel { IsPast: true })
-        {
-            e.Effects = DragDropEffects.None;
-            ClearQueueInsertionMarker();
-            e.Handled = true;
-            return;
-        }
-
-        e.Effects = isQueueMove ? DragDropEffects.Move : DragDropEffects.Copy;
-        UpdateQueueInsertionMarker(pointer, targetContainer);
-        e.Handled = true;
-    }
-
-    private void QueueList_DragLeave(object sender, DragEventArgs e) => ClearQueueInsertionMarker();
-
-    private void ClearQueueInsertionMarker()
-    {
-        QueueDropIndicator.BeginAnimation(OpacityProperty, null);
-        QueueDropIndicator.Opacity = 0;
-        QueueDropIndicator.Visibility = Visibility.Collapsed;
-        _queueInsertionPlaybackIndex = -1;
-    }
-
-    private void QueueList_Drop(object sender, DragEventArgs e)
-    {
-        var targetIndex = _queueInsertionPlaybackIndex;
-        ClearQueueInsertionMarker();
-        if (e.Data.GetData("Dextromethorphan.TrackPaths") is string[] paths)
-        {
-            ViewModel.AddPathsToQueue(
-                paths,
-                targetIndex > 0 ? targetIndex : null);
-            e.Handled = true;
-            return;
-        }
-        if (e.Data.GetData("Dextromethorphan.QueueEntryIds") is Guid[] ids)
-            ViewModel.MoveQueueEntries(ids, targetIndex < 1 ? 1 : targetIndex);
-        e.Handled = true;
-    }
-
-    private void BeginQueueDragVisuals(
-        QueueEntryViewModel primaryEntry,
-        IReadOnlyCollection<QueueEntryViewModel> entries)
-    {
-        _queueDragSourceContainers.Clear();
-        foreach (var item in entries)
-        {
-            if (QueueList.ItemContainerGenerator.ContainerFromItem(item) is not ListBoxItem container)
-                continue;
-            _queueDragSourceContainers.Add(container);
-        }
-
-        if (QueueList.ItemContainerGenerator.ContainerFromItem(primaryEntry) is ListBoxItem source)
-        {
-            _queueDragAdornerLayer = AdornerLayer.GetAdornerLayer(ShellRoot);
-            if (_queueDragAdornerLayer is not null)
-            {
-                FrameworkElement previewSource =
-                    FindVisualChild<ContentPresenter>(source) is { } content
-                        ? content
-                        : source;
-                _queueDragAdorner = new QueueDragAdorner(
-                    ShellRoot,
-                    previewSource,
-                    entries.Count);
-                _queueDragAdornerLayer.Add(_queueDragAdorner);
-                _queueDragAdorner.MoveTo(
-                    Mouse.GetPosition(ShellRoot),
-                    _queueDragGrip);
-                _queueDragAdorner.Show(MotionPolicy.IsEnabled(ViewModel.AnimationsEnabled));
-            }
-        }
-
-        foreach (var container in _queueDragSourceContainers)
-            AnimateQueueSourceOpacity(container, 0.28, 90);
+        if (_queueDragAdorner is not null && _queueDragAdornerLayer is not null)
+            _queueDragAdornerLayer.Remove(_queueDragAdorner);
+        _queueDragAdorner = null;
+        _queueDragAdornerLayer = null;
     }
 
     internal void BeginTrackDragPreview(
@@ -1439,116 +1006,12 @@ public partial class MainWindow : Window
     internal void EndTrackDragPreview()
     {
         if (!_trackDragPreviewActive) return;
-        ClearQueueInsertionMarker();
+        QueueInspectorPanel.ClearInsertionMarker();
         if (_queueDragAdorner is not null && _queueDragAdornerLayer is not null)
             _queueDragAdornerLayer.Remove(_queueDragAdorner);
         _queueDragAdorner = null;
         _queueDragAdornerLayer = null;
         _trackDragPreviewActive = false;
-    }
-
-    private void EndQueueDragVisuals()
-    {
-        ClearQueueInsertionMarker();
-        foreach (var container in _queueDragSourceContainers)
-            AnimateQueueSourceOpacity(container, 1, 90);
-        _queueDragSourceContainers.Clear();
-        if (_queueDragAdorner is not null && _queueDragAdornerLayer is not null)
-            _queueDragAdornerLayer.Remove(_queueDragAdorner);
-        _queueDragAdorner = null;
-        _queueDragAdornerLayer = null;
-        _queueDraggedIds = [];
-        Dispatcher.BeginInvoke(
-            () => _ = FollowCurrentQueueEntryAsync(),
-            DispatcherPriority.Loaded);
-    }
-
-    private void AnimateQueueSourceOpacity(
-        ListBoxItem container,
-        double target,
-        double durationMilliseconds)
-    {
-        container.BeginAnimation(OpacityProperty, null);
-        var start = container.Opacity;
-        container.Opacity = target;
-        if (!MotionPolicy.IsEnabled(ViewModel.AnimationsEnabled)) return;
-        container.BeginAnimation(
-            OpacityProperty,
-            new DoubleAnimation(start, target, TimeSpan.FromMilliseconds(durationMilliseconds))
-            {
-                EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut },
-                FillBehavior = FillBehavior.Stop
-            });
-    }
-
-    private void UpdateQueueInsertionMarker(
-        Point pointer,
-        ListBoxItem? targetContainer)
-    {
-        double lineY;
-        if (targetContainer?.DataContext is QueueEntryViewModel target)
-        {
-            var targetTop = targetContainer.TranslatePoint(new Point(0, 0), QueueList).Y;
-            var after = pointer.Y >= targetTop + targetContainer.ActualHeight / 2;
-            if (target.IsPlaying)
-            {
-                _queueInsertionPlaybackIndex = 1;
-                lineY = targetTop + targetContainer.ActualHeight;
-            }
-            else
-            {
-                _queueInsertionPlaybackIndex = Math.Max(
-                    1,
-                    target.PlaybackIndex + (after ? 1 : 0));
-                lineY = targetTop + (after ? targetContainer.ActualHeight : 0);
-            }
-        }
-        else
-        {
-            _queueInsertionPlaybackIndex = Math.Max(
-                1,
-                ViewModel.Queue.Count(entry => entry.PlaybackIndex >= 0));
-            var last = ViewModel.Queue.LastOrDefault(entry => entry.PlaybackIndex >= 0);
-            if (last is not null
-                && QueueList.ItemContainerGenerator.ContainerFromItem(last) is ListBoxItem lastContainer)
-            {
-                lineY = lastContainer.TranslatePoint(
-                    new Point(0, lastContainer.ActualHeight),
-                    QueueList).Y;
-            }
-            else
-                lineY = Math.Clamp(pointer.Y, 2, Math.Max(2, QueueList.ActualHeight - 2));
-        }
-
-        if (QueueDropIndicator.RenderTransform is TranslateTransform transform)
-            transform.Y = Math.Clamp(lineY - 1, 0, Math.Max(0, QueueList.ActualHeight - 2));
-        if (QueueDropIndicator.Visibility == Visibility.Visible) return;
-        QueueDropIndicator.Visibility = Visibility.Visible;
-        QueueDropIndicator.Opacity = 1;
-        if (!MotionPolicy.IsEnabled(ViewModel.AnimationsEnabled)) return;
-        QueueDropIndicator.BeginAnimation(
-            OpacityProperty,
-            new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(90))
-            {
-                EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut },
-                FillBehavior = FillBehavior.Stop
-            });
-    }
-
-    private void UpdateQueueEdgeScroll(Point pointer)
-    {
-        if (DateTimeOffset.UtcNow - _lastQueueEdgeScroll < TimeSpan.FromMilliseconds(16)) return;
-        var viewer = FindVisualChild<ScrollViewer>(QueueList);
-        if (viewer is null || viewer.ScrollableHeight <= 0) return;
-        const double edge = 52;
-        const double step = 15;
-        if (pointer.Y < edge)
-            viewer.ScrollToVerticalOffset(Math.Max(0, viewer.VerticalOffset - step));
-        else if (pointer.Y > QueueList.ActualHeight - edge)
-            viewer.ScrollToVerticalOffset(Math.Min(viewer.ScrollableHeight, viewer.VerticalOffset + step));
-        else
-            return;
-        _lastQueueEdgeScroll = DateTimeOffset.UtcNow;
     }
 
     private void Gallery_ScrollChanged(object sender, ScrollChangedEventArgs e)
@@ -2250,20 +1713,29 @@ public partial class MainWindow : Window
         var originalQueue = ViewModel.QueueVisible;
         var originalQueueCompact = ViewModel.QueuePanelCompact;
         var originalQueueDockSide = ViewModel.QueuePanelDockSide;
+        var originalView = ViewModel.CurrentView;
         var results = new List<WindowingSmokeCase>();
         var snapAvailable = WindowMaximizeHelper.IsNativeSnapLayoutAvailable;
         var snapHitTest = default(SnapLayoutProbe);
         var nativeMaximizeClickPassed = !snapAvailable;
         var taskbarSafeFullScreenPassed = false;
+        var fullScreenScreenshot = Path.Combine(outputDirectory, "fullscreen.png");
         var scenarios = new[]
         {
-            (Name: "minimum-queue-hidden", Width: 800d, Height: 600d, Queue: false),
-            (Name: "minimum-queue-visible", Width: 800d, Height: 600d, Queue: true),
-            (Name: "minimum-queue-left", Width: 800d, Height: 600d, Queue: true),
-            (Name: "laptop-1366x768", Width: 1366d, Height: 768d, Queue: true),
-            (Name: "laptop-1536x864", Width: 1536d, Height: 864d, Queue: false),
-            (Name: "desktop-1920x1080", Width: 1920d, Height: 1080d, Queue: true),
-            (Name: "ultrawide-3440x1440", Width: 3440d, Height: 1440d, Queue: true)
+            (Name: "minimum-queue-empty-800x600", Width: 800d, Height: 600d, Queue: true, Dock: PanelDockSide.Right, View: "Songs", Populated: false),
+            (Name: "minimum-queue-hidden", Width: 800d, Height: 600d, Queue: false, Dock: PanelDockSide.Right, View: "Songs", Populated: true),
+            (Name: "minimum-queue-visible", Width: 800d, Height: 600d, Queue: true, Dock: PanelDockSide.Right, View: "Songs", Populated: true),
+            (Name: "minimum-queue-left", Width: 800d, Height: 600d, Queue: true, Dock: PanelDockSide.Left, View: "Songs", Populated: true),
+            (Name: "breakpoint-959", Width: 959d, Height: 700d, Queue: true, Dock: PanelDockSide.Right, View: "Songs", Populated: true),
+            (Name: "breakpoint-960", Width: 960d, Height: 700d, Queue: true, Dock: PanelDockSide.Right, View: "Songs", Populated: true),
+            (Name: "breakpoint-1219", Width: 1219d, Height: 760d, Queue: true, Dock: PanelDockSide.Right, View: "Songs", Populated: true),
+            (Name: "breakpoint-1220", Width: 1220d, Height: 760d, Queue: true, Dock: PanelDockSide.Right, View: "Songs", Populated: true),
+            (Name: "laptop-1366x768", Width: 1366d, Height: 768d, Queue: true, Dock: PanelDockSide.Right, View: "Songs", Populated: true),
+            (Name: "laptop-1536x864", Width: 1536d, Height: 864d, Queue: false, Dock: PanelDockSide.Right, View: "Albums", Populated: true),
+            (Name: "desktop-1920x1080", Width: 1920d, Height: 1080d, Queue: true, Dock: PanelDockSide.Right, View: "Songs", Populated: true),
+            (Name: "ultrawide-3440x1440", Width: 3440d, Height: 1440d, Queue: true, Dock: PanelDockSide.Right, View: "Songs", Populated: true),
+            (Name: "now-playing-compact-800x600", Width: 800d, Height: 600d, Queue: false, Dock: PanelDockSide.Right, View: "Now Playing", Populated: true),
+            (Name: "now-playing-desktop-1366x768", Width: 1366d, Height: 768d, Queue: true, Dock: PanelDockSide.Right, View: "Now Playing", Populated: true)
         };
 
         try
@@ -2272,16 +1744,23 @@ public partial class MainWindow : Window
             Left = SystemParameters.WorkArea.Left;
             Top = SystemParameters.WorkArea.Top;
             await WaitForBackgroundIdleAsync(cancellationToken);
+            var stagedPopulated = false;
             foreach (var scenario in scenarios)
             {
                 cancellationToken.ThrowIfCancellationRequested();
+                if (scenario.Populated != stagedPopulated || results.Count == 0)
+                {
+                    ViewModel.StageWindowingSmokeState(scenario.Populated);
+                    stagedPopulated = scenario.Populated;
+                }
+
                 Width = scenario.Width;
                 Height = scenario.Height;
+                if (!string.Equals(ViewModel.CurrentView, scenario.View, StringComparison.Ordinal))
+                    ViewModel.NavigateCommand.Execute(scenario.View);
                 ViewModel.QueueVisible = scenario.Queue;
                 ViewModel.QueuePanelCompact = false;
-                ViewModel.QueuePanelDockSide = scenario.Name.EndsWith("-left", StringComparison.Ordinal)
-                    ? PanelDockSide.Left
-                    : PanelDockSide.Right;
+                ViewModel.QueuePanelDockSide = scenario.Dock;
                 ApplyResponsiveShellLayout();
                 UpdateLayout();
                 await Dispatcher.InvokeAsync(
@@ -2293,6 +1772,8 @@ public partial class MainWindow : Window
 
                 var metrics = ResponsiveShellMetrics.ForWidth(ActualWidth);
                 var requestedMetrics = ResponsiveShellMetrics.ForWidth(scenario.Width);
+                var physicalMatch = Math.Abs(ActualWidth - scenario.Width) <= 1
+                                    && Math.Abs(ActualHeight - scenario.Height) <= 1;
                 var searchAccess = metrics.ShowFullSearch
                     ? SearchBox as FrameworkElement
                     : _compactSearchButton;
@@ -2315,8 +1796,9 @@ public partial class MainWindow : Window
                 var controlsInside = critical.All(IsInsideShell)
                                      && SeekSlider.ActualWidth >= 80
                                      && transportButtons.Length >= 3
-                                     && (_topTabsHost?.ActualWidth ?? 0) >= 260
-                                     && metrics.WidthClass == requestedMetrics.WidthClass;
+                                     && LibraryNav.Children.OfType<RadioButton>().All(tab =>
+                                         tab.IsVisible && tab.ActualWidth >= 32 && tab.ActualHeight >= 32 && IsInsideShell(tab))
+                                     && (!physicalMatch || metrics.WidthClass == requestedMetrics.WidthClass);
                 var screenshot = Path.Combine(outputDirectory, scenario.Name + ".png");
                 CaptureVisualPng(screenshot);
                 results.Add(new WindowingSmokeCase(
@@ -2325,10 +1807,15 @@ public partial class MainWindow : Window
                     scenario.Height,
                     ActualWidth,
                     ActualHeight,
-                    Math.Abs(ActualWidth - scenario.Width) <= 1
-                    && Math.Abs(ActualHeight - scenario.Height) <= 1,
-                    scenario.Queue,
+                    ActualWidth,
+                    ActualHeight,
+                    physicalMatch,
+                    requestedMetrics.WidthClass,
                     metrics.WidthClass,
+                    scenario.Queue,
+                    scenario.View,
+                    NowPlayingHost.IsCompactStripActive,
+                    ViewModel.QueueSummaryText,
                     SeekSlider.ActualWidth,
                     _queuePanel?.ActualWidth ?? 0,
                     controlsInside,
@@ -2366,6 +1853,8 @@ public partial class MainWindow : Window
             var expectedWorkArea = WindowMaximizeHelper.GetMonitorWorkArea(this);
             EnterFullScreen();
             UpdateLayout();
+            await NextRenderedFrameTimestampAsync(cancellationToken);
+            CaptureVisualPng(fullScreenScreenshot);
             taskbarSafeFullScreenPassed = _isFullScreen
                                           && Math.Abs(Left - expectedWorkArea.Left) <= 1
                                           && Math.Abs(Top - expectedWorkArea.Top) <= 1
@@ -2378,6 +1867,8 @@ public partial class MainWindow : Window
         finally
         {
             if (_isFullScreen) ExitFullScreen();
+            if (!string.Equals(ViewModel.CurrentView, originalView, StringComparison.Ordinal))
+                ViewModel.NavigateCommand.Execute(originalView);
             ViewModel.QueueVisible = originalQueue;
             ViewModel.QueuePanelCompact = originalQueueCompact;
             ViewModel.QueuePanelDockSide = originalQueueDockSide;
@@ -2391,7 +1882,7 @@ public partial class MainWindow : Window
 
         var dpi = VisualTreeHelper.GetDpi(this);
         return new WindowingSmokeReport(
-            1,
+            2,
             DateTimeOffset.UtcNow,
             dpi.DpiScaleX,
             dpi.DpiScaleY,
@@ -2399,6 +1890,7 @@ public partial class MainWindow : Window
             snapHitTest,
             nativeMaximizeClickPassed,
             taskbarSafeFullScreenPassed,
+            fullScreenScreenshot,
             results.All(value => value.CriticalControlsInsideWindow)
             && (!snapAvailable || snapHitTest.Result == 9)
             && nativeMaximizeClickPassed
@@ -2914,7 +2406,11 @@ public partial class MainWindow : Window
         var ratio = Math.Clamp(e.GetPosition(SeekSlider).X / width, 0, 1);
         var seconds = SeekSlider.Minimum + (SeekSlider.Maximum - SeekSlider.Minimum) * ratio;
         var time = TimeSpan.FromSeconds(Math.Max(0, seconds));
-        SeekSlider.ToolTip = $"{time.ToString(time.TotalHours >= 1 ? @"h\:mm\:ss" : @"m\:ss")} · right-click for bookmarks and playback options";
+        SeekSlider.ToolTip = SeekFeedbackFormatter.FormatHoverTooltip(
+            time,
+            TimeSpan.FromSeconds(Math.Max(0, ViewModel.DurationSeconds)),
+            ViewModel.CurrentTrack?.Chapters,
+            ViewModel.Bookmarks);
         if (!_isSeekDragging || e.LeftButton != MouseButtonState.Pressed) return;
         UpdateSeekFromPointer(e);
         e.Handled = true;
@@ -3061,7 +2557,7 @@ public partial class MainWindow : Window
             : Visibility.Visible;
         TitleBarRow.Height = hideNavigation
             ? new GridLength(0)
-            : new GridLength(63);
+            : new GridLength(54);
         Left = monitorBounds.Left;
         Top = monitorBounds.Top;
         Width = monitorBounds.Width;
@@ -3075,7 +2571,7 @@ public partial class MainWindow : Window
     private void ExitFullScreen()
     {
         TitleBarHost.Visibility = Visibility.Visible;
-        TitleBarRow.Height = new GridLength(63);
+        TitleBarRow.Height = new GridLength(54);
         RootBorder.BorderThickness = new Thickness(1);
         if (WindowChrome.GetWindowChrome(this) is { } chrome)
             chrome.ResizeBorderThickness = new Thickness(6);
@@ -3213,8 +2709,7 @@ public partial class MainWindow : Window
         if (!_shortcuts.TryGetInAppAction(gesture, out var action)) return;
         if (action == ShortcutActions.Search)
         {
-            SearchBox.Focus();
-            SearchBox.SelectAll();
+            FocusSearchBox();
             e.Handled = true;
         }
         else if (!SearchBoxHasFocus() && ViewModel.ExecuteShortcut(action))
@@ -3249,17 +2744,15 @@ public partial class MainWindow : Window
         await ViewModel.ShutdownAsync();
         await _diagnostics.CompleteAsync();
         CancelLyricScroll();
-        _queueScrollCancellation?.Cancel();
-        _queueScrollCancellation?.Dispose();
         StopIdleCleanup();
         CancelDeferredPageLoads();
         PerformanceOverlay.Dispose();
-        ViewModel.Queue.CollectionChanged -= QueueCollectionChanged;
         ViewModel.PropertyChanged -= ViewModelOnPropertyChanged;
         ViewModel.NavigationStarting -= ViewModelOnNavigationStarting;
         ViewModel.SearchFocusRequested -= ViewModel_SearchFocusRequested;
-        Loaded -= MainWindow_Loaded;
-        SizeChanged -= MainWindow_SizeChanged;
+        SearchBox.LostKeyboardFocus -= CompactSearch_LostKeyboardFocus;
+        ShellRoot.SizeChanged -= MainWindow_SizeChanged;
+        ShellRoot.Loaded -= MainWindow_Loaded;
         StateChanged -= MainWindow_StateChanged;
         _allowClose = true;
         Application.Current.Shutdown();
@@ -3271,12 +2764,9 @@ public partial class MainWindow : Window
         await ViewModel.ShutdownAsync();
         await _diagnostics.CompleteAsync();
         CancelLyricScroll();
-        _queueScrollCancellation?.Cancel();
-        _queueScrollCancellation?.Dispose();
         StopIdleCleanup();
         CancelDeferredPageLoads();
         PerformanceOverlay.Dispose();
-        ViewModel.Queue.CollectionChanged -= QueueCollectionChanged;
         ViewModel.PropertyChanged -= ViewModelOnPropertyChanged;
         ViewModel.NavigationStarting -= ViewModelOnNavigationStarting;
         ViewModel.SearchFocusRequested -= ViewModel_SearchFocusRequested;

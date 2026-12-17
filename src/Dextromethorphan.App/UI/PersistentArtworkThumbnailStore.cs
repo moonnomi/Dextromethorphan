@@ -257,10 +257,17 @@ public sealed class PersistentArtworkThumbnailStore
         return directory?.Equals(cacheRoot, StringComparison.OrdinalIgnoreCase) == true;
     }
 
+    internal static readonly TimeSpan TouchThrottleWindow = TimeSpan.FromMinutes(15);
+
     private static bool TryUseExisting(string path)
     {
         if (!File.Exists(path)) return false;
-        try { File.SetLastWriteTimeUtc(path, DateTime.UtcNow); }
+        try
+        {
+            var now = DateTime.UtcNow;
+            if (File.GetLastWriteTimeUtc(path) < now - TouchThrottleWindow)
+                File.SetLastWriteTimeUtc(path, now);
+        }
         catch (IOException) { }
         catch (UnauthorizedAccessException) { }
         return true;

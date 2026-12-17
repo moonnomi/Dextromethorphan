@@ -116,6 +116,43 @@ public sealed class PersistentArtworkThumbnailStoreTests
         }
     }
 
+    [Fact]
+    public void CacheHitWithinThrottleWindowDoesNotRewriteTimestamp()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "Dextromethorphan.Tests", Guid.NewGuid().ToString("N"));
+        try
+        {
+            Directory.CreateDirectory(root);
+            var source = Path.Combine(root, "source.png");
+            WriteSourceArtwork(source);
+            var paths = new AppPaths(root);
+            var store = new PersistentArtworkThumbnailStore(paths, new DeveloperDiagnostics());
+
+            var created = store.GetOrCreate(source, 64, TestContext.Current.CancellationToken);
+            Assert.NotNull(created);
+            var thumbPath = created.Value.Path;
+            var recentStamp = DateTime.UtcNow.AddMinutes(-2);
+            File.SetLastWriteTimeUtc(thumbPath, recentStamp);
+            var recordedRecent = File.GetLastWriteTimeUtc(thumbPath);
+
+            var recentHit = store.GetOrCreate(source, 64, TestContext.Current.CancellationToken);
+            Assert.NotNull(recentHit);
+            Assert.True(recentHit.Value.PersistentCacheHit);
+            Assert.Equal(recordedRecent, File.GetLastWriteTimeUtc(thumbPath));
+
+            var staleStamp = DateTime.UtcNow.AddMinutes(-30);
+            File.SetLastWriteTimeUtc(thumbPath, staleStamp);
+            var staleHit = store.GetOrCreate(source, 64, TestContext.Current.CancellationToken);
+            Assert.NotNull(staleHit);
+            Assert.True(staleHit.Value.PersistentCacheHit);
+            Assert.True(File.GetLastWriteTimeUtc(thumbPath) > staleStamp.AddMinutes(10));
+        }
+        finally
+        {
+            if (Directory.Exists(root)) Directory.Delete(root, true);
+        }
+    }
+
     private static void WriteSourceArtwork(string path, byte blue = 0xCA)
     {
         const int width = 1200;

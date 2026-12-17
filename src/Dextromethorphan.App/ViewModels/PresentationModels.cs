@@ -26,9 +26,23 @@ public sealed record GalleryRowViewModel(
     int StartIndex,
     IReadOnlyList<LibraryCardViewModel> Cards);
 
+internal interface IQueueRowContext
+{
+    int GetIndex(QueueEntryViewModel row);
+    int GetPlaybackIndex(QueueEntryViewModel row);
+}
+
 public sealed class QueueEntryViewModel : ObservableObject
 {
+    private QueueEntry _entry;
+    private int _index;
+    private int _playbackIndex;
+    private bool _isPast;
+    private bool _isNext;
+    private bool _canReorder;
+    private string? _playbackError;
     private string? _artworkPath;
+    private IQueueRowContext? _context;
 
     public QueueEntryViewModel(
         QueueEntry entry,
@@ -39,27 +53,87 @@ public sealed class QueueEntryViewModel : ObservableObject
         bool isNext = false,
         string? playbackError = null)
     {
-        Entry = entry;
+        _entry = entry;
         _artworkPath = artworkPath;
-        Index = index;
-        PlaybackIndex = playbackIndex;
-        IsPast = isPast;
-        IsNext = isNext;
-        PlaybackError = playbackError;
+        _index = index;
+        _playbackIndex = playbackIndex;
+        _isPast = isPast;
+        _isNext = isNext;
+        _canReorder = playbackIndex > 0;
+        _playbackError = playbackError;
     }
 
-    public QueueEntry Entry { get; }
-    public Track Track => Entry.Track;
-    public bool IsPlaying => Entry.IsPlaying;
-    public int Index { get; }
-    public int PlaybackIndex { get; }
-    public bool IsPast { get; }
-    public bool IsNext { get; }
-    public bool CanReorder => PlaybackIndex > 0;
-    public bool HasPlaybackError => !string.IsNullOrWhiteSpace(PlaybackError);
-    public string? PlaybackError { get; }
+    internal int RawIndex
+    {
+        get => _index;
+        set => _index = value;
+    }
+
+    internal void AttachContext(IQueueRowContext? context) => _context = context;
+
+    internal void Update(
+        QueueEntry entry,
+        int index,
+        int playbackIndex,
+        bool isPast,
+        bool isNext,
+        string? playbackError,
+        IQueueRowContext? context = null)
+    {
+        var previousTrack = _entry.Track;
+        var previousPlaying = _entry.IsPlaying;
+        var previousCanReorder = _canReorder;
+        var previousHasError = HasPlaybackError;
+        var previousSecondary = SecondaryText;
+        var previousStateDesc = PlaybackStateDescription;
+        var previousAutomation = AutomationName;
+        var previousToolTip = ToolTipText;
+        var previousIndex = _index;
+        var previousPlaybackIndex = _playbackIndex;
+
+        var entryChanged = !ReferenceEquals(_entry, entry) && _entry != entry;
+        _entry = entry;
+        _context = context;
+        _index = index;
+        _playbackIndex = playbackIndex;
+        var isPastChanged = _isPast != isPast;
+        _isPast = isPast;
+        var isNextChanged = _isNext != isNext;
+        _isNext = isNext;
+        var canReorder = playbackIndex > 0;
+        var canReorderChanged = _canReorder != canReorder;
+        _canReorder = canReorder;
+        var errorChanged = !string.Equals(_playbackError, playbackError, StringComparison.Ordinal);
+        _playbackError = playbackError;
+
+        if (entryChanged) Raise(nameof(Entry));
+        if (!ReferenceEquals(previousTrack, entry.Track)) Raise(nameof(Track));
+        if (previousPlaying != entry.IsPlaying) Raise(nameof(IsPlaying));
+        if (previousIndex != index) Raise(nameof(Index));
+        if (previousPlaybackIndex != playbackIndex) Raise(nameof(PlaybackIndex));
+        if (isPastChanged) Raise(nameof(IsPast));
+        if (isNextChanged) Raise(nameof(IsNext));
+        if (canReorderChanged || previousCanReorder != canReorder) Raise(nameof(CanReorder));
+        if (errorChanged) Raise(nameof(PlaybackError));
+        if (previousHasError != HasPlaybackError) Raise(nameof(HasPlaybackError));
+        if (!string.Equals(previousSecondary, SecondaryText, StringComparison.Ordinal)) Raise(nameof(SecondaryText));
+        if (!string.Equals(previousStateDesc, PlaybackStateDescription, StringComparison.Ordinal)) Raise(nameof(PlaybackStateDescription));
+        if (!string.Equals(previousAutomation, AutomationName, StringComparison.Ordinal)) Raise(nameof(AutomationName));
+        if (!string.Equals(previousToolTip, ToolTipText, StringComparison.Ordinal)) Raise(nameof(ToolTipText));
+    }
+
+    public QueueEntry Entry => _entry;
+    public Track Track => _entry.Track;
+    public bool IsPlaying => _entry.IsPlaying;
+    public int Index => _context?.GetIndex(this) ?? _index;
+    public int PlaybackIndex => _context?.GetPlaybackIndex(this) ?? _playbackIndex;
+    public bool IsPast => _isPast;
+    public bool IsNext => _isNext;
+    public bool CanReorder => _canReorder;
+    public bool HasPlaybackError => !string.IsNullOrWhiteSpace(_playbackError);
+    public string? PlaybackError => _playbackError;
     public string SecondaryText => HasPlaybackError
-        ? PlaybackError!
+        ? _playbackError!
         : Track.DisplayArtist;
     public string PlaybackStateDescription => IsPlaying
         ? "Currently playing"
@@ -71,7 +145,7 @@ public sealed class QueueEntryViewModel : ObservableObject
     public string AutomationName =>
         $"{PlaybackStateDescription}. {Track.Title} by {Track.DisplayArtist}, {Track.DurationText}";
     public string ToolTipText => HasPlaybackError
-        ? $"Playback error: {PlaybackError}"
+        ? $"Playback error: {_playbackError}"
         : AutomationName;
     public string? ArtworkPath { get => _artworkPath; set => Set(ref _artworkPath, value); }
     public override string ToString() => AutomationName;

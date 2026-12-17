@@ -22,6 +22,7 @@ internal sealed class BoundaryEnvelopeAnalyzer
                 var decoded = AudioDecoderFactory.Open(incoming);
                 try
                 {
+                    if (decoded.IsDsd) throw new NotSupportedException("DSD is not PCM cue data.");
                     var reader = decoded.Reader;
                     if (!reader.CanSeek) throw new NotSupportedException("Incoming decoder cannot seek to the cue.");
                     reader.CurrentTime = TimeSpan.FromSeconds(seconds);
@@ -89,12 +90,14 @@ internal sealed class BoundaryEnvelopeAnalyzer
         var path = Path.GetFullPath(track.EffectiveMediaPath);
         if (path.StartsWith("\\\\", StringComparison.Ordinal) || new DriveInfo(Path.GetPathRoot(path)!).DriveType != DriveType.Fixed)
             throw new NotSupportedException("Demo analysis supports local fixed drives only");
-        if (Path.GetExtension(path).ToLowerInvariant() is ".dsf" or ".dff")
+        if (AudioDecoderFactory.IsDsdPath(path))
             throw new NotSupportedException("DSD is not PCM envelope data");
         var info = new FileInfo(path);
         var key = $"{path}|{info.Length}|{info.LastWriteTimeUtc.Ticks}|{track.SegmentStart}|{track.SegmentEnd}";
         if (_cache.TryGetValue(key, out var cached)) return cached;
         using var decoded = AudioDecoderFactory.Open(track);
+        if (decoded.IsDsd)
+            throw new NotSupportedException("DSD is not PCM envelope data");
         var reader = decoded.Reader;
         var duration = reader.TotalTime.TotalSeconds;
         if (!reader.CanSeek || !double.IsFinite(duration) || duration <= 0)

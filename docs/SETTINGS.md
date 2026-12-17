@@ -14,8 +14,17 @@ signal-path choices can be understood without editing JSON.
 
 Dark, Light, and AMOLED are live themes. Theme, accent, interface font, font
 size, background opacity, queue visibility and width, fullscreen navigation,
-animations, the spectrum visualizer, cover size, and Now Playing modules can
-all be changed from the interface.
+animations, the spectrum visualizer, opt-in cached waveform seek bar, cover size,
+and Now Playing modules can all be changed from the interface.
+
+Spectrum rendering is demand-gated (`SpectrumRenderingPolicy`): when the shell
+narrows below 1220 DIPs, minimizes, pauses playback, runs in Safe Mode,
+enables reduced motion, or plays DSD/DoP audio, FFT taps and frame timers stop
+without overwriting the saved `VisualizerEnabled` preference.
+
+The cached waveform seek bar (`WaveformSeekBarEnabled`) is off by default and
+never decodes DSD/DoP tracks or runs in Safe Mode; when enabled, background-computed
+peak envelopes are stored locally under `waveform-cache`.
 
 Accent colors are accepted as hexadecimal colors. If a requested color does
 not meet the 4.5:1 contrast target against the selected theme, the application

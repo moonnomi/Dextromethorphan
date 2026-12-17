@@ -1,7 +1,6 @@
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Documents;
-using System.Windows.Media;
 
 namespace Dextromethorphan.App.UI;
 
@@ -28,7 +27,10 @@ public sealed class HighlightTextBlock : TextBlock
             var index = source.IndexOf(query, start, StringComparison.CurrentCultureIgnoreCase);
             if (index < 0) { block.Inlines.Add(new Run(source[start..])); break; }
             if (index > start) block.Inlines.Add(new Run(source[start..index]));
-            block.Inlines.Add(new Run(source.Substring(index, query.Length)) { Background = new SolidColorBrush(Color.FromArgb(90, 138, 61, 255)), Foreground = Brushes.White });
+            var match = new Run(source.Substring(index, query.Length));
+            match.SetResourceReference(TextElement.BackgroundProperty, "AccentBrush");
+            match.SetResourceReference(TextElement.ForegroundProperty, ThemeManager.AccentForegroundBrushResourceKey);
+            block.Inlines.Add(match);
             start = index + query.Length;
         }
     }

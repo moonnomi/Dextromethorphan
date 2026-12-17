@@ -75,4 +75,5 @@ public sealed record LibraryFileStamp(
     long Id,
     DateTimeOffset ModifiedAt,
     long Size,
-    string? ArtworkPath = null);
+    string? ArtworkPath = null,
+    bool IsMissing = false);

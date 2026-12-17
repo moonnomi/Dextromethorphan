@@ -112,7 +112,7 @@ public sealed class DeveloperDiagnostics
                 SingleWriter = false,
                 FullMode = BoundedChannelFullMode.Wait
             });
-            _writerTask = WriteEventsAsync(_channel.Reader, EventLogPath);
+            _writerTask = Task.Run(() => WriteEventsAsync(_channel.Reader, EventLogPath));
         }
         Mark("diagnostics", "session.started", new Dictionary<string, object?>
         {
@@ -245,7 +245,7 @@ public sealed class DeveloperDiagnostics
             .ThenBy(value => value.Category)
             .ThenBy(value => value.Operation)
             .ToArray();
-        var process = Process.GetCurrentProcess();
+        using var process = Process.GetCurrentProcess();
         process.Refresh();
         var summary = new
         {

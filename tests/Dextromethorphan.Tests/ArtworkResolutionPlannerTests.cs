@@ -5,6 +5,18 @@ namespace Dextromethorphan.Tests;
 
 public sealed class ArtworkResolutionPlannerTests
 {
+    [Fact]
+    public void PresentationUsesKnownArtworkUntilResolutionValidatesIt()
+    {
+        var state = new ArtworkResolutionState();
+        var missingCover = System.IO.Path.Combine(System.IO.Path.GetTempPath(), $"{Guid.NewGuid():N}.png");
+        state.Remember("track.flac", missingCover);
+        Assert.True(state.TryGetKnownPath("track.flac", out var known));
+        Assert.Equal(missingCover, known);
+        Assert.False(state.TryGet("track.flac", out _));
+        Assert.False(state.TryGetKnownPath("track.flac", out _));
+    }
+
     [Theory]
     [InlineData("Albums")]
     [InlineData("Artists")]

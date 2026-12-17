@@ -52,9 +52,18 @@ public sealed class LyricsDocumentService(ISettingsService settings)
                     await AddFileAsync(Path.Combine(directory, candidateStem + extension), documents, seen, cancellationToken);
         }
 
-        if (!string.IsNullOrWhiteSpace(track.Lyrics)
-            && documents.All(document => !document.Content.Equals(track.Lyrics, StringComparison.Ordinal)))
-            documents.Add(new LyricsDocument(track.Lyrics, "Embedded lyrics", LyricsSourceKind.Embedded));
+        if (!string.IsNullOrWhiteSpace(track.Lyrics))
+        {
+            if (track.LyricsSource == LyricsOrigin.Embedded)
+            {
+                documents.Add(new LyricsDocument(track.Lyrics, "Embedded lyrics", LyricsSourceKind.Embedded));
+            }
+            else if (track.LyricsSource == LyricsOrigin.Legacy
+                     && documents.All(document => !document.Content.Equals(track.Lyrics, StringComparison.Ordinal)))
+            {
+                documents.Add(new LyricsDocument(track.Lyrics, "Stored lyrics (unverified)", LyricsSourceKind.Embedded));
+            }
+        }
         return documents;
     }
 
@@ -117,20 +126,43 @@ public sealed class LyricsDocumentService(ISettingsService settings)
     private static async Task<LyricsDocument> ReadFileAsync(string path, CancellationToken cancellationToken)
     {
         var fullPath = Path.GetFullPath(path);
-        var info = new FileInfo(fullPath);
-        if (!info.Exists) throw new FileNotFoundException("Lyrics file was not found.", fullPath);
-        if (info.Length > LrcParser.MaximumContentLength) throw new InvalidDataException("Lyrics file exceeds the 2 MB safety limit.");
-        var bytes = await File.ReadAllBytesAsync(fullPath, cancellationToken);
-        return new LyricsDocument(LyricTextDecoder.Decode(bytes), Path.GetFileName(fullPath), LyricsSourceKind.LocalFile, fullPath);
+        await using var stream = new FileStream(
+            fullPath,
+            FileMode.Open,
+            FileAccess.Read,
+            FileShare.ReadWrite,
+            bufferSize: 16_384,
+            useAsync: true);
+        if (stream.Length > LrcParser.MaximumContentLength)
+            throw new InvalidDataException("Lyrics file exceeds the 2 MB safety limit.");
+
+        var maxBytes = LrcParser.MaximumContentLength;
+        using var bufferStream = new MemoryStream(Math.Min((int)stream.Length, 65_536));
+        var chunk = new byte[16_384];
+        while (true)
+        {
+            var remaining = maxBytes - (int)bufferStream.Length + 1;
+            var toRead = Math.Min(chunk.Length, remaining);
+            var read = await stream.ReadAsync(chunk.AsMemory(0, toRead), cancellationToken);
+            if (read == 0) break;
+            bufferStream.Write(chunk, 0, read);
+            if (bufferStream.Length > maxBytes)
+                throw new InvalidDataException("Lyrics file exceeds the 2 MB safety limit.");
+        }
+
+        return new LyricsDocument(
+            LyricTextDecoder.Decode(bufferStream.GetBuffer().AsSpan(0, (int)bufferStream.Length)),
+            Path.GetFileName(fullPath),
+            LyricsSourceKind.LocalFile,
+            fullPath);
     }
+
+    private static readonly HashSet<char> InvalidFileNameChars = [.. Path.GetInvalidFileNameChars()];
 
     private static IEnumerable<string> CandidateNames(Track track)
     {
-        static string Clean(string value)
-        {
-            var invalid = Path.GetInvalidFileNameChars().ToHashSet();
-            return string.Concat(value.Select(character => invalid.Contains(character) ? '_' : character)).Trim();
-        }
+        static string Clean(string value) =>
+            string.Concat(value.Select(character => InvalidFileNameChars.Contains(character) ? '_' : character)).Trim();
         var title = Clean(track.Title);
         if (title.Length > 0) yield return title;
         var artistTitle = Clean(track.DisplayArtist + " - " + track.Title);

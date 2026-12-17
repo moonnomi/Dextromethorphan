@@ -2,12 +2,20 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using Dextromethorphan.Core.Abstractions;
 using Dextromethorphan.Core.Models;
+using Dextromethorphan.Infrastructure.Library;
 using Dextromethorphan.Infrastructure.Storage;
 
 namespace Dextromethorphan.Infrastructure.Settings;
 
 public sealed class JsonSettingsService(AppPaths paths) : ISettingsService
 {
+    private static readonly string[] SupportedViews =
+    [
+        "Albums", "Artists", "Genres", "Songs", "Folders", "Playlists",
+        "Favorites", "Missing", "Recently Added", "Recently Played",
+        "Most Played", "Never Played", "History", "Now Playing"
+    ];
+
     private readonly SemaphoreSlim _gate = new(1, 1);
     private readonly JsonSerializerOptions _json = new()
     {
@@ -334,10 +342,7 @@ public sealed class JsonSettingsService(AppPaths paths) : ISettingsService
         var sources = new List<LibrarySourceSettings>();
         foreach (var source in settings.LibrarySources)
         {
-            if (source is null || string.IsNullOrWhiteSpace(source.Path)) continue;
-            string path;
-            try { path = Path.GetFullPath(source.Path.Trim()); }
-            catch (Exception exception) when (exception is ArgumentException or NotSupportedException or PathTooLongException) { continue; }
+            if (source is null || !TryNormalizePath(source.Path, out var path)) continue;
             if (sources.Any(existing => existing.Path.Equals(path, StringComparison.OrdinalIgnoreCase))) continue;
             sources.Add(new LibrarySourceSettings { Path = path, Enabled = source.Enabled, WatchEnabled = source.WatchEnabled });
         }
@@ -369,6 +374,7 @@ public sealed class JsonSettingsService(AppPaths paths) : ISettingsService
         settings.LyricOffsetsMilliseconds = NormalizeLyricOffsets(settings.LyricOffsetsMilliseconds);
         settings.SelectedLyricFiles = NormalizeLyricFiles(settings.SelectedLyricFiles);
         settings.SelectedOnlineLyrics = NormalizeOnlineLyrics(settings.SelectedOnlineLyrics);
+        settings.SelectedLyricSources = NormalizeLyricSources(settings.SelectedLyricSources);
         settings.OutputProfiles = NormalizeOutputProfiles(settings.OutputProfiles);
         settings.ActiveOutputDeviceId = NormalizeText(
             settings.ActiveOutputDeviceId,
@@ -389,9 +395,8 @@ public sealed class JsonSettingsService(AppPaths paths) : ISettingsService
                 distinct: false)
             .Take(100)
             .ToList();
-        settings.PlaybackSession.ShuffleUpcomingPaths = NormalizePaths(
-            settings.PlaybackSession.ShuffleUpcomingPaths ?? [],
-            distinct: false);
+        if (settings.PlaybackSession.ShuffleUpcomingPaths is { } savedOrder)
+            settings.PlaybackSession.ShuffleUpcomingPaths = NormalizePaths(savedOrder, distinct: false);
         settings.PlaybackSession.CurrentIndex = Math.Clamp(
             settings.PlaybackSession.CurrentIndex,
             0,
@@ -401,18 +406,11 @@ public sealed class JsonSettingsService(AppPaths paths) : ISettingsService
             0,
             TimeSpan.MaxValue.TotalSeconds,
             0);
-        settings.PlaybackSession.LastView = settings.PlaybackSession.LastView?.Trim() switch
-        {
-            "Albums" => "Albums",
-            "Artists" => "Artists",
-            "Genres" => "Genres",
-            "Songs" => "Songs",
-            "Folders" => "Folders",
-            "Playlists" => "Playlists",
-            "Favorites" => "Favorites",
-            "Now Playing" => "Now Playing",
-            _ => "Albums"
-        };
+        var lastView = settings.PlaybackSession.LastView?.Trim();
+        settings.PlaybackSession.LastView =
+            SupportedViews.FirstOrDefault(view =>
+                view.Equals(lastView, StringComparison.OrdinalIgnoreCase))
+            ?? "Albums";
         if (!Enum.IsDefined(settings.PlaybackSession.RepeatMode))
             settings.PlaybackSession.RepeatMode = RepeatMode.Off;
         if (previousSchema < 2)
@@ -464,6 +462,7 @@ public sealed class JsonSettingsService(AppPaths paths) : ISettingsService
                 target.BackgroundOpacity = defaults.BackgroundOpacity;
                 target.AnimationsEnabled = defaults.AnimationsEnabled;
                 target.VisualizerEnabled = defaults.VisualizerEnabled;
+                target.WaveformSeekBarEnabled = defaults.WaveformSeekBarEnabled;
                 target.AmbienceEnabled = defaults.AmbienceEnabled;
                 target.PlayerArtworkGlow = defaults.PlayerArtworkGlow;
                 target.NowPlayingArtworkGlow = defaults.NowPlayingArtworkGlow;
@@ -544,6 +543,7 @@ public sealed class JsonSettingsService(AppPaths paths) : ISettingsService
                 target.LyricOffsetsMilliseconds = defaults.LyricOffsetsMilliseconds;
                 target.SelectedLyricFiles = defaults.SelectedLyricFiles;
                 target.SelectedOnlineLyrics = defaults.SelectedOnlineLyrics;
+                target.SelectedLyricSources = defaults.SelectedLyricSources;
                 target.OnlineLyricsEnabled = defaults.OnlineLyricsEnabled;
                 break;
             default:
@@ -593,6 +593,18 @@ public sealed class JsonSettingsService(AppPaths paths) : ISettingsService
         foreach (var pair in (values ?? []).Take(100_000))
         {
             if (pair.Value <= 0) continue;
+            try { result[Path.GetFullPath(pair.Key)] = pair.Value; }
+            catch (Exception exception) when (exception is ArgumentException or NotSupportedException or PathTooLongException) { }
+        }
+        return result;
+    }
+
+    private static Dictionary<string, string> NormalizeLyricSources(Dictionary<string, string>? values)
+    {
+        var result = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var pair in (values ?? []).Take(100_000))
+        {
+            if (pair.Value is not ("LocalFile" or "Embedded" or "OnlineCache")) continue;
             try { result[Path.GetFullPath(pair.Key)] = pair.Value; }
             catch (Exception exception) when (exception is ArgumentException or NotSupportedException or PathTooLongException) { }
         }
@@ -697,29 +709,34 @@ public sealed class JsonSettingsService(AppPaths paths) : ISettingsService
         var result = new List<string>();
         foreach (var value in values ?? [])
         {
-            if (string.IsNullOrWhiteSpace(value)) continue;
-            try
-            {
-                var trimmed = value.Trim();
-                if (!Path.IsPathFullyQualified(trimmed)) continue;
-                var path = Path.GetFullPath(trimmed)
-                    .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
-                if (path.Length == 2 && path[1] == ':')
-                    path += Path.DirectorySeparatorChar;
-                if (!distinct
-                    || !result.Contains(path, StringComparer.OrdinalIgnoreCase))
-                    result.Add(path);
-            }
-            catch (Exception exception) when (
-                exception is ArgumentException
-                    or NotSupportedException
-                    or PathTooLongException)
-            {
-                // Invalid persisted paths are ignored. Valid but currently
-                // disconnected paths are deliberately retained.
-            }
+            if (!TryNormalizePath(value, out var path)) continue;
+            if (!distinct
+                || !result.Contains(path, StringComparer.OrdinalIgnoreCase))
+                result.Add(path);
         }
         return result;
+    }
+
+    private static bool TryNormalizePath(string? value, out string path)
+    {
+        path = string.Empty;
+        if (string.IsNullOrWhiteSpace(value)) return false;
+        try
+        {
+            var trimmed = value.Trim();
+            if (!Path.IsPathFullyQualified(trimmed)) return false;
+            path = CanonicalPath.Normalize(trimmed);
+            return true;
+        }
+        catch (Exception exception) when (
+            exception is ArgumentException
+                or NotSupportedException
+                or PathTooLongException)
+        {
+            // Invalid persisted paths are ignored. Valid but currently
+            // disconnected paths are deliberately retained.
+            return false;
+        }
     }
 
     private static bool IsNestedUnder(string path, string root)

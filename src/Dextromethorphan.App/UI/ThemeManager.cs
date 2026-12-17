@@ -183,13 +183,13 @@ public static class ThemeManager
                 Colors.White,
                 Color.FromRgb(153, 158, 170)),
             _ => new BasePalette(
-                Color.FromRgb(11, 12, 16),
-                Color.FromRgb(17, 19, 25),
-                Color.FromRgb(24, 27, 35),
-                Color.FromRgb(34, 38, 49),
-                Color.FromRgb(41, 46, 58),
-                Color.FromRgb(244, 246, 250),
-                Color.FromRgb(146, 153, 168))
+                Color.FromRgb(17, 18, 22),
+                Color.FromRgb(23, 24, 29),
+                Color.FromRgb(33, 34, 41),
+                Color.FromRgb(44, 45, 54),
+                Color.FromRgb(56, 57, 66),
+                Color.FromRgb(242, 241, 245),
+                Color.FromRgb(178, 177, 188))
         };
 
         if (TryParseAccent(configuration.AmbienceColor, out var ambience))
@@ -406,6 +406,51 @@ public static class ThemeManager
         return ApplyStandardToApplication(application, configuration);
     }
 
+    public static void ApplyCurrentToWindow(
+        Application application,
+        Window window)
+    {
+        ArgumentNullException.ThrowIfNull(application);
+        ArgumentNullException.ThrowIfNull(window);
+        if (!window.Dispatcher.CheckAccess())
+        {
+            window.Dispatcher.Invoke(() => ApplyCurrentToWindow(application, window));
+            return;
+        }
+
+        var configuration = application.Properties[RequestedThemeConfigurationKey]
+            as ThemeConfiguration;
+        if (SystemParameters.HighContrast)
+        {
+            var effective = configuration ?? new ThemeConfiguration(
+                DefaultTheme,
+                DefaultAccent,
+                DefaultFontFamily,
+                DefaultFontSize);
+            var palette = HighContrastThemePalette.FromSystemColors();
+            var font = new FontFamily(NormalizeFontFamily(effective.FontFamily));
+            var size = NormalizeFontSize(effective.FontSize);
+            ApplyHighContrast(window.Resources, palette, font.Source, size);
+            window.Background = SystemColors.WindowBrush;
+            window.Foreground = SystemColors.WindowTextBrush;
+            window.FontFamily = font;
+            window.FontSize = size;
+            window.InvalidateVisual();
+            return;
+        }
+
+        if (configuration is null) return;
+        var standardPalette = CreatePalette(configuration);
+        var standardFont = new FontFamily(NormalizeFontFamily(configuration.FontFamily));
+        var standardSize = NormalizeFontSize(configuration.FontSize);
+        Apply(window.Resources, standardPalette, standardFont.Source, standardSize);
+        window.Background = NewBrush(standardPalette.Background);
+        window.Foreground = NewBrush(standardPalette.Text);
+        window.FontFamily = standardFont;
+        window.FontSize = standardSize;
+        window.InvalidateVisual();
+    }
+
     internal static void ApplyHighContrastToApplication(
         Application application)
     {
@@ -615,6 +660,8 @@ public static class ThemeManager
             resources["AccentGradient"] = CreateAccentGradient(palette.Accent);
         if (resources.Contains("PlayerGradient"))
             resources["PlayerGradient"] = CreatePlayerGradient(palette);
+        if (resources.Contains("NowPlayingScrimBrush"))
+            resources["NowPlayingScrimBrush"] = CreateNowPlayingScrimBrush(palette);
     }
 
     private static void ApplyHighContrastRecursive(
@@ -657,6 +704,8 @@ public static class ThemeManager
             resources["AccentGradient"] = new SolidColorBrush(palette.Highlight);
         if (resources.Contains("PlayerGradient"))
             resources["PlayerGradient"] = new SolidColorBrush(palette.Window);
+        if (resources.Contains("NowPlayingScrimBrush"))
+            resources["NowPlayingScrimBrush"] = new SolidColorBrush(palette.Window);
     }
 
     private static IReadOnlyDictionary<string, Color> ColorResources(
@@ -674,7 +723,14 @@ public static class ThemeManager
         };
 
     private static IReadOnlyDictionary<string, Color> BrushResources(
-        ThemePalette palette) => new Dictionary<string, Color>
+        ThemePalette palette)
+    {
+        var light = palette.Theme == "Light";
+        var errorCue = EnsureContrast(
+            light ? Color.FromRgb(176, 32, 48) : Color.FromRgb(236, 118, 122),
+            palette.Surface,
+            4.5).Adjusted;
+        return new Dictionary<string, Color>
         {
             ["BackgroundBrush"] = palette.Background,
             ["AppBackgroundBrush"] = palette.Background,
@@ -688,6 +744,17 @@ public static class ThemeManager
             ["AccentBrush"] = palette.Accent,
             ["AccentSoftBrush"] = palette.AccentSoft,
             [AccentForegroundBrushResourceKey] = palette.AccentForeground,
+            ["QueueHoverBrush"] = WithAlpha(palette.Text, light ? (byte)16 : (byte)22),
+            ["QueueSelectionBrush"] = WithAlpha(palette.Text, light ? (byte)24 : (byte)32),
+            ["QueueSelectionBorderBrush"] = WithAlpha(palette.Text, light ? (byte)115 : (byte)110),
+            ["QueueSelectionForegroundBrush"] = palette.Text,
+            ["QueuePlayingBackgroundBrush"] = palette.AccentSoft,
+            ["QueueNextBackgroundBrush"] = WithAlpha(palette.Accent, light ? (byte)22 : (byte)20),
+            ["QueueNextBorderBrush"] = WithAlpha(palette.Accent, light ? (byte)110 : (byte)77),
+            ["QueueErrorBorderBrush"] = errorCue,
+            ["QueueErrorTextBrush"] = errorCue,
+            ["ArtworkPlaceholderBrush"] = WithAlpha(palette.Text, light ? (byte)56 : (byte)48),
+            ["LyricsInactiveBrush"] = WithAlpha(palette.Text, light ? (byte)140 : (byte)118),
             ["WarningBrush"] = Color.FromRgb(95, 59, 0),
             ["WarningSoftBrush"] = Color.FromRgb(255, 241, 194),
             ["ErrorBrush"] = Color.FromRgb(123, 30, 43),
@@ -696,6 +763,7 @@ public static class ThemeManager
             ["SuccessSoftBrush"] = Color.FromRgb(221, 247, 234),
             ["DangerBrush"] = Color.FromRgb(215, 53, 69)
         };
+    }
 
     private static IReadOnlyDictionary<string, Color> HighContrastColorResources(
         HighContrastThemePalette palette) => new Dictionary<string, Color>
@@ -726,6 +794,17 @@ public static class ThemeManager
             ["AccentBrush"] = palette.Highlight,
             ["AccentSoftBrush"] = palette.Highlight,
             [AccentForegroundBrushResourceKey] = palette.HighlightText,
+            ["QueueHoverBrush"] = palette.Window,
+            ["QueueSelectionBrush"] = palette.Highlight,
+            ["QueueSelectionBorderBrush"] = palette.WindowText,
+            ["QueueSelectionForegroundBrush"] = palette.HighlightText,
+            ["QueuePlayingBackgroundBrush"] = palette.Window,
+            ["QueueNextBackgroundBrush"] = palette.Window,
+            ["QueueNextBorderBrush"] = palette.Highlight,
+            ["QueueErrorBorderBrush"] = palette.WindowText,
+            ["QueueErrorTextBrush"] = palette.WindowText,
+            ["ArtworkPlaceholderBrush"] = palette.GrayText,
+            ["LyricsInactiveBrush"] = palette.GrayText,
             ["WarningBrush"] = palette.WindowText,
             ["WarningSoftBrush"] = palette.Window,
             ["ErrorBrush"] = palette.WindowText,
@@ -772,6 +851,21 @@ public static class ThemeManager
         brush.GradientStops.Add(new GradientStop(WithAlpha(palette.Surface, 245), 0));
         brush.GradientStops.Add(new GradientStop(WithAlpha(palette.SurfaceRaised, 248), 0.5));
         brush.GradientStops.Add(new GradientStop(WithAlpha(palette.Surface, 245), 1));
+        return brush;
+    }
+
+    private static LinearGradientBrush CreateNowPlayingScrimBrush(ThemePalette palette)
+    {
+        var light = palette.Theme == "Light";
+        var baseColor = light ? palette.Surface : palette.OpaqueBackground;
+        var brush = new LinearGradientBrush
+        {
+            StartPoint = new Point(0, 0),
+            EndPoint = new Point(0, 1)
+        };
+        brush.GradientStops.Add(new GradientStop(WithAlpha(baseColor, light ? (byte)222 : (byte)201), 0));
+        brush.GradientStops.Add(new GradientStop(WithAlpha(baseColor, light ? (byte)194 : (byte)168), 0.48));
+        brush.GradientStops.Add(new GradientStop(WithAlpha(baseColor, light ? (byte)242 : (byte)237), 1));
         return brush;
     }
 

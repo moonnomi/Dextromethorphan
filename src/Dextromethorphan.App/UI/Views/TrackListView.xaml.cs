@@ -25,6 +25,16 @@ public partial class TrackListView : UserControl
         IsVisibleChanged += (_, _) => SchedulePresentationRefresh();
     }
 
+    // One width for every realized row and the stationary header. Without an explicit
+    // constraint, a horizontally scrollable ItemsPresenter sizes star columns to each
+    // row's text, so metadata and column labels drift on a narrow window.
+    private static readonly DependencyPropertyKey RowContentWidthPropertyKey =
+        DependencyProperty.RegisterReadOnly(nameof(RowContentWidth), typeof(double),
+            typeof(TrackListView), new PropertyMetadata(0d));
+    public static readonly DependencyProperty RowContentWidthProperty = RowContentWidthPropertyKey.DependencyProperty;
+    public double RowContentWidth => (double)GetValue(RowContentWidthProperty);
+    private const double RowInset = 6;
+
     public bool RetainRowsOnHide { get; set; }
     internal ListBox List => TrackList;
     public event RoutedEventHandler? TrackListReady;
@@ -85,8 +95,10 @@ public partial class TrackListView : UserControl
 
     private void ApplyVisibleRows()
     {
-        if (!TrackList.IsVisible || FindVisualChild<VirtualizingStackPanel>(TrackList) is not { } rows)
-            return;
+        if (!TrackList.IsVisible) return;
+        ApplyRowLayout(ColumnHeaderGrid);
+        UpdateHeaderGeometry();
+        if (FindVisualChild<VirtualizingStackPanel>(TrackList) is not { } rows) return;
         for (var index = 0; index < VisualTreeHelper.GetChildrenCount(rows); index++)
         {
             if (VisualTreeHelper.GetChild(rows, index) is ListBoxItem container
@@ -135,6 +147,7 @@ public partial class TrackListView : UserControl
 
     private void TrackList_Loaded(object sender, RoutedEventArgs e)
     {
+        ApplyVisibleRows();
         SchedulePresentationRefresh();
         TrackListReady?.Invoke(TrackList, e);
     }
@@ -149,10 +162,32 @@ public partial class TrackListView : UserControl
         }
     }
 
-    private void TrackList_ScrollChanged(
-        object sender,
-        ScrollChangedEventArgs e) =>
+    private void TrackList_ScrollChanged(object sender, ScrollChangedEventArgs e)
+    {
+        if (e.OriginalSource is ScrollViewer viewer &&
+            (e.ViewportWidthChange != 0 || e.HorizontalChange != 0 || e.ExtentWidthChange != 0))
+            UpdateHeaderGeometry(viewer);
         TrackScrollChanged?.Invoke(TrackList, e);
+    }
+
+    private void UpdateHeaderGeometry(ScrollViewer? viewer = null)
+    {
+        if (_columnLayout is null || !IsVisible) return;
+        viewer ??= FindVisualChild<ScrollViewer>(TrackList);
+        var viewportWidth = viewer?.ViewportWidth ?? 0;
+        if (viewportWidth <= 0 || !double.IsFinite(viewportWidth)) viewportWidth = TrackList.ActualWidth;
+        if (viewportWidth <= 0) return;
+
+        // Respect stored pixel widths. Give flexible fields a readable floor rather than
+        // sacrificing all of Title/Artist when a secondary pane or narrow window is open.
+        var minWidth = _columnLayout.Where(c => c.IsVisible).Sum(c => c.Width.IsAbsolute
+            ? c.Width.Value
+            : c.Name switch { "Title" => 148d, "Source" => 160d, _ => 96d });
+        var width = Math.Max(minWidth, viewportWidth - 2 * RowInset);
+        if (Math.Abs(RowContentWidth - width) > 0.05)
+            SetValue(RowContentWidthPropertyKey, width);
+        Canvas.SetLeft(ColumnHeaderGrid, RowInset - (viewer?.HorizontalOffset ?? 0));
+    }
 
     private void TrackList_MouseDoubleClick(
         object sender,
@@ -220,7 +255,7 @@ public partial class TrackListView : UserControl
                 new DataObject(
                     "Dextromethorphan.TrackPaths",
                     tracks.Select(track => track.Path).ToArray()),
-                DragDropEffects.Copy);
+                DragDropEffects.Copy | DragDropEffects.Move);
         }
         finally
         {
@@ -239,29 +274,59 @@ public partial class TrackListView : UserControl
             (Window.GetWindow(this) as MainWindow)?.EndTrackDragPreview();
     }
 
+    internal static DragDropEffects ResolveDropEffect(
+        bool hasTrackPaths,
+        DragDropEffects allowedEffects,
+        bool isPlaylistTarget)
+    {
+        if (!hasTrackPaths) return DragDropEffects.None;
+        if (isPlaylistTarget && (allowedEffects & DragDropEffects.Move) != 0)
+            return DragDropEffects.Move;
+        if ((allowedEffects & DragDropEffects.Copy) != 0)
+            return DragDropEffects.Copy;
+        if ((allowedEffects & DragDropEffects.Move) != 0)
+            return DragDropEffects.Move;
+        return DragDropEffects.None;
+    }
+
     private void TrackList_DragOver(object sender, DragEventArgs e)
     {
-        e.Effects = e.Data.GetDataPresent("Dextromethorphan.TrackPaths") ? DragDropEffects.Move : DragDropEffects.None;
+        var isPlaylistTarget = DataContext is MainViewModel
+        {
+            IsPlaylistView: true,
+            SelectedCard.PlaylistId: not null
+        };
+        e.Effects = ResolveDropEffect(
+            e.Data.GetDataPresent("Dextromethorphan.TrackPaths"),
+            e.AllowedEffects,
+            isPlaylistTarget);
         e.Handled = true;
     }
 
     private async void TrackList_Drop(object sender, DragEventArgs e)
     {
         if (DataContext is not MainViewModel viewModel || !e.Data.GetDataPresent("Dextromethorphan.TrackPaths")) return;
-        var paths = e.Data.GetData("Dextromethorphan.TrackPaths") as string[] ?? [];
-        if (viewModel.IsPlaylistView && viewModel.SelectedCard?.PlaylistId is not null)
+        try
         {
-            var target = FindVisualParent<ListBoxItem>(e.OriginalSource as DependencyObject);
-            var index = target is null ? TrackList.Items.Count : TrackList.ItemContainerGenerator.IndexFromContainer(target);
-            var isReorder = paths.Any(path => viewModel.BrowseTracks.Any(track => track.Path.Equals(path, StringComparison.OrdinalIgnoreCase)));
-            if (isReorder) await viewModel.MoveTracksInPlaylistAsync(viewModel.SelectedCard, paths, index);
-            else await viewModel.AddPathsToPlaylistAsync(viewModel.SelectedCard, paths);
+            var paths = e.Data.GetData("Dextromethorphan.TrackPaths") as string[] ?? [];
+            if (viewModel.IsPlaylistView && viewModel.SelectedCard?.PlaylistId is not null)
+            {
+                var target = FindVisualParent<ListBoxItem>(e.OriginalSource as DependencyObject);
+                var index = target is null ? TrackList.Items.Count : TrackList.ItemContainerGenerator.IndexFromContainer(target);
+                var isReorder = paths.Any(path => viewModel.BrowseTracks.Any(track => track.Path.Equals(path, StringComparison.OrdinalIgnoreCase)));
+                if (isReorder) await viewModel.MoveTracksInPlaylistAsync(viewModel.SelectedCard, paths, index);
+                else await viewModel.AddPathsToPlaylistAsync(viewModel.SelectedCard, paths);
+            }
+            else
+            {
+                viewModel.AddPathsToQueue(paths);
+            }
+            e.Handled = true;
         }
-        else
+        catch (Exception exception)
         {
-            viewModel.AddPathsToQueue(paths);
+            ErrorDialog.Show(Window.GetWindow(this), exception, string.Empty, true, "Track drop failed");
         }
-        e.Handled = true;
     }
 
     private static T? FindVisualParent<T>(DependencyObject? child) where T : DependencyObject
@@ -280,7 +345,14 @@ public partial class TrackListView : UserControl
             || !int.TryParse(button.Tag?.ToString(), out var rating))
             return;
         e.Handled = true;
-        await viewModel.SetTrackRatingAsync(track, track.Rating == rating ? 0 : rating);
+        try
+        {
+            await viewModel.SetTrackRatingAsync(track, track.Rating == rating ? 0 : rating);
+        }
+        catch (Exception exception)
+        {
+            ErrorDialog.Show(Window.GetWindow(this), exception, string.Empty, true, "Track rating could not be updated");
+        }
     }
 
     private async void LocateMissing_Click(
@@ -306,9 +378,16 @@ public partial class TrackListView : UserControl
             && Directory.Exists(oldDirectory))
             dialog.InitialDirectory = oldDirectory;
 
-        if (dialog.ShowDialog(Window.GetWindow(this)) == true)
+        if (dialog.ShowDialog(Window.GetWindow(this)) != true) return;
+        try
+        {
             await viewModel.RelinkMissingTrackAsync(
                 track,
                 dialog.FileName);
+        }
+        catch (Exception exception)
+        {
+            ErrorDialog.Show(Window.GetWindow(this), exception, string.Empty, true, "Missing track could not be relinked");
+        }
     }
 }

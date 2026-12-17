@@ -80,4 +80,5 @@ if ($Installer) {
     $iscc = Get-Command ISCC.exe -ErrorAction SilentlyContinue
     if (-not $iscc) { throw 'Inno Setup 6 is required for -Installer (ISCC.exe was not found).' }
     & $iscc.Source "/DRuntime=$Runtime" (Join-Path $root 'installer\Dextromethorphan.iss')
+    if ($LASTEXITCODE -ne 0) { throw "Installer build failed with exit code $LASTEXITCODE." }
 }

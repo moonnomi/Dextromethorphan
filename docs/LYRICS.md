@@ -4,14 +4,16 @@ Dextromethorphan supports plain text, standard LRC, enhanced LRC word timing, si
 
 ## Local sources
 
-Lyrics are resolved without changing the audio file. The order is:
+Lyrics are resolved without changing the audio file. When no explicit source has been chosen for the current track, automatic resolution follows this order:
 
-1. the alternate file previously chosen for that track;
+1. an alternate local file previously chosen for that track;
 2. an exact-name `.lrc`, then an exact-name `.txt` beside the track;
 3. language variants such as `track.ja.lrc`;
 4. files matching the title or `artist - title`;
 5. lyrics embedded in the track metadata;
 6. a previously confirmed online result, when online lookup is enabled.
+
+Explicitly selecting a local file, embedded metadata, or cached online result from the source selector saves that choice for the track until another source is selected or a local sidecar is removed. Sidecar text is never stored in place of embedded tag lyrics; legacy databases migrated from schema 8 lazily verify and repair `lyrics_source` provenance when the audio file is accessible online while preserving offline stored lyrics conservatively.
 
 Use the controls above the lyric panel to reload sources, choose an alternate LRC/TXT file, edit or create a UTF-8 sidecar, or remove a local sidecar. Removing lyrics never edits or deletes the audio file. The per-track offset slider is persisted in settings and can compensate for lyrics that consistently run early or late.
 

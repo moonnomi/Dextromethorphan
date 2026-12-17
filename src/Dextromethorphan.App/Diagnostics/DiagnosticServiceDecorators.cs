@@ -23,20 +23,28 @@ internal sealed class DiagnosticLibraryRepository(ILibraryRepository inner, Deve
         diagnostics.MeasureAsync("repository", "library.upsert-one", () => inner.UpsertAsync(track, cancellationToken));
 
     public Task UpsertBatchAsync(IReadOnlyCollection<Track> tracks, CancellationToken cancellationToken = default) =>
-        diagnostics.MeasureAsync("repository", "library.upsert-batch", () => inner.UpsertBatchAsync(tracks, cancellationToken),
-            new Dictionary<string, object?> { ["count"] = tracks.Count });
+        diagnostics.Enabled
+            ? diagnostics.MeasureAsync("repository", "library.upsert-batch", () => inner.UpsertBatchAsync(tracks, cancellationToken),
+                new Dictionary<string, object?> { ["count"] = tracks.Count })
+            : inner.UpsertBatchAsync(tracks, cancellationToken);
 
     public Task ReconcileCueSheetAsync(string cueSheetPath, IReadOnlyCollection<Track> tracks, CancellationToken cancellationToken = default) =>
-        diagnostics.MeasureAsync("repository", "library.reconcile-cue", () => inner.ReconcileCueSheetAsync(cueSheetPath, tracks, cancellationToken),
-            new Dictionary<string, object?> { ["count"] = tracks.Count });
+        diagnostics.Enabled
+            ? diagnostics.MeasureAsync("repository", "library.reconcile-cue", () => inner.ReconcileCueSheetAsync(cueSheetPath, tracks, cancellationToken),
+                new Dictionary<string, object?> { ["count"] = tracks.Count })
+            : inner.ReconcileCueSheetAsync(cueSheetPath, tracks, cancellationToken);
 
     public Task RemoveMissingAsync(IReadOnlyCollection<string> roots, CancellationToken cancellationToken = default) =>
-        diagnostics.MeasureAsync("repository", "library.remove-missing", () => inner.RemoveMissingAsync(roots, cancellationToken),
-            new Dictionary<string, object?> { ["roots"] = roots.Count });
+        diagnostics.Enabled
+            ? diagnostics.MeasureAsync("repository", "library.remove-missing", () => inner.RemoveMissingAsync(roots, cancellationToken),
+                new Dictionary<string, object?> { ["roots"] = roots.Count })
+            : inner.RemoveMissingAsync(roots, cancellationToken);
 
     public Task MarkMissingAsync(IReadOnlyCollection<string> paths, CancellationToken cancellationToken = default) =>
-        diagnostics.MeasureAsync("repository", "library.mark-missing", () => inner.MarkMissingAsync(paths, cancellationToken),
-            new Dictionary<string, object?> { ["paths"] = paths.Count });
+        diagnostics.Enabled
+            ? diagnostics.MeasureAsync("repository", "library.mark-missing", () => inner.MarkMissingAsync(paths, cancellationToken),
+                new Dictionary<string, object?> { ["paths"] = paths.Count })
+            : inner.MarkMissingAsync(paths, cancellationToken);
 
     public Task RelinkAsync(string previousPath, Track replacement, CancellationToken cancellationToken = default) =>
         diagnostics.MeasureAsync("repository", "library.relink", () => inner.RelinkAsync(previousPath, replacement, cancellationToken));
@@ -45,8 +53,10 @@ internal sealed class DiagnosticLibraryRepository(ILibraryRepository inner, Deve
         diagnostics.MeasureAsync("repository", "library.relink-missing", () => inner.RelinkMissingAsync(trackId, replacement, cancellationToken));
 
     public Task RemoveTracksAsync(IReadOnlyCollection<long> trackIds, CancellationToken cancellationToken = default) =>
-        diagnostics.MeasureAsync("repository", "library.remove-tracks", () => inner.RemoveTracksAsync(trackIds, cancellationToken),
-            new Dictionary<string, object?> { ["tracks"] = trackIds.Count });
+        diagnostics.Enabled
+            ? diagnostics.MeasureAsync("repository", "library.remove-tracks", () => inner.RemoveTracksAsync(trackIds, cancellationToken),
+                new Dictionary<string, object?> { ["tracks"] = trackIds.Count })
+            : inner.RemoveTracksAsync(trackIds, cancellationToken);
 
     public Task<IReadOnlyList<Track>> GetMissingAsync(CancellationToken cancellationToken = default) =>
         MeasureCountAsync("library.get-missing", () => inner.GetMissingAsync(cancellationToken));
@@ -58,15 +68,21 @@ internal sealed class DiagnosticLibraryRepository(ILibraryRepository inner, Deve
         MeasureCountAsync("library.get-all", () => inner.GetAllAsync(cancellationToken));
 
     public Task<IReadOnlyList<Track>> SearchAsync(string query, int limit = 250, CancellationToken cancellationToken = default) =>
-        MeasureCountAsync("library.search", () => inner.SearchAsync(query, limit, cancellationToken),
-            new Dictionary<string, object?> { ["queryLength"] = query.Length, ["limit"] = limit });
+        diagnostics.Enabled
+            ? MeasureCountAsync("library.search", () => inner.SearchAsync(query, limit, cancellationToken),
+                new Dictionary<string, object?> { ["queryLength"] = query.Length, ["limit"] = limit })
+            : inner.SearchAsync(query, limit, cancellationToken);
 
     public Task<IReadOnlyList<Track>> SearchStructuredAsync(LibrarySearchQuery query, CancellationToken cancellationToken = default) =>
-        MeasureCountAsync("library.search-structured", () => inner.SearchStructuredAsync(query, cancellationToken));
+        diagnostics.Enabled
+            ? MeasureCountAsync("library.search-structured", () => inner.SearchStructuredAsync(query, cancellationToken))
+            : inner.SearchStructuredAsync(query, cancellationToken);
 
     public Task<IReadOnlyList<Track>> GetRecentlyAddedAsync(int limit = 100, CancellationToken cancellationToken = default) =>
-        MeasureCountAsync("library.recent", () => inner.GetRecentlyAddedAsync(limit, cancellationToken),
-            new Dictionary<string, object?> { ["limit"] = limit });
+        diagnostics.Enabled
+            ? MeasureCountAsync("library.recent", () => inner.GetRecentlyAddedAsync(limit, cancellationToken),
+                new Dictionary<string, object?> { ["limit"] = limit })
+            : inner.GetRecentlyAddedAsync(limit, cancellationToken);
 
     public Task<LibraryStats> GetStatsAsync(CancellationToken cancellationToken = default) =>
         diagnostics.MeasureAsync("repository", "library.stats", () => inner.GetStatsAsync(cancellationToken));
@@ -94,6 +110,12 @@ internal sealed class DiagnosticLibraryRepository(ILibraryRepository inner, Deve
 
     public Task DeleteBookmarkAsync(long bookmarkId, CancellationToken cancellationToken = default) =>
         diagnostics.MeasureAsync("repository", "library.delete-bookmark", () => inner.DeleteBookmarkAsync(bookmarkId, cancellationToken));
+
+    public Task<StoredTrackLyrics?> GetLyricsAsync(string path, CancellationToken cancellationToken = default) =>
+        diagnostics.MeasureAsync("repository", "library.get-lyrics", () => inner.GetLyricsAsync(path, cancellationToken));
+
+    public Task UpdateTrackLyricsAsync(string path, string lyrics, LyricsOrigin source, CancellationToken cancellationToken = default) =>
+        diagnostics.MeasureAsync("repository", "library.update-lyrics", () => inner.UpdateTrackLyricsAsync(path, lyrics, source, cancellationToken));
 
     private async Task<T> MeasureCountAsync<T>(string operation, Func<Task<T>> action, Dictionary<string, object?>? data = null)
     {
@@ -152,16 +174,22 @@ internal sealed class DiagnosticPlaylistRepository(IPlaylistRepository inner, De
         diagnostics.MeasureAsync("repository", "playlist.delete", () => inner.DeleteAsync(playlistId, cancellationToken));
 
     public Task ReplaceTracksAsync(long playlistId, IReadOnlyList<long> trackIds, CancellationToken cancellationToken = default) =>
-        diagnostics.MeasureAsync("repository", "playlist.replace-tracks", () => inner.ReplaceTracksAsync(playlistId, trackIds, cancellationToken),
-            new Dictionary<string, object?> { ["count"] = trackIds.Count });
+        diagnostics.Enabled
+            ? diagnostics.MeasureAsync("repository", "playlist.replace-tracks", () => inner.ReplaceTracksAsync(playlistId, trackIds, cancellationToken),
+                new Dictionary<string, object?> { ["count"] = trackIds.Count })
+            : inner.ReplaceTracksAsync(playlistId, trackIds, cancellationToken);
 
     public Task AddTracksAsync(long playlistId, IReadOnlyList<long> trackIds, CancellationToken cancellationToken = default) =>
-        diagnostics.MeasureAsync("repository", "playlist.add-tracks", () => inner.AddTracksAsync(playlistId, trackIds, cancellationToken),
-            new Dictionary<string, object?> { ["count"] = trackIds.Count });
+        diagnostics.Enabled
+            ? diagnostics.MeasureAsync("repository", "playlist.add-tracks", () => inner.AddTracksAsync(playlistId, trackIds, cancellationToken),
+                new Dictionary<string, object?> { ["count"] = trackIds.Count })
+            : inner.AddTracksAsync(playlistId, trackIds, cancellationToken);
 
     public Task MoveTracksAsync(long playlistId, IReadOnlyList<long> trackIds, int destinationIndex, CancellationToken cancellationToken = default) =>
-        diagnostics.MeasureAsync("repository", "playlist.move-tracks", () => inner.MoveTracksAsync(playlistId, trackIds, destinationIndex, cancellationToken),
-            new Dictionary<string, object?> { ["count"] = trackIds.Count, ["destinationIndex"] = destinationIndex });
+        diagnostics.Enabled
+            ? diagnostics.MeasureAsync("repository", "playlist.move-tracks", () => inner.MoveTracksAsync(playlistId, trackIds, destinationIndex, cancellationToken),
+                new Dictionary<string, object?> { ["count"] = trackIds.Count, ["destinationIndex"] = destinationIndex })
+            : inner.MoveTracksAsync(playlistId, trackIds, destinationIndex, cancellationToken);
 
     public Task<IReadOnlyList<Track>> GetTracksAsync(long playlistId, CancellationToken cancellationToken = default) =>
         MeasureCountAsync("playlist.get-tracks", () => inner.GetTracksAsync(playlistId, cancellationToken));
@@ -193,12 +221,16 @@ internal sealed class DiagnosticArtworkCache(IArtworkCache inner, DeveloperDiagn
     public bool IsManagedPath(string? path) => inner.IsManagedPath(path);
 
     public Task<string?> StoreAsync(string mediaPath, DateTimeOffset modifiedAt, ReadOnlyMemory<byte> artwork, CancellationToken cancellationToken = default) =>
-        diagnostics.MeasureAsync("artwork", "cache.store", () => inner.StoreAsync(mediaPath, modifiedAt, artwork, cancellationToken),
-            new Dictionary<string, object?> { ["bytes"] = artwork.Length });
+        diagnostics.Enabled
+            ? diagnostics.MeasureAsync("artwork", "cache.store", () => inner.StoreAsync(mediaPath, modifiedAt, artwork, cancellationToken),
+                new Dictionary<string, object?> { ["bytes"] = artwork.Length })
+            : inner.StoreAsync(mediaPath, modifiedAt, artwork, cancellationToken);
 
     public Task<string?> GetOrCreateAsync(string mediaPath, CancellationToken cancellationToken = default) =>
-        diagnostics.MeasureAsync("artwork", "cache.lookup", () => inner.GetOrCreateAsync(mediaPath, cancellationToken),
-            new Dictionary<string, object?> { ["extension"] = Path.GetExtension(mediaPath) });
+        diagnostics.Enabled
+            ? diagnostics.MeasureAsync("artwork", "cache.lookup", () => inner.GetOrCreateAsync(mediaPath, cancellationToken),
+                new Dictionary<string, object?> { ["extension"] = Path.GetExtension(mediaPath) })
+            : inner.GetOrCreateAsync(mediaPath, cancellationToken);
 
     public Task<ArtworkCacheStats> GetStatsAsync(CancellationToken cancellationToken = default) =>
         diagnostics.MeasureAsync("artwork", "cache.stats", () => inner.GetStatsAsync(cancellationToken));

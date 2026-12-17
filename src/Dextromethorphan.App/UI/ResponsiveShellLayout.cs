@@ -57,3 +57,19 @@ internal readonly record struct ResponsiveShellMetrics(
             VisualizerWidth: 58);
     }
 }
+
+/// <summary>Space for the record shelf comes after native chrome and the user's
+/// inspector. Choosing a width never edits persisted queue or density settings.</summary>
+internal readonly record struct RecordShelfMetrics(bool ShowRailLabels)
+{
+    public double RailWidth => ShowRailLabels ? 170 : 58;
+
+    public static RecordShelfMetrics ForWindow(double windowWidth, double occupiedByInspector)
+    {
+        windowWidth = double.IsFinite(windowWidth) ? Math.Max(0, windowWidth) : 0;
+        occupiedByInspector = double.IsFinite(occupiedByInspector) ? Math.Max(0, occupiedByInspector) : 0;
+        return new(windowWidth >= 1180 && windowWidth - occupiedByInspector >= 965);
+    }
+
+    public static bool StackActions(double contentWidth) => contentWidth < 620;
+}

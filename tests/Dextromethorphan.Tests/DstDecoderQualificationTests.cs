@@ -8,6 +8,9 @@ namespace Dextromethorphan.Tests;
 
 public sealed class DstDecoderQualificationTests
 {
+    public static bool HasExternalFixtures => !string.IsNullOrWhiteSpace(
+        Environment.GetEnvironmentVariable("DEXTROMETHORPHAN_DST_FIXTURES"));
+
     [Fact]
     public void NativeDecoderRejectsMalformedFrameCleanly()
     {
@@ -119,13 +122,15 @@ public sealed class DstDecoderQualificationTests
         }
     }
 
-    [Fact]
+    [Fact(
+        Skip = "External DST fixtures unavailable. Set DEXTROMETHORPHAN_DST_FIXTURES to run.",
+        SkipUnless = nameof(HasExternalFixtures))]
     [Trait("Category", "ExternalAudioFixture")]
     public void ExternalCompressedFrameIsBitExactAndSeekableThroughDop()
     {
         var root = Environment.GetEnvironmentVariable(
             "DEXTROMETHORPHAN_DST_FIXTURES");
-        if (string.IsNullOrWhiteSpace(root)) return;
+        Assert.False(string.IsNullOrWhiteSpace(root));
         var fixturePaths = Enumerable.Range(1, 3)
             .SelectMany(index => new[]
             {

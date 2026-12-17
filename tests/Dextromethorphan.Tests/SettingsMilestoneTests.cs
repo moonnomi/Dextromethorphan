@@ -153,6 +153,7 @@ public sealed class SettingsMilestoneTests : IDisposable
                 settings.BackgroundOpacity = 0.8;
                 settings.AnimationsEnabled = false;
                 settings.VisualizerEnabled = true;
+                settings.WaveformSeekBarEnabled = true;
                 settings.AlbumTileSize = 300;
                 settings.DashboardModules = ["Lyrics"];
                 settings.QueuePanelVisible = false;
@@ -184,6 +185,9 @@ public sealed class SettingsMilestoneTests : IDisposable
         Assert.Equal(
             defaults.VisualizerEnabled,
             service.Current.VisualizerEnabled);
+        Assert.Equal(
+            defaults.WaveformSeekBarEnabled,
+            service.Current.WaveformSeekBarEnabled);
         Assert.Equal(defaults.AlbumTileSize, service.Current.AlbumTileSize);
         Assert.Equal(defaults.DashboardModules, service.Current.DashboardModules);
         Assert.Equal(
@@ -304,6 +308,7 @@ public sealed class SettingsMilestoneTests : IDisposable
             nameof(AppSettings.LyricOffsetsMilliseconds),
             nameof(AppSettings.SelectedLyricFiles),
             nameof(AppSettings.SelectedOnlineLyrics),
+            nameof(AppSettings.SelectedLyricSources),
             nameof(AppSettings.KeyBindings),
             nameof(AppSettings.PlaybackSession)
         };
@@ -316,6 +321,7 @@ public sealed class SettingsMilestoneTests : IDisposable
             nameof(AppSettings.BackgroundOpacity),
             nameof(AppSettings.AnimationsEnabled),
             nameof(AppSettings.VisualizerEnabled),
+            nameof(AppSettings.WaveformSeekBarEnabled),
             nameof(AppSettings.DebugMode),
             nameof(AppSettings.AmbienceEnabled),
             nameof(AppSettings.PlayerArtworkGlow),

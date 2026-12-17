@@ -119,6 +119,55 @@ public sealed class MetadataAndSearchTests
     }
 
     [Fact]
+    public async Task ExclusionsAndCompilationFiltersReturnTheExpectedRecordings()
+    {
+        var token = TestContext.Current.CancellationToken;
+        var root = Directory.CreateTempSubdirectory("dextro-search-").FullName;
+        var repository = new SqliteLibraryRepository(new AppPaths(root));
+        try
+        {
+            await repository.InitializeAsync(token);
+            // Neutral paths ensure -flac actually checks the codec, not a filename extension.
+            Track[] tracks =
+            [
+                new() { Path = Path.Combine(root, "a.audio"), Title = "Studio cut", Artist = "Muse", Codec = "FLAC" },
+                new() { Path = Path.Combine(root, "b.audio"), Title = "Live cut", Artist = "Muse", Codec = "MP3", IsCompilation = true },
+                new() { Path = Path.Combine(root, "c.audio"), Title = "Anthology", AlbumArtist = "Various Artists", Codec = "AAC" },
+                new() { Path = Path.Combine(root, "d.audio"), Title = "Live session", Codec = "MP3" }
+            ];
+            await repository.UpsertBatchAsync(tracks, token);
+
+            (string Query, string[] Titles)[] cases =
+            [
+                ("-live", ["Anthology", "Studio cut"]),
+                ("-\"live cut\"", ["Anthology", "Live session", "Studio cut"]),
+                ("artist:muse -live", ["Studio cut"]),
+                ("-flac", ["Anthology", "Live cut", "Live session"]),
+                ("compilation:yes", ["Anthology", "Live cut"]),
+                ("compilation:1", ["Anthology", "Live cut"]),
+                ("compilation:false", ["Live session", "Studio cut"]),
+                ("compilation:0", ["Live session", "Studio cut"]),
+                ("compilation:no", ["Live session", "Studio cut"]),
+                ("-compilation:false", ["Anthology", "Live cut"]),
+                ("-compilation:true", ["Live session", "Studio cut"])
+            ];
+            foreach (var (text, expected) in cases)
+            {
+                var query = LibrarySearchQuery.Parse(text);
+                Assert.Equal(expected, tracks.Where(query.Matches).Select(t => t.Title).Order(StringComparer.Ordinal));
+                var actual = await repository.SearchStructuredAsync(query, token);
+                Assert.Equal(expected, actual.Select(t => t.Title).Order(StringComparer.Ordinal));
+            }
+        }
+        finally
+        {
+            using var pool = new Microsoft.Data.Sqlite.SqliteConnection(repository.ConnectionString);
+            Microsoft.Data.Sqlite.SqliteConnection.ClearPool(pool);
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
     public void MultiValueSeparatorsAreConfigurableWithoutSplittingNames()
     {
         var index = new LibraryGroupingIndex();

@@ -255,7 +255,7 @@ The November [performance requalification](performance/PERFORMANCE-UPGRADES-2026
 - [x] **P1 PLAY-003** Expose speed, pitch, preserve-pitch, reset, and per-track override controls.
 - [x] **P1 PLAY-004** Add Stop after current and Stop after queue controls with persistent indicators.
 - [x] **P1 PLAY-005** Add clickable 0–5 star rating, Love, and clear-rating actions in track rows and Now Playing.
-- [x] **P1 PLAY-006** Add seek hover tooltip, chapter markers, bookmark markers, and optional waveform. The optional waveform remains deferred with `VIS-002`.
+- [x] **P1 PLAY-006** Add seek hover tooltip, chapter markers, bookmark markers, and optional waveform. Chapter/bookmark hover tooltips and live `SeekStatusText` are implemented, and the opt-in cached waveform is complete under `VIS-002`.
 - [x] **P1 PLAY-007** Add queue insertion markers, multi-select, remove selected, move to top/bottom, and keyboard reordering.
 - [x] **P1 PLAY-008** Add queue history/previously played and a clear distinction between current, next, and later items.
 - [x] **P1 PLAY-009** Confirm shuffle order is stable, avoids immediate repeats, survives edits, and restores across sessions.
@@ -276,8 +276,8 @@ The November [performance requalification](performance/PERFORMANCE-UPGRADES-2026
 
 ### Optional visual playback features
 
-- [x] **P2 VIS-001** Add a low-overhead FFT spectrum visualizer that can be fully disabled.
-- [ ] **P2 VIS-002** Add a cached waveform seek bar generated in the background.
+- [x] **P2 VIS-001** Add a low-overhead FFT spectrum visualizer that can be fully disabled. Demand-gated across hidden/minimized/paused/reduced-motion/DSD states without mutating saved user preference.
+- [x] **P2 VIS-002** Add a cached waveform seek bar generated in the background. Opt-in (`WaveformSeekBarEnabled`, default off) with versioned binary cache (`waveform-cache`), bounded memory/disk eviction, CUE segment bounds, and DSD/DoP exclusion.
 - [ ] **P2 VIS-003** Verify visualizers do not alter the direct audio path or cause callback underruns. Byte-for-byte pass-through coverage is complete; extended underrun qualification remains.
 
 ---
@@ -301,7 +301,7 @@ The November [performance requalification](performance/PERFORMANCE-UPGRADES-2026
 
 ## Milestone 7 — UI polish, accessibility, and interaction consistency
 
-**Status (2026-09-05): open.** Shared Settings navigation and diagnostic views are extracted; short-window category scrolling and the left-docked queue smoke case are verified. See the [follow-up report](MILESTONE-7-STATUS-2026-09-05.md) for evidence and remaining qualification gaps.
+**Status (2026-12-12): open.** Shared Settings navigation, diagnostic views, `QueueInspectorView`, `NowPlayingView`, `PlaybackStateGlyph`, and `SeekFeedbackFormatter` are extracted and covered by populated windowing smoke (`artifacts/qualification/polish-20261212`) and STA accessibility tests. Mixed-DPI multi-monitor moves (`UX-008`), Narrator traversal (`A11Y-003`), and full manual accessibility qualification remain open; see the [earlier follow-up report](MILESTONE-7-STATUS-2026-09-05.md).
 
 ### Visual and interaction system
 
@@ -443,7 +443,7 @@ A build is not called consumer-ready until all of the following are true:
 
 - [ ] **GATE-001** All P0 items are complete and no known data-loss, Windows-volume, playback-blocking, or routine-crash defect remains.
 - [ ] **GATE-002** Required P1 items for the chosen release scope are complete; deferred items are explicitly documented.
-- [ ] **GATE-003** Performance budgets pass on the reference 10k/50k libraries on the current build. The [July gate report](performance/GATE-REPORT-2026-07-28.md) is historical.
+- [ ] **GATE-003** Performance budgets pass on the reference 10k/50k libraries on the current build. On 2026-12-12, 10k passed 8/10 gates (cold start `2125.789` ms and concurrent workload passed; scroll worst `220.314` ms / `8` frames > 50 ms failed) and 50k passed 7/10 gates (scroll worst `212.945` ms / `8` frames > 50 ms and working set `318.7` MB vs `314.6` MB failed); the [July gate report](performance/GATE-REPORT-2026-07-28.md) is historical.
 - [ ] **GATE-004** Playback and scanning soak tests pass without unbounded memory growth or audio underruns.
 - [ ] **GATE-005** Core audio paths pass the clean-machine format matrix; exclusive/DoP claims pass the available hardware matrix.
 - [ ] **GATE-006** Database upgrade, backup/restore, offline-source, crash-recovery, installer-upgrade, and uninstall flows pass.

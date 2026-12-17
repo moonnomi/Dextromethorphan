@@ -8,15 +8,13 @@ namespace Dextromethorphan.Tests;
 
 public sealed class AudioHardwareQualificationTests
 {
-    [Fact]
+    [Fact(
+        Skip = HardwareTestConditions.AudioHardwareSkipReason,
+        SkipUnless = nameof(HardwareTestConditions.IsAudioHardwareEnabled),
+        SkipType = typeof(HardwareTestConditions))]
     [Trait("Category", "AudioHardware")]
     public async Task ActiveWindowsEndpointReportsMixAndExclusiveMatrix()
     {
-        if (!OperatingSystem.IsWindows()
-            || Environment.GetEnvironmentVariable(
-                "DEXTROMETHORPHAN_RUN_AUDIO_HARDWARE_TESTS") != "1")
-            return;
-
         await using var engine = new WasapiAudioEngine();
         var devices = await engine.GetOutputDevicesAsync(
             TestContext.Current.CancellationToken);

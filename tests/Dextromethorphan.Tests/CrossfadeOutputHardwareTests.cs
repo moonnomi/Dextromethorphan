@@ -6,11 +6,13 @@ namespace Dextromethorphan.Tests;
 
 public sealed class CrossfadeOutputHardwareTests
 {
-    [Fact]
+    [Fact(
+        Skip = HardwareTestConditions.CrossfadeHardwareSkipReason,
+        SkipUnless = nameof(HardwareTestConditions.IsCrossfadeHardwareEnabled),
+        SkipType = typeof(HardwareTestConditions))]
     [Trait("Category", "AudioHardware")]
     public async Task SeekPreservesPreparedNextTrackAndSubmitsMixedAudio()
     {
-        if (Environment.GetEnvironmentVariable("DEXTROMETHORPHAN_RUN_CROSSFADE_TEST") != "1") return;
         var path = Path.Combine(Path.GetTempPath(), $"dextro-crossfade-{Guid.NewGuid():N}.wav");
         try
         {
@@ -20,18 +22,19 @@ public sealed class CrossfadeOutputHardwareTests
                     var sample = (float)(.01 * Math.Sin(i * 2 * Math.PI * 440 / 48000));
                     writer.WriteSample(sample); writer.WriteSample(sample);
                 }
+            var token = TestContext.Current.CancellationToken;
             await using var engine = new WasapiAudioEngine();
-            await engine.SetPlaybackOptionsAsync(new AudioPlaybackOptions { TransitionMode = TransitionMode.Crossfade, CrossfadeSeconds = 2 });
+            await engine.SetPlaybackOptionsAsync(new AudioPlaybackOptions { TransitionMode = TransitionMode.Crossfade, CrossfadeSeconds = 2 }, token);
             var track = new Track { Path = path, Title = "Synthetic crossfade probe", Duration = TimeSpan.FromSeconds(8) };
             var completed = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
             engine.TrackTransitioned += (_, args) => completed.TrySetResult(args.Crossfaded);
-            await engine.LoadAsync(track);
-            await engine.QueueNextAsync(track with { Id = 2, Title = "Synthetic next probe" });
-            await engine.SeekAsync(TimeSpan.FromSeconds(4));
+            await engine.LoadAsync(track, token);
+            await engine.QueueNextAsync(track with { Id = 2, Title = "Synthetic next probe" }, token);
+            await engine.SeekAsync(TimeSpan.FromSeconds(4), token);
             Assert.Contains("next queued", engine.Diagnostics!.Reason);
-            await engine.PlayAsync();
-            Assert.True(await completed.Task.WaitAsync(TimeSpan.FromSeconds(8), TestContext.Current.CancellationToken));
-            await engine.PauseAsync();
+            await engine.PlayAsync(token);
+            Assert.True(await completed.Task.WaitAsync(TimeSpan.FromSeconds(8), token));
+            await engine.PauseAsync(token);
             Assert.True(engine.Diagnostics!.OutputMeasurement!.Frames > 0);
             Assert.True(engine.Diagnostics.CrossfadeMeasurement!.MixedFrames > 0);
             Assert.Equal(0, engine.Diagnostics.OutputMeasurement.NonFiniteSamples);
@@ -39,11 +42,13 @@ public sealed class CrossfadeOutputHardwareTests
         finally { File.Delete(path); }
     }
 
-    [Fact]
+    [Fact(
+        Skip = HardwareTestConditions.CrossfadeHardwareSkipReason,
+        SkipUnless = nameof(HardwareTestConditions.IsCrossfadeHardwareEnabled),
+        SkipType = typeof(HardwareTestConditions))]
     [Trait("Category", "AudioHardware")]
     public async Task DynamicWaveformPlanAdvancesBothCuePointsAndReachesWasapi()
     {
-        if (Environment.GetEnvironmentVariable("DEXTROMETHORPHAN_RUN_CROSSFADE_TEST") != "1") return;
         var root = Path.Combine(Path.GetTempPath(), $"dextro-smart-crossfade-{Guid.NewGuid():N}");
         Directory.CreateDirectory(root);
         var outgoingPath = Path.Combine(root, "outgoing.wav");

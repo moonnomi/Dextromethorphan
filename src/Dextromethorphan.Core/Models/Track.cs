@@ -1,5 +1,14 @@
 namespace Dextromethorphan.Core.Models;
 
+public enum LyricsOrigin
+{
+    Legacy = 0,
+    None = 1,
+    Embedded = 2
+}
+
+public readonly record struct StoredTrackLyrics(string Lyrics, LyricsOrigin Source);
+
 public sealed record Track
 {
     private readonly CueSegment? _segment;
@@ -65,6 +74,8 @@ public sealed record Track
     public byte[]? Artwork { get; init; }
     public string? ArtworkPath { get; init; }
     public string Lyrics { get; init; } = "";
+    public LyricsOrigin LyricsSource { get; init; } = LyricsOrigin.Embedded;
+    public bool HasLoadedLyrics { get; init; } = true;
     public IReadOnlyList<AudioChapter> Chapters { get; init; } = [];
     public bool IsMissing { get; init; }
 

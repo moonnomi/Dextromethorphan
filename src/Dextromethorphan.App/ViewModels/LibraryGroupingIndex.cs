@@ -39,40 +39,53 @@ internal sealed class LibraryGroupingIndex
         _tracks.AddRange(tracks);
         RebuildTrackLookups();
         _cards.Clear();
-        var members = new Dictionary<GroupIdentity, List<int>>(GroupIdentityComparer.Instance);
+        // The kind is known at every insertion; keep separate maps so the full
+        // rebuild hashes just the case-insensitive group key once, not (kind, key).
+        var albums = new Dictionary<string, List<int>>(StringComparer.OrdinalIgnoreCase);
+        var artists = new Dictionary<string, List<int>>(StringComparer.OrdinalIgnoreCase);
+        var genres = new Dictionary<string, List<int>>(StringComparer.OrdinalIgnoreCase);
+        var folderGroups = new Dictionary<string, List<int>>(StringComparer.OrdinalIgnoreCase);
         var names = new MembershipNames(_separators);
         var folders = new HashSet<string>(StringComparer.OrdinalIgnoreCase).GetAlternateLookup<ReadOnlySpan<char>>();
         for (var index = 0; index < _tracks.Count; index++)
         {
             var track = _tracks[index];
             if (track.IsMissing) continue;
-            Add(new GroupIdentity("Album", names.Album(track)), index);
+            Add(albums, names.Album(track), index);
             foreach (var artist in names.Artists(track.DisplayArtist))
-                Add(new GroupIdentity("Artist", artist), index);
+                Add(artists, artist, index);
             foreach (var genre in names.Genres(track.Genre))
-                Add(new GroupIdentity("Genre", genre), index);
+                Add(genres, genre, index);
             var directory = GetDirectoryKey(track.Path);
             if (!folders.TryGetValue(directory, out var folder))
             {
                 folder = new string(directory);
                 folders.Set.Add(folder);
             }
-            Add(new GroupIdentity("Folder", folder), index);
+            Add(folderGroups, folder, index);
         }
 
-        foreach (var (identity, indexes) in members)
-            _cards[identity] = BuildCard(identity, indexes.ToArray());
+        Build("Album", albums);
+        Build("Artist", artists);
+        Build("Genre", genres);
+        Build("Folder", folderGroups);
 
         return Snapshot();
 
-        void Add(GroupIdentity identity, int index)
+        void Build(string kind, Dictionary<string, List<int>> groups)
         {
-            if (!members.TryGetValue(identity, out var indexes))
+            foreach (var (key, indexes) in groups)
             {
-                members.Add(identity, [index]);
-                return;
+                var identity = new GroupIdentity(kind, key);
+                _cards[identity] = BuildCard(identity, indexes.ToArray());
             }
-            if (indexes[^1] != index) indexes.Add(index);
+        }
+
+        static void Add(Dictionary<string, List<int>> groups, string key, int index)
+        {
+            ref var indexes = ref System.Runtime.InteropServices.CollectionsMarshal.GetValueRefOrAddDefault(groups, key, out _);
+            if (indexes is null) indexes = [index];
+            else if (indexes[^1] != index) indexes.Add(index);
         }
     }
 
@@ -210,7 +223,7 @@ internal sealed class LibraryGroupingIndex
     {
         var first = _tracks[members.Min()];
         var artist = AlbumArtist(first);
-        Array.Sort(members, _albumOrder ??= Comparer<int>.Create(CompareAlbumMembers));
+        EnsureSorted(members, _albumOrder ??= Comparer<int>.Create(CompareAlbumMembers));
         var year = _tracks[members[0]].Year;
         foreach (var member in members)
             year = Math.Max(year, _tracks[member].Year);
@@ -253,13 +266,26 @@ internal sealed class LibraryGroupingIndex
     {
         var name = Path.GetFileName(
             identity.Key.TrimEnd(Path.DirectorySeparatorChar));
-        Array.Sort(members, _folderOrder ??= Comparer<int>.Create(CompareFolderMembers));
+        EnsureSorted(members, _folderOrder ??= Comparer<int>.Create(CompareFolderMembers));
         return Card(
             identity,
             string.IsNullOrWhiteSpace(name) ? identity.Key : name,
             identity.Key,
             members,
             identity.Key);
+    }
+
+    // Browse queries already return many groups in their exact display order.
+    // Watcher batches, locale collation and custom metadata need not: never
+    // assume SQL order matches the view's comparer or its stable slot tie-break.
+    private static void EnsureSorted(int[] members, IComparer<int> comparer)
+    {
+        for (var i = 1; i < members.Length; i++)
+        {
+            if (comparer.Compare(members[i - 1], members[i]) <= 0) continue;
+            Array.Sort(members, comparer);
+            return;
+        }
     }
 
     private int CompareAlbumMembers(int left, int right)
