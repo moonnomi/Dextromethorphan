@@ -1,0 +1,421 @@
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Media;
+using System.Windows.Media.Animation;
+
+namespace Dextromethorphan.App.UI;
+
+/// <summary>Drag the selected radio button's material lens within one navigation group.
+/// The buttons still own ordinary click, keyboard, automation, and selection semantics.</summary>
+public static class LibraryRailDrag
+{
+    public static readonly DependencyProperty LensProperty = DependencyProperty.RegisterAttached(
+        "Lens", typeof(FrameworkElement), typeof(LibraryRailDrag), new PropertyMetadata(null, OnLensChanged));
+
+    public static readonly DependencyProperty AnimationsEnabledProperty = DependencyProperty.RegisterAttached(
+        "AnimationsEnabled", typeof(bool), typeof(LibraryRailDrag), new PropertyMetadata(true));
+
+    private static readonly DependencyPropertyKey SelectionSuppressedPropertyKey = DependencyProperty.RegisterAttachedReadOnly(
+        "SelectionSuppressed", typeof(bool), typeof(LibraryRailDrag), new PropertyMetadata(false));
+
+    public static readonly DependencyProperty SelectionSuppressedProperty = SelectionSuppressedPropertyKey.DependencyProperty;
+
+    private static readonly DependencyPropertyKey IsDropTargetPropertyKey = DependencyProperty.RegisterAttachedReadOnly(
+        "IsDropTarget", typeof(bool), typeof(LibraryRailDrag), new PropertyMetadata(false));
+
+    public static readonly DependencyProperty IsDropTargetProperty = IsDropTargetPropertyKey.DependencyProperty;
+
+    private static readonly DependencyProperty ControllerProperty = DependencyProperty.RegisterAttached(
+        "Controller", typeof(Controller), typeof(LibraryRailDrag), new PropertyMetadata(null));
+
+    public static void SetLens(DependencyObject element, FrameworkElement value) => element.SetValue(LensProperty, value);
+    public static FrameworkElement? GetLens(DependencyObject element) => (FrameworkElement?)element.GetValue(LensProperty);
+    public static void SetAnimationsEnabled(DependencyObject element, bool value) => element.SetValue(AnimationsEnabledProperty, value);
+    public static bool GetAnimationsEnabled(DependencyObject element) => (bool)element.GetValue(AnimationsEnabledProperty);
+    public static bool GetSelectionSuppressed(DependencyObject element) => (bool)element.GetValue(SelectionSuppressedProperty);
+    public static bool GetIsDropTarget(DependencyObject element) => (bool)element.GetValue(IsDropTargetProperty);
+
+    internal static Controller? GetController(Panel panel) => (Controller?)panel.GetValue(ControllerProperty);
+
+    private static void OnLensChanged(DependencyObject sender, DependencyPropertyChangedEventArgs e)
+    {
+        if (sender is not Panel rail) return;
+        GetController(rail)?.Dispose();
+        if (e.NewValue is FrameworkElement lens)
+            rail.SetValue(ControllerProperty, new Controller(rail, lens));
+        else
+            rail.ClearValue(ControllerProperty);
+    }
+
+    internal sealed class Controller : IDisposable
+    {
+        private readonly Panel _rail;
+        private readonly FrameworkElement _lens;
+        private readonly TranslateTransform _position = new();
+        private readonly ScaleTransform _stretch = new();
+        private Window? _window;
+        private RadioButton? _source;
+        private RadioButton? _candidate;
+        private RadioButton? _suppressedSource;
+        private RadioButton? _suppressedDestination;
+        private Point _press;
+        private Rect _origin;
+        private bool _takingCapture;
+        private bool _dragging;
+        private int _snapVersion;
+
+        internal Controller(Panel rail, FrameworkElement lens)
+        {
+            _rail = rail;
+            _lens = lens;
+            _lens.IsHitTestVisible = false;
+            _lens.RenderTransformOrigin = new Point(.5, .5);
+            _lens.RenderTransform = new TransformGroup { Children = { _stretch, _position } };
+            _lens.Visibility = Visibility.Collapsed;
+            _rail.AddHandler(Mouse.PreviewMouseDownEvent, new MouseButtonEventHandler(OnMouseDown), true);
+            _rail.AddHandler(Mouse.PreviewMouseMoveEvent, new MouseEventHandler(OnMouseMove), true);
+            _rail.AddHandler(Mouse.PreviewMouseUpEvent, new MouseButtonEventHandler(OnMouseUp), true);
+            _rail.AddHandler(Mouse.LostMouseCaptureEvent, new MouseEventHandler(OnLostCapture), true);
+            _rail.PreviewMouseWheel += OnWheel;
+            _rail.IsVisibleChanged += OnRailVisibilityChanged;
+            _rail.IsEnabledChanged += OnRailVisibilityChanged;
+            _rail.SizeChanged += OnRailSizeChanged;
+            _rail.Loaded += OnLoaded;
+            _rail.Unloaded += OnUnloaded;
+            if (_rail.IsLoaded) AttachWindow();
+        }
+
+        internal bool IsDragging => _dragging;
+
+        private bool CanFloat => MotionPolicy.IsEnabled(GetAnimationsEnabled(_rail)) && !SystemParameters.HighContrast;
+
+        private void OnMouseDown(object sender, MouseButtonEventArgs e)
+        {
+            if (e.ChangedButton != MouseButton.Left)
+            {
+                Cancel();
+                return;
+            }
+            if (!e.Handled && e.ClickCount == 1 && Keyboard.Modifiers == ModifierKeys.None)
+                Press(e.GetPosition(_rail));
+        }
+
+        private void OnMouseMove(object sender, MouseEventArgs e)
+        {
+            if (_source is not null && Move(e.GetPosition(_rail), e.LeftButton == MouseButtonState.Pressed))
+                e.Handled = true;
+        }
+
+        private void OnMouseUp(object sender, MouseButtonEventArgs e)
+        {
+            if (e.ChangedButton == MouseButton.Left && _source is not null && Release(e.GetPosition(_rail)))
+                e.Handled = true;
+        }
+
+        private void OnLostCapture(object sender, MouseEventArgs e)
+        {
+            if (_takingCapture || _source is null) return;
+            if (_dragging && Mouse.Captured != _rail || !_dragging && e.OriginalSource == _source && Mouse.Captured != _source)
+                Cancel();
+        }
+
+        private void OnWheel(object sender, MouseWheelEventArgs e)
+        {
+            if (_source is not null) Cancel();
+            // Do not consume the wheel; the rail's ScrollViewer still handles it.
+        }
+
+        private void OnLoaded(object sender, RoutedEventArgs e) => AttachWindow();
+        private void OnUnloaded(object sender, RoutedEventArgs e)
+        {
+            Cancel();
+            DetachWindow();
+        }
+
+        private void OnRailVisibilityChanged(object sender, DependencyPropertyChangedEventArgs e)
+        {
+            if (e.NewValue is false) Cancel();
+        }
+
+        private void OnRailSizeChanged(object sender, SizeChangedEventArgs e)
+        {
+            if (_source is not null || _suppressedSource is not null) Cancel();
+        }
+
+        private void OnSourceUnchecked(object sender, RoutedEventArgs e) => Cancel();
+        private void OnWindowDeactivated(object? sender, EventArgs e) => Cancel();
+
+        private void OnWindowKeyDown(object sender, KeyEventArgs e)
+        {
+            if (e.Key == Key.Escape && _source is not null)
+            {
+                Cancel();
+                e.Handled = true;
+            }
+        }
+
+        private void AttachWindow()
+        {
+            var window = Window.GetWindow(_rail);
+            if (ReferenceEquals(window, _window)) return;
+            DetachWindow();
+            _window = window;
+            if (_window is null) return;
+            _window.AddHandler(Keyboard.PreviewKeyDownEvent, new KeyEventHandler(OnWindowKeyDown), true);
+            _window.Deactivated += OnWindowDeactivated;
+        }
+
+        private void DetachWindow()
+        {
+            if (_window is null) return;
+            _window.RemoveHandler(Keyboard.PreviewKeyDownEvent, new KeyEventHandler(OnWindowKeyDown));
+            _window.Deactivated -= OnWindowDeactivated;
+            _window = null;
+        }
+
+        // Shared coordinate entry points: tests can exercise the WPF layouts and commands
+        // without delivering mouse input to a foreground window on the user's desktop.
+        internal void Press(Point point)
+        {
+            if (_source is not null) return;
+            RestoreLens();
+            var source = HitTarget(point, command: null);
+            if (source?.IsChecked != true || source.ClickMode != ClickMode.Release) return;
+            _press = point;
+            _origin = BoundsOf(source);
+            _source = source;
+            source.Unchecked += OnSourceUnchecked;
+            // Leave down unhandled, so an ordinary click keeps native focus and capture.
+        }
+
+        internal bool Move(Point point, bool leftButtonDown, Func<bool>? capture = null)
+        {
+            if (_source is not { } source) return false;
+            if (!leftButtonDown || !CanActivate(source))
+            {
+                var consumed = _dragging;
+                Cancel();
+                return consumed;
+            }
+
+            if (!_dragging)
+            {
+                if (!PassedThreshold(point - _press, SystemParameters.MinimumVerticalDragDistance))
+                    return false;
+                _takingCapture = true;
+                try
+                {
+                    // A ButtonBase releases its native press when we take capture.
+                    _dragging = capture is null ? _rail.CaptureMouse() : capture();
+                }
+                finally { _takingCapture = false; }
+                if (!_dragging)
+                {
+                    ClearSource();
+                    return false;
+                }
+                _rail.SetCurrentValue(FrameworkElement.CursorProperty, Cursors.SizeNS);
+                if (CanFloat) ShowLens(source);
+            }
+
+            var target = HitTarget(point, source.Command);
+            SetCandidate(ReferenceEquals(target, source) ? null : target);
+            if (_suppressedSource is not null)
+            {
+                if (!CanFloat) RestoreLens();
+                else
+                {
+                    var top = Math.Clamp(_origin.Top + point.Y - _press.Y, 0, Math.Max(0, _rail.ActualHeight - _origin.Height));
+                    var speedHint = Math.Min(1, Math.Abs(top - _position.Y) / 18);
+                    _position.Y = top;
+                    _stretch.ScaleY = 1.025 + .055 * speedHint;
+                }
+            }
+            return true;
+        }
+
+        internal bool Release(Point point)
+        {
+            if (_source is not { } source) return false;
+            var moved = _dragging;
+            var hit = moved && CanActivate(source) ? HitTarget(point, source.Command) : null;
+            var destination = ReferenceEquals(hit, source) ? null : hit;
+            ClearSource();
+            if (!moved) return false; // Native mouse-up still owns a simple click.
+
+            SetCandidate(null);
+            ReleaseRailCapture();
+            SnapTo(destination ?? source);
+            if (destination is not null)
+            {
+                if (source.IsKeyboardFocusWithin) destination.Focus();
+                Invoke(destination);
+            }
+            return true;
+        }
+
+        internal bool Cancel()
+        {
+            var source = _source;
+            var moved = _dragging;
+            ClearSource();
+            SetCandidate(null);
+            RestoreLens();
+            if (moved) ReleaseRailCapture();
+            else if (source?.IsMouseCaptured == true) source.ReleaseMouseCapture();
+            return source is not null;
+        }
+
+        private void ClearSource()
+        {
+            if (_source is not null) _source.Unchecked -= OnSourceUnchecked;
+            _source = null;
+            _dragging = false;
+        }
+
+        private void ReleaseRailCapture()
+        {
+            _rail.ClearValue(FrameworkElement.CursorProperty);
+            if (_rail.IsMouseCaptured) _rail.ReleaseMouseCapture();
+        }
+
+        private void ShowLens(RadioButton source)
+        {
+            _suppressedSource = source;
+            source.SetValue(SelectionSuppressedPropertyKey, true);
+            _lens.Width = _origin.Width;
+            _lens.Height = _origin.Height;
+            _position.X = _origin.Left;
+            _position.Y = _origin.Top;
+            _stretch.ScaleY = 1;
+            _lens.Visibility = Visibility.Visible;
+        }
+
+        private void SnapTo(RadioButton tab)
+        {
+            if (_suppressedSource is null || !CanFloat || !HasVisibleBounds(tab))
+            {
+                RestoreLens();
+                return;
+            }
+
+            // Both live indicators stay masked while their normal check animations run.
+            // Only the real navigation command changes the selected radio button.
+            _suppressedDestination = tab;
+            tab.SetValue(SelectionSuppressedPropertyKey, true);
+            var version = ++_snapVersion;
+            var destination = BoundsOf(tab).Top;
+            var fromY = _position.Y;
+            var fromStretch = _stretch.ScaleY;
+            var duration = TimeSpan.FromMilliseconds(155);
+            _position.Y = destination;
+            _stretch.ScaleY = 1;
+            var settle = Animation(fromY, destination, duration);
+            settle.Completed += (_, _) =>
+            {
+                if (_snapVersion == version) RestoreLens();
+            };
+            _position.BeginAnimation(TranslateTransform.YProperty, settle);
+            _stretch.BeginAnimation(ScaleTransform.ScaleYProperty, Animation(fromStretch, 1, duration));
+        }
+
+        private static DoubleAnimation Animation(double from, double to, TimeSpan duration) =>
+            new(from, to, new Duration(duration))
+            {
+                EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut },
+                FillBehavior = FillBehavior.Stop
+            };
+
+        private void RestoreLens()
+        {
+            if (_suppressedSource is null && _suppressedDestination is null) return;
+            _snapVersion++;
+            _lens.Visibility = Visibility.Collapsed;
+            _position.BeginAnimation(TranslateTransform.YProperty, null);
+            _stretch.BeginAnimation(ScaleTransform.ScaleYProperty, null);
+            _suppressedSource?.ClearValue(SelectionSuppressedPropertyKey);
+            _suppressedDestination?.ClearValue(SelectionSuppressedPropertyKey);
+            _suppressedSource = null;
+            _suppressedDestination = null;
+        }
+
+        private void SetCandidate(RadioButton? target)
+        {
+            if (ReferenceEquals(target, _candidate)) return;
+            _candidate?.ClearValue(IsDropTargetPropertyKey);
+            _candidate = target;
+            _candidate?.SetValue(IsDropTargetPropertyKey, true);
+        }
+
+        private RadioButton? HitTarget(Point point, ICommand? command)
+        {
+            var viewport = VisibleRailBounds();
+            if (!viewport.Contains(point)) return null;
+            foreach (UIElement child in _rail.Children)
+            {
+                if (child is RadioButton tab && HasVisibleBounds(tab)
+                    && (command is null || ReferenceEquals(tab.Command, command))
+                    && BoundsOf(tab).Contains(point) && CanActivate(tab))
+                    return tab;
+            }
+            return null;
+        }
+
+        private Rect VisibleRailBounds()
+        {
+            var viewport = new Rect(_rail.RenderSize);
+            for (Visual? visual = _rail; visual is not null; visual = VisualTreeHelper.GetParent(visual) as Visual)
+            {
+                if (visual is UIElement { Visibility: not Visibility.Visible }) return Rect.Empty;
+                if (visual == _rail || visual is not FrameworkElement element
+                                    || (!element.ClipToBounds && element is not ScrollContentPresenter)) continue;
+                var transform = visual.TransformToDescendant(_rail);
+                if (transform is null) return Rect.Empty;
+                viewport.Intersect(transform.TransformBounds(new Rect(element.RenderSize)));
+            }
+            return viewport;
+        }
+
+        private Rect BoundsOf(RadioButton tab) => new(tab.TranslatePoint(new Point(), _rail), tab.RenderSize);
+
+        private bool HasVisibleBounds(RadioButton tab) =>
+            tab.Visibility == Visibility.Visible && tab.RenderSize.Width > 0 && tab.RenderSize.Height > 0
+            && ReferenceEquals(VisualTreeHelper.GetParent(tab), _rail);
+
+        private static bool CanActivate(RadioButton tab) => tab.IsEnabled && (tab.Command switch
+        {
+            RoutedCommand routed => routed.CanExecute(tab.CommandParameter, tab.CommandTarget ?? tab),
+            ICommand command => command.CanExecute(tab.CommandParameter),
+            _ => false
+        });
+
+        private static void Invoke(RadioButton tab)
+        {
+            if (!CanActivate(tab)) return;
+            if (tab.Command is RoutedCommand routed)
+                routed.Execute(tab.CommandParameter, tab.CommandTarget ?? tab);
+            else
+                tab.Command?.Execute(tab.CommandParameter);
+        }
+
+        internal static bool PassedThreshold(Vector delta, double systemMinimum) =>
+            Math.Abs(delta.Y) >= Math.Max(6, systemMinimum) && Math.Abs(delta.Y) >= Math.Abs(delta.X);
+
+        public void Dispose()
+        {
+            Cancel();
+            DetachWindow();
+            _rail.RemoveHandler(Mouse.PreviewMouseDownEvent, new MouseButtonEventHandler(OnMouseDown));
+            _rail.RemoveHandler(Mouse.PreviewMouseMoveEvent, new MouseEventHandler(OnMouseMove));
+            _rail.RemoveHandler(Mouse.PreviewMouseUpEvent, new MouseButtonEventHandler(OnMouseUp));
+            _rail.RemoveHandler(Mouse.LostMouseCaptureEvent, new MouseEventHandler(OnLostCapture));
+            _rail.PreviewMouseWheel -= OnWheel;
+            _rail.IsVisibleChanged -= OnRailVisibilityChanged;
+            _rail.IsEnabledChanged -= OnRailVisibilityChanged;
+            _rail.SizeChanged -= OnRailSizeChanged;
+            _rail.Loaded -= OnLoaded;
+            _rail.Unloaded -= OnUnloaded;
+        }
+    }
+}

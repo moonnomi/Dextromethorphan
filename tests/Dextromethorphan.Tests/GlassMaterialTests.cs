@@ -1,3 +1,4 @@
+using System.Windows;
 using System.Windows.Media;
 using System.Windows.Threading;
 using Dextromethorphan.App.UI;
@@ -101,15 +102,9 @@ public sealed class GlassMaterialTests
             var profile = Assert.IsType<TransportOpticalProfile>(GlassMaterials.CreateOpticsProfile(p, effects: true));
             var controls = GlassMaterials.Create(p, effects: true);
             var seek = Assert.IsType<SolidColorBrush>(controls[GlassMaterials.MaterialAccent]).Color;
-            foreach (var stop in Assert.IsType<LinearGradientBrush>(controls[GlassMaterials.Plate]).GradientStops)
-            for (var i = 0; i <= 6; i++)
-            for (var j = 0; j <= 6; j++)
-            {
-                var transmission = Mix(profile.Smoke, profile.Transmission, i / 6d);
-                var background = Mix(stop.Color, transmission, profile.ArtworkStrength * j / 6d);
-                Assert.True(ThemeManager.ContrastRatio(p.TextMuted, background) >= 4.5, $"{theme}/{art} dock label");
-                Assert.True(ThemeManager.ContrastRatio(seek, background) >= 3, $"{theme}/{art} seek thumb");
-            }
+            Assert.Equal(p.OpaqueBackground, profile.Viewport);
+            Assert.True(ThemeManager.ContrastRatio(p.TextMuted, profile.Matte) >= 4.5, $"{theme}/{art} dock label");
+            Assert.True(ThemeManager.ContrastRatio(seek, profile.Matte) >= 3, $"{theme}/{art} seek thumb");
             foreach (var stop in Assert.IsType<LinearGradientBrush>(controls[GlassMaterials.ActiveNav]).GradientStops)
                 Assert.True(ThemeManager.ContrastRatio(p.Text, stop.Color) >= 4.5, $"{theme}/{art} navigation");
             Assert.Null(GlassMaterials.CreateOpticsProfile(p, effects: false));
@@ -124,6 +119,36 @@ public sealed class GlassMaterialTests
     [InlineData(2, true, false, true)]
     public void ShaderRequiresTierTwoAndAnActualHardwarePath(int tier, bool ps2, bool software, bool expected) =>
         Assert.Equal(expected, TransportOptics.CanUseHardware(tier, ps2, software));
+
+    [Fact]
+    public void RealBackdropPlanIsRegisteredToTheSmallPhysicalIntersection()
+    {
+        var plan = Assert.IsType<TransportBackdropPlan>(TransportBackdropPlan.Create(
+            new Rect(6, 572, 1348, 118), new Size(1360, 600), new Size(1348, 118)));
+        Assert.Equal(new Rect(6, 572, 1348, 28), plan.Crop);
+        Assert.Equal(28, plan.Overlap, 8);
+        Assert.Equal(0, plan.Destination.Y);
+        Assert.Equal(28d / 118, plan.Destination.Height / plan.Height, 8);
+        Assert.InRange(plan.Width, 1, TransportBackdropPlan.MaximumWidth);
+        Assert.InRange(plan.Height, 1, TransportBackdropPlan.MaximumHeight);
+    }
+
+    [Fact]
+    public void NoPhysicalOverlapMeansNoTextureOrOffScreenSubstitute()
+    {
+        Assert.Null(TransportBackdropPlan.Create(
+            new Rect(6, 600, 1348, 118), new Size(1360, 600), new Size(1348, 118)));
+    }
+
+    [Fact]
+    public void EvenAnUltrawideKeepsTheSnapshotPixelBudgetBounded()
+    {
+        var plan = Assert.IsType<TransportBackdropPlan>(TransportBackdropPlan.Create(
+            new Rect(6, 980, 5108, 145), new Size(5120, 1008), new Size(5108, 145)));
+        Assert.Equal(768, plan.Width);
+        Assert.InRange(plan.Height, 1, 88);
+        Assert.Equal(28, plan.Overlap, 8);
+    }
 
     private static Color Mix(Color a, Color b, double t)
     {

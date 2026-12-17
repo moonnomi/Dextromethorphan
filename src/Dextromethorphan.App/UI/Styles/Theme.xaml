@@ -497,6 +497,8 @@
                 <Border x:Name="Tile" CornerRadius="17" Background="Transparent"/>
                 <Border x:Name="Indicator" CornerRadius="17" Background="{DynamicResource ActiveNavGlassBrush}"
                         IsHitTestVisible="False" Opacity="0"/>
+                <Border x:Name="DropCue" Margin="1" CornerRadius="16" BorderThickness="1"
+                        BorderBrush="{DynamicResource QueueSelectionBorderBrush}" IsHitTestVisible="False" Visibility="Hidden"/>
                 <Grid Margin="4,0"><Grid.ColumnDefinitions><ColumnDefinition Width="34"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
                     <TextBlock x:Name="Glyph" Text="{TemplateBinding Tag}" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="16"
                                Foreground="{TemplateBinding Foreground}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
@@ -513,6 +515,16 @@
                     <Setter TargetName="ActiveTick" Property="Visibility" Value="Visible"/>
                     <Setter Property="Foreground" Value="{DynamicResource QueueSelectionForegroundBrush}"/>
                     <Setter Property="FontWeight" Value="SemiBold"/>
+                </Trigger>
+                <Trigger Property="ui:LibraryRailDrag.SelectionSuppressed" Value="True">
+                    <Setter TargetName="Indicator" Property="Visibility" Value="Hidden"/>
+                    <Setter TargetName="ActiveTick" Property="Visibility" Value="Hidden"/>
+                    <Setter TargetName="Tile" Property="Background" Value="Transparent"/>
+                    <Setter Property="Foreground" Value="{DynamicResource TextBrush}"/>
+                </Trigger>
+                <Trigger Property="ui:LibraryRailDrag.IsDropTarget" Value="True">
+                    <Setter TargetName="DropCue" Property="Visibility" Value="Visible"/>
+                    <Setter Property="Foreground" Value="{DynamicResource TextBrush}"/>
                 </Trigger>
                 <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="{StaticResource StateDisabledOpacity}"/></Trigger>
             </ControlTemplate.Triggers>

@@ -42,14 +42,10 @@ internal static class GlassMaterials
     {
         if (!effects) return null;
         var light = p.Theme == "Light";
-        var tint = Mix(p.MaterialTint, p.Accent, .24);
-        // Both ends of the art transmission keep text/icons/seek thumb distinct from the glass.
-        // The concentrated reflection is a separate, narrow bevel, not a wash behind the labels.
-        return new(
-            SafeDockColor(p, Mix(p.Surface, tint, light ? .16 : .18)),
-            SafeDockColor(p, Mix(p.SurfaceRaised, tint, light ? .32 : .52)),
-            Mix(Mix(p.Border, tint, .40), light ? p.Text : Colors.White, light ? .12 : .46),
-            light ? .48 : .76);
+        // The transparent lip is above the native controls. Below it, do not
+        // mix arbitrary artwork pixels into the floor behind text and icons.
+        return new(SafeDockColor(p, Mix(p.Surface, p.MaterialTint, light ? .038 : .067)),
+            p.OpaqueBackground);
     }
 
     internal static Color MaterialAccentColor(ThemePalette p)

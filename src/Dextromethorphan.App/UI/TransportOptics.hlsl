@@ -1,44 +1,44 @@
-// Reading a frozen cover thumbnail, never framebuffer/backdrop capture.
-// ShaderEffect: rgba premultiplied, texcoords in the unit rectangle;
-// geometry is in DIPs so the fillet feels the same on every aspect ratio.
-sampler2D cover : register(s0);
-float4 size : register(c0);       // width, height, rounded radius, refractive gain
-float4 smoke : register(c1);      // bounded RGB at the dark end, artwork strength in A
-float4 transmitted : register(c2); // bounded RGB at the light end
-float4 polish : register(c3);     // edge reflection tint, with no framebuffer dependence
+// Native WPF translation of the Liquid Glass Lab's optical idea:
+// keep the texture registered to the background and bend its rays, not a colored rim.
+// The only texture is the cached, downsampled in-app strip under the narrow overlap.
+sampler2D camera : register(s0);
+float4 size : register(c0);    // width, height, corner radius, snapshot is fresh
+float4 ray : register(c1);     // inverse size, maximum bend (DIP), magnification
+float4 floor : register(c2);   // matte floor RGB, overlapped strip depth (DIP)
+float4 finish : register(c3);  // softening dither, transmission, reflection, dispersion
+float4 pane : register(c4);    // signed distances to the clear region's left/right at center
 
 float4 main(float2 uv : TEXCOORD0) : COLOR0
 {
-    float2 dip = uv * size.xy;
-    float2 p = dip - size.xy * 0.5;
-    float2 corner = max(abs(p) - (size.xy * 0.5 - size.zz), 0);
-    float inverse = rsqrt(dot(corner, corner) + 1e-4);
-    // This is the interior distance to the rounded-box surface in the entire
-    // fillet. The flat optical center is intentionally distance-clamped.
-    float depth = size.z - rcp(inverse);
-    float2 normal = sign(p) * corner * inverse;
-    float edge = saturate(1 - depth * 0.077);
-    float bevel = edge * edge;
+    float2 halfSize = size.xy * .5;
+    float2 p = uv * size.xy - halfSize;
+    float2 corner = max(abs(p) - halfSize + size.zz, 0);
+    float reciprocal = rsqrt(dot(corner, corner) + .0001);
+    float depth = size.z - rcp(reciprocal);
+    float2 normal = sign(p) * corner * reciprocal;
 
-    // Sample in optical coordinates, not by squeezing the image across the player.
-    // Distortion falls to zero before the quiet, optically flat center.
-    float2 sampleAt = dip * float2(0.00255, 0.0041) + float2(0.08, 0.30);
-    sampleAt -= normal * bevel * size.w * float2(0.092, 0.154);
-    // A soft 3-tap halo plus the center keeps broad sleeve marks visible.
-    // An equal-weight box can erase the image precisely where the glass bends it.
-    float4 back = tex2D(cover, sampleAt) * 0.40
-                + (tex2D(cover, sampleAt + float2(-0.050, -0.069))
-                 + tex2D(cover, sampleAt + float2(0.065, -0.023))
-                 + tex2D(cover, sampleAt + float2(-0.015, 0.092))) * 0.20;
+    // Squared falloff approximates the steep part of a bent ray through the convex
+    // fillet, with gentle whole-face magnification like the original demo.
+    float shoulder = saturate(1 - depth * .070);
+    float bevel = shoulder * shoulder;
+    float2 hit = uv - (uv - .5) * ray.w - normal * bevel * ray.xy * ray.z;
+    float2 split = (normal * (bevel * finish.w) + float2(.83, 1.28) * finish.x) * ray.xy;
+    float3 center = tex2D(camera, hit).rgb;
+    float3 first = tex2D(camera, hit + split).rgb;
+    float3 second = tex2D(camera, hit - split).rgb;
+    float3 backdrop = center * .68 + float3(first.r, (first.g + second.g) * .5, second.b) * .32;
 
-    float distanceFromSleeve = saturate(1.12 - dip.x * 0.00250);
-    float glow = smoke.a * distanceFromSleeve * distanceFromSleeve * back.a;
-    float3 wash = lerp(smoke.rgb, transmitted.rgb, back.rgb);
-    float lightFacing = saturate(dot(normal, float2(-0.56, -0.83)) + 0.13);
-    float whiteEdge = bevel * bevel * lightFacing * (0.32 + 0.23 * distanceFromSleeve);
-    float meniscus = saturate(1 - abs(depth - 6.3) * 0.38) * lightFacing * 0.125;
-    float reflection = whiteEdge + meniscus + bevel * 0.047;
-    float clipCoverage = saturate(depth + 0.42);
-    glow *= (1 - reflection);
-    return float4(wash * glow + polish.rgb * reflection, glow + reflection) * clipCoverage;
+    // The upper lip visibly transmits the real shelf. Fade that transmission
+    // *before* the native control labels so contrast never depends on a cover.
+    float strip = saturate((floor.a + 1 - (p.y + halfSize.y)) * .104);
+    float withinShelf = saturate(min(p.x + pane.x, pane.y - p.x) * .098);
+    float3 body = lerp(floor.rgb, backdrop, withinShelf * strip * finish.y * size.w);
+    float facing = saturate(dot(normal, float2(-.54, -.84)));
+    // This narrow light pickup follows the transmitted color, not a white outline.
+    float reflection = bevel * bevel * facing * finish.z;
+    body += (body * .48 + .13) * reflection;
+    // During scrolling/resizing, let the underlying moving visuals show through
+    // directly instead of ghosting an older frozen frame.
+    float alpha = saturate(depth + .45) * (1 - strip * (1 - withinShelf * (.24 + .76 * size.w)));
+    return float4(body * alpha, alpha);
 }
