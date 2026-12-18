@@ -352,6 +352,34 @@ public sealed class LyricProvenanceAndMemoryTests : IDisposable
         });
     }
 
+    [Fact]
+    public async Task TurningOffOnlineLookupRevokesUnselectedResultsAndKeepsLocalLyrics()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await RunOnStaDispatcherAsync(async dispatcher =>
+        {
+            var http = new ManualSearchHandler("hit");
+            await using var h = await ProvenanceHarness.CreateAsync(_root, dispatcher, ct, onlineEnabled: true, lyricHandler: http);
+            var vm = h.ViewModel;
+            var track = new Track { Path = Path.Combine(_root, "offline.flac"), Title = "Fixture Song",
+                Artist = "Fixture Artist", Album = "Fixture album", Duration = TimeSpan.FromSeconds(157),
+                Lyrics = "[00:01.00]Embedded fixture", LyricsSource = LyricsOrigin.Embedded, HasLoadedLyrics = true };
+            h.Queue.Replace([track], 0);
+            await dispatcher.InvokeAsync(() => { }, DispatcherPriority.Background);
+            vm.PlayQueueEntryCommand.Execute(vm.Queue[0]);
+            await h.WaitUntilAsync(() => vm.CurrentLyricsDocument?.Kind == LyricsSourceKind.Embedded);
+            vm.FetchOnlineLyricsCommand.Execute(null);
+            await h.WaitUntilAsync(() => !vm.IsOnlineLyricsBusy && vm.LyricsSources.Count == 2);
+            var stale = vm.LyricsSources.Single(s => s.Kind == LyricsSourceKind.OnlineCache);
+            vm.OnlineLyricsEnabled = false;
+            Assert.DoesNotContain(vm.LyricsSources, s => s.Kind == LyricsSourceKind.OnlineCache);
+            await vm.SelectLyricsSourceAsync(stale);
+            Assert.Equal(track.Lyrics, vm.CurrentLyricsDocument?.Content);
+            Assert.False(h.Settings.Current.SelectedOnlineLyrics.ContainsKey(track.Path));
+            Assert.Equal(1, http.Requests);
+        });
+    }
+
     private sealed class ManualSearchHandler(string outcome) : HttpMessageHandler
     {
         public int Requests { get; private set; }

@@ -106,9 +106,10 @@ public partial class NowPlayingView : UserControl
 
     private async void LyricsSource_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (_viewModel is null
+        var vm = _viewModel;
+        if (vm?.CurrentTrack is not { } track
             || sender is not ComboBox { SelectedItem: LyricsDocument document }
-            || ReferenceEquals(document, _viewModel.CurrentLyricsDocument))
+            || ReferenceEquals(document, vm.CurrentLyricsDocument) || !vm.IsDisplayingLyricsFor(track))
             return;
 
         if (document.Kind == LyricsSourceKind.OnlineCache
@@ -122,7 +123,14 @@ public partial class NowPlayingView : UserControl
             return;
         }
 
-        try { await _viewModel.SelectLyricsSourceAsync(document); }
+        // WPF modal dialogs pump the dispatcher. Playback can advance while one is open.
+        if (_viewModel != vm || !vm.IsDisplayingLyricsFor(track) || !vm.LyricsSources.Contains(document)
+            || (document.Kind == LyricsSourceKind.OnlineCache && !vm.OnlineLyricsEnabled))
+        {
+            RestoreCurrentLyricSource((ComboBox)sender);
+            return;
+        }
+        try { await vm.SelectLyricsSourceAsync(document); }
         catch (Exception exception) { ErrorDialog.Show(Window.GetWindow(this), exception, "", true, "Lyrics could not be selected"); }
     }
 
@@ -132,7 +140,8 @@ public partial class NowPlayingView : UserControl
 
     private async void ChooseLyrics_Click(object sender, RoutedEventArgs e)
     {
-        if (_viewModel?.CurrentTrack is null) return;
+        var vm = _viewModel;
+        if (vm?.CurrentTrack is not { } track) return;
         var dialog = new OpenFileDialog
         {
             Title = "Choose lyrics",
@@ -142,14 +151,16 @@ public partial class NowPlayingView : UserControl
         };
         if (dialog.ShowDialog(Window.GetWindow(this)) != true) return;
 
-        try { await _viewModel.ChooseLyricsFileAsync(dialog.FileName); }
+        if (_viewModel != vm || !vm.IsCurrentLyricsTrack(track)) return;
+        try { await vm.ChooseLyricsFileAsync(dialog.FileName); }
         catch (Exception exception) { ErrorDialog.Show(Window.GetWindow(this), exception, "", true, "Lyrics could not be opened"); }
     }
 
     private async void RemoveLyrics_Click(object sender, RoutedEventArgs e)
     {
-        if (_viewModel is null
-            || !_viewModel.CanRemoveLyrics
+        var vm = _viewModel;
+        if (vm?.CurrentTrack is not { } track || !vm.IsDisplayingLyricsFor(track)
+            || vm.CurrentLyricsDocument is not { CanEdit: true } document
             || !ConfirmationDialog.Show(
                 Window.GetWindow(this),
                 "Remove local lyrics?",
@@ -157,7 +168,8 @@ public partial class NowPlayingView : UserControl
                 "Remove"))
             return;
 
-        try { await _viewModel.RemoveCurrentLyricsAsync(); }
+        if (_viewModel != vm || !vm.IsDisplayingLyricsFor(track) || !Equals(vm.CurrentLyricsDocument, document)) return;
+        try { await vm.RemoveCurrentLyricsAsync(); }
         catch (Exception exception) { ErrorDialog.Show(Window.GetWindow(this), exception, "", true, "Lyrics could not be removed"); }
     }
 }

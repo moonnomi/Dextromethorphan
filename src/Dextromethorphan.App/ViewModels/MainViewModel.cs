@@ -168,6 +168,7 @@ public sealed partial class MainViewModel : ObservableObject
     private SyncedLyrics? _parsedLyrics;
     private bool _hasSyncedLyrics;
     private LyricsDocument? _currentLyricsDocument;
+    private string? _appliedLyricsTrackPath;
     private int _lyricsOffsetMilliseconds;
     private LyricsDisplayMode _lyricsDisplayMode = LyricsDisplayMode.Automatic;
     private double _lyricsFontSize = 24;
@@ -1754,7 +1755,13 @@ public sealed partial class MainViewModel : ObservableObject
         set
         {
             if (!Set(ref _onlineLyricsEnabled, value)) return;
-            if (!value) ResetManualLyricSearch();
+            if (!value)
+            {
+                ResetManualLyricSearch();
+                for (var index = LyricsSources.Count - 1; index >= 0; index--)
+                    if (LyricsSources[index].Kind == LyricsSourceKind.OnlineCache)
+                        LyricsSources.RemoveAt(index);
+            }
             PersistSettings(settings => settings.OnlineLyricsEnabled = value, nameof(OnlineLyricsEnabled));
             RaiseLyricsState();
             FetchOnlineLyricsCommand.RaiseCanExecuteChanged();
@@ -5531,6 +5538,8 @@ public sealed partial class MainViewModel : ObservableObject
                     return;
                 // A late local reload must not discard explicit search results or
                 // silently select the first newly discovered online candidate.
+                // A cache read already in flight cannot undo an explicit opt-out.
+                if (!OnlineLyricsEnabled) sources.RemoveAll(s => s.Kind == LyricsSourceKind.OnlineCache);
                 var selected = sources.FirstOrDefault();
                 if (OnlineLyricsEnabled && _onlineLyricMatchCount > 0)
                     foreach (var candidate in LyricsSources.Where(s => s.Kind == LyricsSourceKind.OnlineCache))
@@ -5632,8 +5641,15 @@ public sealed partial class MainViewModel : ObservableObject
         StatusText = "Metadata edit undone";
     }
 
+    internal bool IsCurrentLyricsTrack(Track track) =>
+        string.Equals(CurrentTrack?.Path, track.Path, StringComparison.OrdinalIgnoreCase);
+
+    internal bool IsDisplayingLyricsFor(Track track) => IsCurrentLyricsTrack(track)
+        && string.Equals(_appliedLyricsTrackPath, track.Path, StringComparison.OrdinalIgnoreCase);
+
     private void ApplyLyricsDocument(LyricsDocument? document, Track track)
     {
+        _appliedLyricsTrackPath = track.Path;
         if (!ReferenceEquals(CurrentLyricsDocument, document)) _parsedLyrics = null;
         CurrentLyricsDocument = document;
         _lyricTimeline = null;
@@ -5760,7 +5776,8 @@ public sealed partial class MainViewModel : ObservableObject
 
     public async Task SelectLyricsSourceAsync(LyricsDocument? document)
     {
-        if (document is null || CurrentTrack is not { } track) return;
+        if (document is null || CurrentTrack is not { } track
+            || (document.Kind == LyricsSourceKind.OnlineCache && !OnlineLyricsEnabled)) return;
         if (document.Kind == LyricsSourceKind.LocalFile && document.FilePath is { } path)
         {
             document = await _lyricsDocuments.ChooseAsync(track, path, _lifetime.Token);
@@ -5788,6 +5805,8 @@ public sealed partial class MainViewModel : ObservableObject
                 settings.SelectedOnlineLyrics.Remove(track.Path);
             }, _lifetime.Token);
         }
+        if (!IsCurrentLyricsTrack(track)
+            || (document.Kind == LyricsSourceKind.OnlineCache && !OnlineLyricsEnabled)) return;
         ResetManualLyricSearch();
         ApplyLyricsDocument(document, track);
     }
@@ -5802,6 +5821,7 @@ public sealed partial class MainViewModel : ObservableObject
             settings.SelectedOnlineLyrics.Remove(track.Path);
         }, _lifetime.Token);
         await LoadLyricsAsync(track);
+        if (!IsCurrentLyricsTrack(track)) return;
         ApplyLyricsDocument(document, track);
     }
 
@@ -5814,7 +5834,7 @@ public sealed partial class MainViewModel : ObservableObject
 
     private async Task SaveLyricsAsync()
     {
-        if (CurrentTrack is not { } track) return;
+        if (CurrentTrack is not { } track || !IsDisplayingLyricsFor(track)) return;
         var document = await _lyricsDocuments.SaveAsync(track, LyricsEditorText, CurrentLyricsDocument, _lifetime.Token);
         await _settings.UpdateAsync(settings =>
         {
@@ -5822,13 +5842,15 @@ public sealed partial class MainViewModel : ObservableObject
             settings.SelectedOnlineLyrics.Remove(track.Path);
         }, _lifetime.Token);
         await LoadLyricsAsync(track);
+        if (!IsCurrentLyricsTrack(track)) return;
         ApplyLyricsDocument(document, track);
         LyricsStatus = "Lyrics saved";
     }
 
     public async Task RemoveCurrentLyricsAsync()
     {
-        if (CurrentTrack is not { } track || CurrentLyricsDocument is not { CanEdit: true } document) return;
+        if (CurrentTrack is not { } track || !IsDisplayingLyricsFor(track)
+            || CurrentLyricsDocument is not { CanEdit: true } document) return;
         await _lyricsDocuments.RemoveAsync(track, document, _lifetime.Token);
         await _settings.UpdateAsync(settings =>
         {
@@ -5839,7 +5861,7 @@ public sealed partial class MainViewModel : ObservableObject
             }
         }, _lifetime.Token);
         await LoadLyricsAsync(track);
-        LyricsStatus = "Local lyric file removed";
+        if (IsCurrentLyricsTrack(track)) LyricsStatus = "Local lyric file removed";
     }
 
     private async Task SeekLyricAsync(LyricLineViewModel? line)

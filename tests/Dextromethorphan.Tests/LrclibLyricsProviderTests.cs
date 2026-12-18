@@ -99,6 +99,20 @@ public sealed class LrclibLyricsProviderTests : IDisposable
         Assert.Equal(2, handler.RequestCount);
     }
 
+    [Fact]
+    public async Task EmptyExactRecordFallsBackToSearchAndCachesTheRecoveredMatch()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var (provider, handler, _) = await CreateProviderAsync(true, ct, req =>
+            JsonResponse(HttpStatusCode.OK, req.RequestUri!.AbsolutePath == "/api/get"
+                ? """{"id":55,"trackName":"A Song","plainLyrics":null,"syncedLyrics":null,"instrumental":false}"""
+                : "[" + ResultJson + "]"));
+        var found = Assert.Single(await provider.SearchAsync(TrackAt(), ct));
+        Assert.Equal(3396226, found.SourceId);
+        Assert.Equal(found, Assert.Single(await provider.SearchAsync(TrackAt(), ct)));
+        Assert.Equal(2, handler.RequestCount);
+    }
+
     private async Task<(LrclibLyricsProvider Provider, RecordingHandler Handler, JsonSettingsService Settings)> CreateProviderAsync(
         bool enabled,
         CancellationToken cancellationToken,

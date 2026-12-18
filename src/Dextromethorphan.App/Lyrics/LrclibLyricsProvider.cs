@@ -53,7 +53,7 @@ public sealed class LrclibLyricsProvider
         if (track.Duration > TimeSpan.Zero)
         {
             var exact = await GetExactAsync(track, cancellationToken);
-            if (exact is not null) records.Add(exact);
+            if (exact is not null && HasUsableLyrics(exact)) records.Add(exact);
         }
         if (records.Count == 0)
             records.AddRange(await SearchRecordsAsync(track, cancellationToken));
@@ -166,7 +166,10 @@ public sealed class LrclibLyricsProvider
             if (!File.Exists(path)) return null;
             await using var stream = File.OpenRead(path);
             var cache = await JsonSerializer.DeserializeAsync<LrclibSearchCache>(stream, JsonOptions, cancellationToken);
-            if (cache is null || DateTimeOffset.UtcNow - cache.CachedAt > TimeSpan.FromDays(30)) return null;
+            // Older code stored a 30-day false miss when /get returned metadata without lyrics.
+            // Keep valid positive caches and new negative results; recheck only old empty entries.
+            if (cache?.Results is null || (cache.Version == 0 && cache.Results.Count == 0)
+                || DateTimeOffset.UtcNow - cache.CachedAt > TimeSpan.FromDays(30)) return null;
             return cache.Results.Where(HasUsableLyrics).Select(ToDocument).ToArray();
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException)
@@ -178,7 +181,7 @@ public sealed class LrclibLyricsProvider
     private async Task WriteSearchCacheAsync(Track track, IReadOnlyList<LrclibRecord> records, CancellationToken cancellationToken) =>
         await WriteJsonAtomicallyAsync(
             SearchCachePath(track),
-            new LrclibSearchCache(DateTimeOffset.UtcNow, records.ToList()),
+            new LrclibSearchCache(DateTimeOffset.UtcNow, records.ToList(), Version: 1),
             cancellationToken);
 
     private async Task WriteRecordAsync(LrclibRecord record, CancellationToken cancellationToken) =>
@@ -258,7 +261,7 @@ public sealed class LrclibLyricsProvider
     private static TimeSpan Clamp(TimeSpan value, TimeSpan minimum, TimeSpan maximum) =>
         value < minimum ? minimum : value > maximum ? maximum : value;
 
-    private sealed record LrclibSearchCache(DateTimeOffset CachedAt, List<LrclibRecord> Results);
+    private sealed record LrclibSearchCache(DateTimeOffset CachedAt, List<LrclibRecord> Results, int Version = 0);
 
     private sealed class LrclibRecord
     {
