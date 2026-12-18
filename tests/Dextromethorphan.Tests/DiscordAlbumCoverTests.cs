@@ -50,6 +50,8 @@ public sealed class DiscordAlbumCoverTests
             if (request.Method == HttpMethod.Get)
             {
                 Assert.Equal("musicbrainz.org", request.RequestUri!.Host);
+                if (request.RequestUri.AbsolutePath == "/ws/2/release/")
+                    return Json(new { count = 0, releases = Array.Empty<object>() });
                 Assert.Equal("/ws/2/release-group/", request.RequestUri.AbsolutePath);
                 var query = Uri.UnescapeDataString(request.RequestUri.Query);
                 Assert.Contains("releasegroup:\"Fixture \\\"Album\\\"\" AND artist:\"Artist A & Artist B\"", query, StringComparison.Ordinal);
@@ -67,6 +69,60 @@ public sealed class DiscordAlbumCoverTests
     }
 
     [Theory]
+    [InlineData("translated")]
+    [InlineData("no-edition-cover")]
+    [InlineData("ambiguous")]
+    [InlineData("wrong-artist")]
+    [InlineData("pseudo-only")]
+    public async Task ExactOfficialEditionCanResolveAReleaseGroupWithADifferentTitle(string scenario)
+    {
+        var calls = new List<string>();
+        string anotherGroup = "33333333-3333-4333-8333-333333333333";
+        object Edition(string id, string group, string status = "Official", string second = "Artist B") => new Dictionary<string, object>
+        {
+            ["id"] = id, ["title"] = Album.Album, ["status"] = status,
+            ["release-group"] = new { id = group },
+            ["artist-credit"] = new[] { new { name = "Artist A", joinphrase = " & " }, new { name = second, joinphrase = "" } }
+        };
+        using var client = new HttpClient(new Handler((request, _) =>
+        {
+            var path = request.RequestUri!.AbsolutePath;
+            calls.Add(path);
+            if (path == "/ws/2/release-group/") return Search();
+            if (path == "/ws/2/release/")
+            {
+                Assert.Contains("release:\"Fixture", Uri.UnescapeDataString(request.RequestUri.Query), StringComparison.Ordinal);
+                var editions = scenario switch
+                {
+                    "ambiguous" => new[] { Edition(Release, Group), Edition(anotherGroup, anotherGroup) },
+                    "wrong-artist" => [Edition(Release, Group, second: "Not Artist B")],
+                    "pseudo-only" => [Edition(Release, Group, status: "Pseudo-Release")],
+                    _ => [Edition(Release, Group), Edition(anotherGroup, anotherGroup, status: "Pseudo-Release")]
+                };
+                return Json(new { count = editions.Length, releases = editions });
+            }
+            Assert.Equal(HttpMethod.Head, request.Method);
+            if (scenario == "no-edition-cover" && path == $"/release/{Release}/front-500")
+                return new(HttpStatusCode.NotFound);
+            return Redirect(FixtureUrl);
+        }));
+        var lookup = NewLookup(client);
+        var cover = await lookup.FindAsync(Album, TestContext.Current.CancellationToken);
+        if (scenario is "translated" or "no-edition-cover")
+        {
+            Assert.Equal(FixtureUrl, cover?.ImageUrl.AbsoluteUri);
+            var expected = new List<string> { "/ws/2/release/", $"/release/{Release}/front-500" };
+            if (scenario == "no-edition-cover") expected.Add($"/release-group/{Group}/front-500");
+            Assert.Equal(expected, calls);
+        }
+        else
+        {
+            Assert.Null(cover);
+            Assert.Equal(scenario == "ambiguous" ? new[] { "/ws/2/release/" } : new[] { "/ws/2/release/", "/ws/2/release-group/" }, calls);
+        }
+    }
+
+    [Theory]
     [InlineData("ambiguous")]
     [InlineData("unequal")]
     [InlineData("truncated")]
@@ -79,6 +135,8 @@ public sealed class DiscordAlbumCoverTests
         {
             Assert.Equal(HttpMethod.Get, request.Method);
             count++;
+            if (request.RequestUri!.AbsolutePath == "/ws/2/release/")
+                return Json(new { count = 0, releases = Array.Empty<object>() });
             return outcome switch
             {
                 "ambiguous" => Search((Group, Album.Album, "Artist A", " & ", "Artist B"), (Release, Album.Album, "Artist A", " & ", "Artist B")),
@@ -92,7 +150,7 @@ public sealed class DiscordAlbumCoverTests
         var ct = TestContext.Current.CancellationToken;
         Assert.Null(await lookup.FindAsync(Album, ct));
         Assert.Null(await lookup.FindAsync(Album, ct));
-        Assert.Equal(1, count);
+        Assert.Equal(2, count);
     }
 
     [Fact]
@@ -119,7 +177,12 @@ public sealed class DiscordAlbumCoverTests
     public async Task MemoryCacheCannotGrowBeyondItsBound()
     {
         var count = 0;
-        using var client = new HttpClient(new Handler((_, _) => { count++; return Search(); }));
+        using var client = new HttpClient(new Handler((request, _) =>
+        {
+            count++;
+            return request.RequestUri!.AbsolutePath == "/ws/2/release/"
+                ? Json(new { count = 0, releases = Array.Empty<object>() }) : Search();
+        }));
         var clock = new FakeClock();
         var lookup = NewLookup(client, clock);
         var ct = TestContext.Current.CancellationToken;
@@ -128,11 +191,11 @@ public sealed class DiscordAlbumCoverTests
             await lookup.FindAsync(PublicAlbumKey.FromTags("Synthetic Release " + i, "Artist", null)!, ct);
             clock.UtcNow += TimeSpan.FromSeconds(1);
         }
-        Assert.Equal(129, count);
+        Assert.Equal(258, count);
         await lookup.FindAsync(PublicAlbumKey.FromTags("Synthetic Release 128", "Artist", null)!, ct);
-        Assert.Equal(129, count);
+        Assert.Equal(258, count);
         await lookup.FindAsync(PublicAlbumKey.FromTags("Synthetic Release 0", "Artist", null)!, ct);
-        Assert.Equal(130, count);
+        Assert.Equal(260, count);
     }
 
     [Fact]

@@ -122,29 +122,62 @@ public sealed class PublicAlbumCoverLookup
 
     private async Task<(PublicAlbumCover? Cover, TimeSpan Ttl)> FindCoreAsync(PublicAlbumKey key, CancellationToken cancellation)
     {
-        static string Quote(string value) => "\"" + value.Replace("\"", "\\\"", StringComparison.Ordinal) + "\"";
-        var query = $"releasegroup:{Quote(key.Album)} AND artist:{Quote(key.Artist)}";
-        using var search = Request(HttpMethod.Get, "https://musicbrainz.org/ws/2/release-group/?query=" +
-            Uri.EscapeDataString(query) + $"&fmt=json&limit={MatchLimit.ToString(System.Globalization.CultureInfo.InvariantCulture)}");
-        search.Headers.Accept.ParseAdd("application/json");
-        Guid? group;
-        using (var data = await _send(_testClient ?? Client.Value, search, cancellation).ConfigureAwait(false))
+        Guid? group, exactEdition;
+        bool canTryGroup;
+        // Prefer the title on an official edition. The release group may have a
+        // different title from the one printed on a localized edition.
+        using (var data = await SearchAsync("release", "release", key, cancellation).ConfigureAwait(false))
         {
             if (!data.IsSuccessStatusCode) return Miss(data);
-            await data.Content.LoadIntoBufferAsync(JsonLimit, cancellation).ConfigureAwait(false);
-            using var stream = await data.Content.ReadAsStreamAsync(cancellation).ConfigureAwait(false);
-            using var json = await JsonDocument.ParseAsync(stream, new() { MaxDepth = 20 }, cancellation).ConfigureAwait(false);
+            using var json = await ReadSearchAsync(data, cancellation).ConfigureAwait(false);
+            (group, exactEdition, canTryGroup) = MatchOfficialRelease(json.RootElement, key);
+        }
+        if (group is null && canTryGroup)
+        {
+            using var data = await SearchAsync("release-group", "releasegroup", key, cancellation).ConfigureAwait(false);
+            if (!data.IsSuccessStatusCode) return Miss(data);
+            using var json = await ReadSearchAsync(data, cancellation).ConfigureAwait(false);
             group = MatchReleaseGroup(json.RootElement, key);
         }
-        if (group is null) return (null, TimeSpan.FromHours(2));
-        cancellation.ThrowIfCancellationRequested();
 
-        // HEAD checks for a public front-cover thumbnail without downloading image bytes or following redirects.
-        using var verify = Request(HttpMethod.Head, $"https://coverartarchive.org/release-group/{group:D}/front-500");
-        using var coverResponse = await _send(_testClient ?? Client.Value, verify, cancellation).ConfigureAwait(false);
-        var cover = coverResponse.StatusCode == HttpStatusCode.TemporaryRedirect
-            ? PublicAlbumCover.FromArchiveRedirect(coverResponse.Headers.Location) : null;
-        return cover is null ? Miss(coverResponse) : (cover, TimeSpan.FromHours(24));
+        if (group is null) return (null, TimeSpan.FromHours(2));
+        if (exactEdition is { } edition)
+        {
+            var direct = await CheckFrontAsync("release", edition, cancellation).ConfigureAwait(false);
+            if (direct.Cover is not null || !direct.NotFound) return (direct.Cover, direct.Ttl);
+        }
+        var grouped = await CheckFrontAsync("release-group", group.Value, cancellation).ConfigureAwait(false);
+        return (grouped.Cover, grouped.Ttl);
+    }
+
+    private async Task<HttpResponseMessage> SearchAsync(string endpoint, string field, PublicAlbumKey key, CancellationToken cancellation)
+    {
+        static string Quote(string value) => "\"" + value.Replace("\"", "\\\"", StringComparison.Ordinal) + "\"";
+        var query = $"{field}:{Quote(key.Album)} AND artist:{Quote(key.Artist)}";
+        using var request = Request(HttpMethod.Get, $"https://musicbrainz.org/ws/2/{endpoint}/?query=" +
+            Uri.EscapeDataString(query) + $"&fmt=json&limit={MatchLimit.ToString(System.Globalization.CultureInfo.InvariantCulture)}");
+        request.Headers.Accept.ParseAdd("application/json");
+        return await _send(_testClient ?? Client.Value, request, cancellation).ConfigureAwait(false);
+    }
+
+    private static async Task<JsonDocument> ReadSearchAsync(HttpResponseMessage response, CancellationToken cancellation)
+    {
+        await response.Content.LoadIntoBufferAsync(JsonLimit, cancellation).ConfigureAwait(false);
+        using var stream = await response.Content.ReadAsStreamAsync(cancellation).ConfigureAwait(false);
+        return await JsonDocument.ParseAsync(stream, new() { MaxDepth = 20 }, cancellation).ConfigureAwait(false);
+    }
+
+    private async Task<(PublicAlbumCover? Cover, TimeSpan Ttl, bool NotFound)> CheckFrontAsync(string kind, Guid id, CancellationToken cancellation)
+    {
+        cancellation.ThrowIfCancellationRequested();
+        // HEAD verifies an expected redirect without downloading image bytes.
+        using var verify = Request(HttpMethod.Head, $"https://coverartarchive.org/{kind}/{id:D}/front-500");
+        using var response = await _send(_testClient ?? Client.Value, verify, cancellation).ConfigureAwait(false);
+        var cover = response.StatusCode == HttpStatusCode.TemporaryRedirect
+            ? PublicAlbumCover.FromArchiveRedirect(response.Headers.Location) : null;
+        if (cover is not null) return (cover, TimeSpan.FromHours(24), false);
+        var miss = Miss(response);
+        return (miss.Cover, miss.Ttl, response.StatusCode == HttpStatusCode.NotFound);
     }
 
     private (PublicAlbumCover? Cover, TimeSpan Ttl) Miss(HttpResponseMessage response)
@@ -169,33 +202,68 @@ public sealed class PublicAlbumCoverLookup
 
     private static Guid? MatchReleaseGroup(JsonElement data, PublicAlbumKey key)
     {
-        if (data.ValueKind != JsonValueKind.Object ||
-            !data.TryGetProperty("release-groups", out var groups) || groups.ValueKind != JsonValueKind.Array ||
-            !data.TryGetProperty("count", out var total) || total.ValueKind != JsonValueKind.Number ||
-            !total.TryGetInt32(out var count) || count != groups.GetArrayLength() || count > MatchLimit)
-            return null; // The search is incomplete or malformed; can't rule out an ambiguous title.
-
+        if (!TryCompleteResults(data, "release-groups", out var groups))
+            return null;
         Guid? match = null;
         foreach (var group in groups.EnumerateArray())
         {
-            if (!Exact(Text(group, "title"), key.Album) ||
-                group.ValueKind != JsonValueKind.Object ||
-                !group.TryGetProperty("artist-credit", out var credits) || credits.ValueKind != JsonValueKind.Array)
-                continue;
-            var credited = new StringBuilder();
-            foreach (var person in credits.EnumerateArray())
-            {
-                var name = Text(person, "name");
-                if (string.IsNullOrWhiteSpace(name)) { credited.Clear(); break; }
-                credited.Append(name).Append(Text(person, "joinphrase"));
-                if (credited.Length > 160) { credited.Clear(); break; }
-            }
-            if (!Exact(credited.ToString(), key.Artist)) continue;
-            if (!Guid.TryParseExact(Text(group, "id"), "D", out var id) || id == Guid.Empty || (match is not null && match != id))
+            if (!MatchesTitleAndCredit(group, key)) continue;
+            if (Id(group) is not { } id || (match is not null && match != id))
                 return null;
             match = id;
         }
         return match;
+    }
+
+    private static (Guid? Group, Guid? ExactEdition, bool CanTryGroup) MatchOfficialRelease(JsonElement data, PublicAlbumKey key)
+    {
+        if (!TryCompleteResults(data, "releases", out var releases))
+            return (null, null, false);
+        Guid? group = null, edition = null;
+        var multipleEditions = false;
+        foreach (var release in releases.EnumerateArray())
+        {
+            // Ignore pseudo-releases. They often represent alternate tracklists and
+            // are not evidence that an exact, official publication exists.
+            if (!string.Equals(Text(release, "status"), "Official", StringComparison.OrdinalIgnoreCase) ||
+                !MatchesTitleAndCredit(release, key)) continue;
+            if (Id(release) is not { } releaseId ||
+                !release.TryGetProperty("release-group", out var groupItem) ||
+                Id(groupItem) is not { } groupId || (group is not null && group != groupId))
+                return (null, null, false);
+            group = groupId;
+            multipleEditions |= edition is not null && edition != releaseId;
+            edition = releaseId;
+        }
+        return (group, multipleEditions ? null : edition, group is null);
+    }
+
+    private static bool TryCompleteResults(JsonElement data, string field, out JsonElement results)
+    {
+        results = default;
+        return data.ValueKind == JsonValueKind.Object &&
+            data.TryGetProperty(field, out results) && results.ValueKind == JsonValueKind.Array &&
+            data.TryGetProperty("count", out var total) && total.ValueKind == JsonValueKind.Number &&
+            total.TryGetInt32(out var count) && count == results.GetArrayLength() && count <= MatchLimit;
+    }
+
+    private static Guid? Id(JsonElement data) =>
+        Guid.TryParseExact(Text(data, "id"), "D", out var id) && id != Guid.Empty ? id : null;
+
+    private static bool MatchesTitleAndCredit(JsonElement item, PublicAlbumKey key)
+    {
+        if (!Exact(Text(item, "title"), key.Album) ||
+            !item.TryGetProperty("artist-credit", out var credits) || credits.ValueKind != JsonValueKind.Array)
+            return false;
+        var credited = new StringBuilder();
+        foreach (var person in credits.EnumerateArray())
+        {
+            var name = Text(person, "name");
+            if (string.IsNullOrWhiteSpace(name)) return false;
+            credited.Append(name).Append(Text(person, "joinphrase"));
+            if (credited.Length > 160) return false;
+        }
+        return Exact(credited.ToString(), key.Artist);
     }
 
     private static bool Exact(string? left, string right) =>
