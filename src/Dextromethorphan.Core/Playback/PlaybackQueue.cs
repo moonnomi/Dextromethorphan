@@ -437,15 +437,33 @@ public sealed class PlaybackQueue : IPlaybackQueue
     public void ReplaceTrack(string path, Track replacement) =>
         UpdateMatchingTracks(track => track.Path.Equals(path, StringComparison.OrdinalIgnoreCase) ? replacement : null);
 
-    public void UpdateMatchingTracks(Func<Track, Track?> update)
+    public void UpdateMatchingTracks(Func<Track, Track?> update, bool includeHistory = true)
     {
+        // Snapshots own queue structure, not independent copies of persistent file metadata.
+        // Reuse replacement records across snapshots, including rows temporarily removed.
+        Dictionary<QueueEntry, QueueEntry>? changed = includeHistory ? new(ReferenceEqualityComparer.Instance) : null;
+        QueueEntry? Updated(QueueEntry entry)
+        {
+            if (changed is not null && changed.TryGetValue(entry, out var saved)) return saved;
+            if (update(entry.Track) is not { } track) return null;
+            var updated = ReferenceEquals(entry.Track, track) ? entry : entry with { Track = track };
+            changed?.Add(entry, updated);
+            return updated;
+        }
+
         List<Guid>? updatedIds = null;
         for (var index = 0; index < _items.Count; index++)
         {
-            if (update(_items[index].Track) is not { } replacement) continue;
-            _items[index] = _items[index] with { Track = replacement };
+            if (Updated(_items[index]) is not { } replacement) continue;
+            _items[index] = replacement;
             updatedIds ??= [];
             updatedIds.Add(_items[index].Id);
+        }
+        if (includeHistory)
+        {
+            foreach (var state in _undo.Concat(_redo))
+                for (var i = 0; i < state.Items.Count; i++)
+                    if (Updated(state.Items[i]) is { } saved) state.Items[i] = saved;
         }
         if (updatedIds is not null)
         {

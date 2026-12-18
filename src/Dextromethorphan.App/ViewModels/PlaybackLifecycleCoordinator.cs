@@ -245,6 +245,8 @@ internal sealed class PlaybackLifecycleCoordinator : IDisposable
             await _ui.InvokeAsync(() => ResumeAsync(token), token).Unwrap();
             return;
         }
+        // An explicit play during a pending load belongs to that occurrence, not the outgoing file.
+        if (OverridePendingTransport(PlaybackState.Playing)) return;
         if (_queue.CurrentEntry is { } current && !IsAudibleOccurrence(current, _audio.Snapshot.Track))
         {
             await ChangeTrackAsync(current.Track);
@@ -264,7 +266,28 @@ internal sealed class PlaybackLifecycleCoordinator : IDisposable
     }
 
     public void RequestPause(string operation) =>
-        _tasks.RunTracked("audio", operation, ct => _audio.PauseAsync(ct));
+        _tasks.RunTracked("audio", operation, PauseAsync);
+
+    internal async Task PauseAsync(CancellationToken token)
+    {
+        if (!_ui.CheckAccess())
+        {
+            await _ui.InvokeAsync(() => PauseAsync(token), token).Unwrap();
+            return;
+        }
+        OverridePendingTransport(PlaybackState.Paused);
+        await _audio.PauseAsync(token);
+    }
+
+    private bool OverridePendingTransport(PlaybackState intent)
+    {
+        lock (_transitionGate)
+        {
+            if (_activeTransition?.PendingTransport is null) return false;
+            _activeTransition.PendingTransport = intent;
+            return true;
+        }
+    }
 
     public void RequestStop(string operation)
     {
@@ -682,7 +705,7 @@ internal sealed class PlaybackLifecycleCoordinator : IDisposable
         PlaybackState intent = PlaybackState.Playing)
     {
         if (!IsCurrent(lease)) return;
-        UpdateManualTrackTarget(lease, track.Path);
+        UpdateManualTrackTarget(lease, track.Path, intent);
 
         try
         {
@@ -727,7 +750,26 @@ internal sealed class PlaybackLifecycleCoordinator : IDisposable
             await RefreshQueuedTransitionAsync(force: true, lease.Token);
             if (!IsCurrent(lease)) return;
 
-            if (intent == PlaybackState.Playing) await _audio.PlayAsync(lease.Token);
+            // Read the last play/pause intent and issue the transport action on the UI dispatcher
+            // as one turn. A delayed decode/preload must never restart a track after a user pause.
+            await _ui.InvokeAsync(() =>
+            {
+                if (!IsCurrent(lease)) return Task.CompletedTask;
+                var original = intent;
+                lock (_transitionGate)
+                {
+                    intent = lease.State.PendingTransport ?? original;
+                    lease.State.PendingTransport = null;
+                }
+                if (intent == PlaybackState.Playing)
+                {
+                    _unheardPreparedTrack = null;
+                    return _audio.PlayAsync(lease.Token);
+                }
+                _unheardPreparedTrack = track;
+                if (intent == original) return Task.CompletedTask; // already parked before preload
+                return intent == PlaybackState.Paused ? _audio.PauseAsync(lease.Token) : _audio.StopAsync(lease.Token);
+            }, lease.Token).Unwrap();
             if (!IsCurrent(lease)) return;
 
             await _ui.InvokeAsync(() =>
@@ -735,7 +777,7 @@ internal sealed class PlaybackLifecycleCoordinator : IDisposable
                 if (!IsCurrent(lease)) return;
                 _host.ClearPlaybackFailure(track.Path);
                 _queue.UpdateMatchingTracks(row => string.Equals(row.Path, track.Path, StringComparison.OrdinalIgnoreCase)
-                    ? WithDisplayMetadata(track, row) : null);
+                    ? WithDisplayMetadata(track, row) : null, includeHistory: false);
                 if (intent == PlaybackState.Playing) _host.RecordQueueHistory(track);
             }, lease.Token);
             if (!IsCurrent(lease)) return;
@@ -791,8 +833,10 @@ internal sealed class PlaybackLifecycleCoordinator : IDisposable
                 _host.ShowNotice($"Could not play {track.Title}: {friendly}", ToastSeverity.Error);
                 _host.RefreshQueueView();
                 _host.SetStatusText($"Skipped {track.Title} · {friendly}");
-                next = intent == PlaybackState.Playing && failedPaths.Count < _queue.Items.Count
-                    ? _queue.Advance(manual: true) : null;
+                lock (_transitionGate)
+                    intent = lease.State.PendingTransport ?? intent;
+                if (intent == PlaybackState.Playing)
+                    next = AdvancePastFailedPaths(failedPaths);
             }, lease.Token);
             _log.Write(
                 ApplicationLogLevel.Warning,
@@ -806,8 +850,12 @@ internal sealed class PlaybackLifecycleCoordinator : IDisposable
                 exception);
 
             if (!IsCurrent(lease)) return;
-            if (next is not null && !failedPaths.Contains(next.Path))
-                await ChangeTrackWithLeaseAsync(next, lease, failedPaths);
+            if (next is not null)
+            {
+                // Synchronous decoder errors in a long queue must not recurse on the UI stack.
+                await Task.Yield();
+                if (IsCurrent(lease)) await ChangeTrackWithLeaseAsync(next, lease, failedPaths);
+            }
             else
                 await _audio.StopAsync(lease.Token);
         }
@@ -831,6 +879,17 @@ internal sealed class PlaybackLifecycleCoordinator : IDisposable
                 new Dictionary<string, object?> { ["path"] = track.Path },
                 exception);
         }
+    }
+
+    private Track? AdvancePastFailedPaths(HashSet<string> failedPaths)
+    {
+        if (!_queue.Items.Any(entry => !failedPaths.Contains(entry.Track.Path))) return null;
+        // Finish this deck; only Repeat All permits one more full cycle. Duplicate rows
+        // for a failed file consume their queue position, but are never reopened.
+        var hops = (long)_queue.UpcomingCount + (_queue.RepeatMode == RepeatMode.All ? _queue.Items.Count : 0);
+        while (hops-- > 0 && _queue.Advance(manual: true) is { } candidate)
+            if (!failedPaths.Contains(candidate.Path)) return candidate;
+        return null;
     }
 
     private void ApplyStateSnapshotOnUi(PlaybackSnapshot snapshot, bool forceTimelineSync)
@@ -1111,12 +1170,15 @@ internal sealed class PlaybackLifecycleCoordinator : IDisposable
         return new TransitionLease(generation, state);
     }
 
-    private void UpdateManualTrackTarget(TransitionLease lease, string path)
+    private void UpdateManualTrackTarget(TransitionLease lease, string path, PlaybackState intent)
     {
         lock (_transitionGate)
         {
             if (Volatile.Read(ref _generation) == lease.Generation)
+            {
                 _activeManualTrackPath = path;
+                lease.State.PendingTransport ??= intent;
+            }
         }
     }
 
@@ -1235,6 +1297,7 @@ internal sealed class PlaybackLifecycleCoordinator : IDisposable
         }
 
         public CancellationToken Token { get; }
+        public PlaybackState? PendingTransport { get; set; } // accessed under _transitionGate
 
         public void CancelAndRelease()
         {

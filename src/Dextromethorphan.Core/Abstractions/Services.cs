@@ -261,7 +261,8 @@ public interface IPlaybackQueue
     void MoveToBottom(IReadOnlyCollection<Guid> ids);
     void ReplaceTrack(string path, Track replacement);
     // Returning null leaves an entry alone. Content edits keep the playback order and cursor.
-    void UpdateMatchingTracks(Func<Track, Track?> update);
+    // Durable file/tag/feedback edits outlive structural queue undo. Decoder-only enrichment need not.
+    void UpdateMatchingTracks(Func<Track, Track?> update, bool includeHistory = true);
     Track? Current { get; }
     Track? Select(Guid id);
     Track? Advance(bool manual = false);

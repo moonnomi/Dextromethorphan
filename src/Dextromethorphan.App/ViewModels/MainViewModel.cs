@@ -5300,7 +5300,7 @@ public sealed partial class MainViewModel : ObservableObject
 
     private async Task TogglePlaybackAsync()
     {
-        if (_audio.Snapshot.State == PlaybackState.Playing) await _audio.PauseAsync(_lifetime.Token);
+        if (_audio.Snapshot.State == PlaybackState.Playing) await _playback.PauseAsync(_lifetime.Token);
         else if (_queue.Current is not null || _audio.Snapshot.Track is not null) await _playback.ResumeAsync(_lifetime.Token);
         else if (SelectedTrack is not null) await PlaySelectedAsync();
     }
