@@ -303,9 +303,14 @@ public sealed class PublicAlbumCoverLookup
     private static bool Exact(string? left, string right) =>
         string.Equals(PublicAlbumKey.CleanTag(left), right, StringComparison.OrdinalIgnoreCase);
 
-    private static string? Text(JsonElement item, string name) =>
-        item.ValueKind == JsonValueKind.Object && item.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String
-            ? value.GetString() : null;
+    private static string? Text(JsonElement item, string name)
+    {
+        if (item.ValueKind != JsonValueKind.Object || !item.TryGetProperty(name, out var value)
+            || value.ValueKind != JsonValueKind.String) return null;
+        // JsonDocument may defer validating UTF-8 until a string is decoded.
+        try { return value.GetString(); }
+        catch (InvalidOperationException e) { throw new JsonException("Invalid UTF-8 in a public catalog field.", e); }
+    }
 
     private enum CatalogState { Invalid, NoMatch, Ambiguous, Match }
     private readonly record struct CatalogMatch(CatalogState State, Guid? Group = null, Guid? Edition = null);

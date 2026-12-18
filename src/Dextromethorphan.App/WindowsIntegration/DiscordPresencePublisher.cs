@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Globalization;
 using System.Net.Http;
 using System.Text;
 using Dextromethorphan.Core.Models;
@@ -9,6 +10,8 @@ namespace Dextromethorphan.App.WindowsIntegration;
 // The transport only sees these allow-listed, sanitized values, never Track or a playback path.
 internal sealed record PresenceActivity(string Details, string? State, long? Start, long? End)
 {
+    private const int TextByteLimit = 128; // Discord local RPC state/details field budget.
+    private const string Note = "\u266A ";
     public PublicAlbumCover? Cover { get; init; }
     public bool IsSyncedLyric { get; init; }
     public bool IsLyricBlock { get; init; }
@@ -40,26 +43,39 @@ internal sealed record PresenceActivity(string Details, string? State, long? Sta
     {
         if (string.IsNullOrWhiteSpace(text)) return null;
         const int limit = 72;
+        const char ellipsis = '\u2026';
+        const int ellipsisBytes = 3;
         var result = new StringBuilder(limit + 1);
+        var remaining = text.AsSpan();
+        var bytes = Encoding.UTF8.GetByteCount(Note);
+        var beforeEllipsis = 0;
         var separator = false;
-        foreach (var rune in text.EnumerateRunes())
+        while (!remaining.IsEmpty)
         {
-            if (Rune.IsControl(rune) || Rune.IsWhiteSpace(rune))
+            var length = StringInfo.GetNextTextElementLength(remaining);
+            var element = remaining[..length];
+            remaining = remaining[length..];
+            if (char.IsControl(element[0]) || char.IsWhiteSpace(element[0]))
             {
                 separator = result.Length != 0;
                 continue;
             }
-            if (result.Length + (separator ? 1 : 0) + rune.Utf16SequenceLength > limit)
+            var extra = separator ? 1 : 0;
+            var cost = Encoding.UTF8.GetByteCount(element) + extra;
+            if (result.Length + extra + length > limit || bytes + cost > TextByteLimit)
             {
-                result.Append('\u2026');
+                result.Length = beforeEllipsis;
+                if (beforeEllipsis > 0) result.Append(ellipsis);
                 break;
             }
             if (separator) result.Append(' ');
             separator = false;
-            result.Append(rune);
+            result.Append(element);
+            bytes += cost;
+            if (bytes + ellipsisBytes <= TextByteLimit) beforeEllipsis = result.Length;
         }
         if (result.Length == 0) return null;
-        return "\u266A " + result;
+        return Note + result;
     }
 
     private static string? SafeText(string? source)
@@ -76,16 +92,24 @@ internal sealed record PresenceActivity(string Details, string? State, long? Sta
 
     private static string Trim(string value)
     {
-        var result = new StringBuilder(128);
-        foreach (var rune in value.EnumerateRunes())
+        var result = new StringBuilder(TextByteLimit);
+        var remaining = value.AsSpan();
+        var bytes = 0;
+        while (!remaining.IsEmpty)
         {
-            if (result.Length + rune.Utf16SequenceLength > 126) break;
-            if (Rune.IsControl(rune)) result.Append(' ');
-            else result.Append(rune);
+            var length = StringInfo.GetNextTextElementLength(remaining);
+            var element = remaining[..length];
+            remaining = remaining[length..];
+            var control = char.IsControl(element[0]);
+            var cost = control ? 1 : Encoding.UTF8.GetByteCount(element);
+            if (result.Length + (control ? 1 : length) > 126 || bytes + cost > TextByteLimit) break;
+            if (control) result.Append(' ');
+            else result.Append(element);
+            bytes += cost;
         }
         var field = result.ToString().Trim();
         // Discord rejects activity fields consisting of a single character.
-        return field.Length == 1 ? "♪ " + field : field.Length == 0 ? "Music" : field;
+        return field.Length == 1 ? Note + field : field.Length == 0 ? "Music" : field;
     }
 }
 

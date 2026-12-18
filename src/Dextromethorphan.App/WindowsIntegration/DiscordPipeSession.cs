@@ -174,8 +174,12 @@ internal sealed class DiscordPipeSession : IPresenceSession
                 using var doc = JsonDocument.Parse(bytes, new() { MaxDepth = 24 });
                 var body = doc.RootElement;
                 if (body.ValueKind != JsonValueKind.Object) throw new InvalidDataException("Expected local RPC object.");
-                static string? Text(JsonElement b, string key) =>
-                    b.TryGetProperty(key, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
+                static string? Text(JsonElement b, string key)
+                {
+                    if (!b.TryGetProperty(key, out var value) || value.ValueKind != JsonValueKind.String) return null;
+                    try { return value.GetString(); }
+                    catch (InvalidOperationException e) { throw new JsonException("Invalid UTF-8 in a local RPC string.", e); }
+                }
                 var evt = Text(body, "evt"); var cmd = Text(body, "cmd"); var incoming = Text(body, "nonce");
                 if (evt == "READY" && cmd == "DISPATCH") _ready.TrySetResult();
                 else if (evt == "ERROR" && !_ready.Task.IsCompleted) throw new DiscordRejectedException();

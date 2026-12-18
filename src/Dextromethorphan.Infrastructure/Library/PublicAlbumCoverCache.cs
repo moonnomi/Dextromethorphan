@@ -82,7 +82,9 @@ internal sealed class PublicAlbumCoverCache(AppPaths? paths, TimeProvider clock)
             var now = clock.GetUtcNow().ToUnixTimeSeconds();
             foreach (var entry in json.RootElement.EnumerateObject())
             {
-                var key = entry.Name;
+                string key;
+                try { key = entry.Name; }
+                catch (InvalidOperationException) { continue; } // Lazy UTF-8 decoding; skip only this broken entry.
                 if (key.Length != 64 || !key.All(IsUpperHex)) continue;
                 if (entry.Value.ValueKind == JsonValueKind.Number)
                 {
@@ -91,7 +93,9 @@ internal sealed class PublicAlbumCoverCache(AppPaths? paths, TimeProvider clock)
                     continue;
                 }
                 if (entry.Value.ValueKind != JsonValueKind.String) continue;
-                var text = entry.Value.GetString();
+                string? text;
+                try { text = entry.Value.GetString(); }
+                catch (InvalidOperationException) { continue; }
                 if (text is { Length: <= 200 } && Uri.TryCreate(text, UriKind.Absolute, out var uri)
                     && PublicAlbumCover.FromArchiveRedirect(uri) is { } cover)
                     AddPositive(key, cover);

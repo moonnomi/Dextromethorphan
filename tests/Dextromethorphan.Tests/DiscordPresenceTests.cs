@@ -159,6 +159,25 @@ public sealed class DiscordPresenceTests
         Assert.Equal("One", PresenceActivity.Create(new() {ShareArtist=false,ShareAlbum=false},Song,default,default,1,DateTimeOffset.UnixEpoch).Details);
     }
 
+    [Fact]
+    public void LocalRpcMetadataAndLegacyLyricsFitTheUtf8FieldBudgetWithoutBreakingTextElements()
+    {
+        var unicode = Song with { Title = new string('\u3042', 126), Artist = new string('\u00E9', 126), Album = new string('\u985E', 126) };
+        var metadata = PresenceActivity.Create(new() { ShareAlbum = true }, unicode, default, default, 1, DateTimeOffset.UnixEpoch);
+        Assert.Equal(new string('\u3042', 42), metadata.Details);
+        Assert.Equal(new string('\u00E9', 64), metadata.State);
+        Assert.Equal(126, Encoding.UTF8.GetByteCount(metadata.Details));
+        Assert.Equal(128, Encoding.UTF8.GetByteCount(metadata.State!));
+
+        const string joinedEmoji = "\U0001F469\u200D\U0001F4BB";
+        var legacy = PresenceActivity.FormatLyric(string.Concat(Enumerable.Repeat(joinedEmoji, 14)))!;
+        Assert.Equal("\u266A " + string.Concat(Enumerable.Repeat(joinedEmoji, 11)) + "\u2026", legacy);
+        Assert.Equal(128, Encoding.UTF8.GetByteCount(legacy));
+        Assert.Equal("\u266A " + new string('x', 71) + "\u2026", PresenceActivity.FormatLyric(new string('x', 71) + "e\u0301"));
+        Assert.Equal("\u266A " + new string('\u6B4C', 40) + "\u2026", PresenceActivity.FormatLyric(new string('\u6B4C', 72)));
+        Assert.Equal("\u266A " + new string('\u6B4C', 41), PresenceActivity.FormatLyric(new string('\u6B4C', 41)));
+    }
+
     private sealed record Write(PresenceActivity? Activity);
     private sealed class FakeSession : IPresenceSession
     {

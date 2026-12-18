@@ -259,6 +259,29 @@ public sealed class DiscordReconnectTests
         await Assert.ThrowsAsync<InvalidDataException>(() => pending);
     }
 
+    [Fact]
+    public async Task MalformedUtf8ReplyDoesNotTerminateThePublisherWorker()
+    {
+        using var timeout = TestTimeout(); var ct = timeout.Token;
+        await using var corrupt = new Peer();
+        await using var replacement = new Peer();
+        var attempts = 0;
+        var publisher = new DiscordPresencePublisher(_ => { }, (id, token) =>
+            (Interlocked.Increment(ref attempts) == 1 ? corrupt : replacement).ConnectAsync(id, token),
+            retry: TimeSpan.FromMilliseconds(35));
+        try
+        {
+            publisher.Set(AppId, Song);
+            await corrupt.ReadyAsync(ct);
+            Assert.Equal(1, (await corrupt.ReadAsync(ct)).Opcode);
+            await corrupt.WriteAsync(1, [.. "{\"cmd\":\"SET_ACTIVITY\",\"evt\":\""u8, 0xFF, .. "\"}"u8], ct);
+            await replacement.ReadyAsync(ct);
+            await replacement.ExpectAsync(Song.Details, ct);
+            Assert.Equal(2, Volatile.Read(ref attempts));
+        }
+        finally { await publisher.StopAsync().WaitAsync(ct); }
+    }
+
     private static CancellationTokenSource TestTimeout()
     {
         var timeout = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);

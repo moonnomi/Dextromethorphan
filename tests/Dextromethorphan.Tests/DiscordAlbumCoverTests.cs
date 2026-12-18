@@ -433,6 +433,7 @@ public sealed class DiscordAlbumCoverTests
     [InlineData("timeout")]
     [InlineData("throttled")]
     [InlineData("invalid payload")]
+    [InlineData("invalid UTF-8")]
     [InlineData("incomplete")]
     [InlineData("missing id")]
     [InlineData("ambiguous")]
@@ -452,6 +453,9 @@ public sealed class DiscordAlbumCoverTests
                 "timeout" => throw new OperationCanceledException("Simulated provider timeout"),
                 "throttled" => new(HttpStatusCode.TooManyRequests),
                 "invalid payload" => new(HttpStatusCode.OK) { Content = new StringContent("not JSON") },
+                "invalid UTF-8" => new(HttpStatusCode.OK) { Content = new ByteArrayContent(
+                    [.. Encoding.UTF8.GetBytes("{\"count\":1,\"releases\":[{\"id\":\"" + Release + "\",\"title\":\""),
+                      0xFF, .. "\"}]}"u8]) },
                 "incomplete" => Json(new { count = 21, releases = Array.Empty<object>() }),
                 "missing id" => ExactEdition(Album, "bad id"),
                 "ambiguous" => Json(new { count = 2, releases = new[]
@@ -482,6 +486,32 @@ public sealed class DiscordAlbumCoverTests
             calls++;
             return request.Method == HttpMethod.Get ? ExactEdition(Album) : Redirect(FixtureUrl);
         }));
+        Assert.Equal(FixtureUrl, (await NewLookup(client, paths: profile.Paths).FindAsync(Album, ct))?.ImageUrl.AbsoluteUri);
+        Assert.Equal(2, calls);
+    }
+
+    [Fact]
+    public async Task InvalidUtf8CacheEntriesDoNotHideGoodEntriesOrPreventAColdLookup()
+    {
+        using var profile = new TemporaryCoverProfile();
+        var ct = TestContext.Current.CancellationToken;
+        var key = PublicAlbumCoverCache.KeyFor(Album);
+        var other = PublicAlbumKey.FromTags("Other fixture album", "Fixture artist", null)!;
+        var otherKey = PublicAlbumCoverCache.KeyFor(other);
+        await File.WriteAllBytesAsync(profile.Paths.DiscordCoverCacheFile,
+            [.. Encoding.UTF8.GetBytes("{\"" + otherKey + "\":\"" + FixtureUrl + "\",\"" + key + "\":\""),
+                0xFF, .. "\",\""u8, 0xFF, .. "\":null}"u8], ct);
+        var calls = 0;
+        using var client = new HttpClient(new Handler((request, _) =>
+        {
+            calls++;
+            return request.Method == HttpMethod.Get ? ExactEdition(Album) : Redirect(FixtureUrl);
+        }));
+        var lookup = NewLookup(client, paths: profile.Paths);
+        Assert.Equal(FixtureUrl, (await lookup.FindAsync(other, ct))?.ImageUrl.AbsoluteUri);
+        Assert.Equal(0, calls);
+        Assert.Equal(FixtureUrl, (await lookup.FindAsync(Album, ct))?.ImageUrl.AbsoluteUri);
+        Assert.Equal(2, calls);
         Assert.Equal(FixtureUrl, (await NewLookup(client, paths: profile.Paths).FindAsync(Album, ct))?.ImageUrl.AbsoluteUri);
         Assert.Equal(2, calls);
     }
