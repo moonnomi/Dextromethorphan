@@ -45,7 +45,7 @@ public sealed class JsonSettingsService(AppPaths paths) : ISettingsService
             File.Move(paths.SettingsFile, backup, true);
             Current = await TryReadBackupAsync(cancellationToken) ?? new AppSettings();
             Normalize(Current);
-            Current.DiscordPresence = Current.DiscordPresence with { Enabled = false, ShareArtwork = false };
+            Current.DiscordPresence = Current.DiscordPresence with { Enabled = false, ShareArtwork = false, ShareSyncedLyric = false };
         }
         finally { _gate.Release(); }
         await SaveAsync(cancellationToken);
@@ -111,7 +111,7 @@ public sealed class JsonSettingsService(AppPaths paths) : ISettingsService
         var imported = await ReadAsync(source, cancellationToken);
         Normalize(imported);
         // An import or full restore can supply preferences but never disclosure consent.
-        imported.DiscordPresence = imported.DiscordPresence with { Enabled = false, ShareArtwork = false };
+        imported.DiscordPresence = imported.DiscordPresence with { Enabled = false, ShareArtwork = false, ShareSyncedLyric = false };
 
         await _gate.WaitAsync(cancellationToken);
         try

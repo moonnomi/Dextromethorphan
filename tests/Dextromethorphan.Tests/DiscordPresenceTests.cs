@@ -1,3 +1,4 @@
+using Dextromethorphan.App.ViewModels;
 using System.Buffers.Binary;
 using System.IO;
 using System.IO.Pipes;
@@ -14,6 +15,45 @@ public sealed class DiscordPresenceTests
 {
     private const string TestId = "123456789012345678";
     private static readonly Track Song = new() { Path = @"C:\fixture\private.flac", Title = "One", Artist = "Two", Album = "Three", ArtworkPath = @"C:\cover.jpg" };
+
+    [Fact]
+    public void SharesOneShortTimedLyricOnlyWithItsOwnOptIn()
+    {
+        var at = DateTimeOffset.FromUnixTimeSeconds(1000);
+        var settings = new DiscordPresenceOptions { ShareTime = true };
+        var given = "First  bit\nsecond bit";
+        var normal = PresenceActivity.Create(settings, Song, TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(60), 1, at, given);
+        Assert.Equal(Song.Artist, normal.State);
+        var shared = settings with { ShareSyncedLyric = true };
+        var withLyric = PresenceActivity.Create(shared, Song, TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(60), 1, at, given);
+        Assert.Equal(normal.Details, withLyric.Details);
+        Assert.Equal(normal.Start, withLyric.Start);
+        Assert.Equal(normal.End, withLyric.End);
+        Assert.Equal("\u266A First bit second bit", withLyric.State);
+        Assert.Equal(Song.Artist, PresenceActivity.Create(shared, Song, default, default, 1, at, " \r\n ").State);
+        var clipped = PresenceActivity.FormatLyric(new string('a', 70) + "\U0001F319\U0001F319")!;
+        Assert.Equal("\u266A " + new string('a', 70) + "\U0001F319\u2026", clipped);
+    }
+
+    [Fact]
+    public void PrimaryLyricQueryUsesTheCommittedPositionWithoutMovingUiHighlight()
+    {
+        static LyricLineViewModel V(int start, int end, string text, LyricLineRole role) =>
+            new(new LyricLine(TimeSpan.FromSeconds(start), TimeSpan.FromSeconds(end), text, []) { Role = role });
+        var first = V(2, 4, "first", LyricLineRole.Primary);
+        var other = V(2, 4, "translation", LyricLineRole.Translation);
+        var second = V(7, 10, "second", LyricLineRole.Primary);
+        var instrumental = V(11, 13, "instrumental", LyricLineRole.Instrumental);
+        var timeline = new LyricPlaybackTimeline([first, other, second, instrumental]);
+        timeline.Update(TimeSpan.FromSeconds(3), false);
+        Assert.True(first.IsActive);
+        Assert.Same(second.Line, timeline.PrimaryAt(TimeSpan.FromSeconds(8)));
+        Assert.True(first.IsActive);
+        Assert.False(second.IsActive);
+        Assert.Null(timeline.PrimaryAt(TimeSpan.FromSeconds(1)));
+        Assert.Null(timeline.PrimaryAt(TimeSpan.FromSeconds(4)));
+        Assert.Null(timeline.PrimaryAt(TimeSpan.FromSeconds(12)));
+    }
 
     [Fact]
     public void SharingIsOffUntilEnabledAndGenericWhenAllFieldsAreOff()

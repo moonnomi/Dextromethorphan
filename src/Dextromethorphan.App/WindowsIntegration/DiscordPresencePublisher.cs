@@ -11,19 +11,47 @@ internal sealed record PresenceActivity(string Details, string? State, long? Sta
 {
     public PublicAlbumCover? Cover { get; init; }
 
-    public static PresenceActivity Create(DiscordPresenceOptions options, Track track, TimeSpan position, TimeSpan duration, double speed, DateTimeOffset now)
+    public static PresenceActivity Create(DiscordPresenceOptions options, Track track, TimeSpan position, TimeSpan duration, double speed, DateTimeOffset now, string? currentLyric = null)
     {
         var title = options.ShareTitle ? SafeText(track.Title) : null;
         var artist = options.ShareArtist ? SafeText(track.Artist) : null;
         var album = options.ShareAlbum ? SafeText(track.Album) : null;
         var byline = artist is null ? album : album is null ? artist : Trim(artist + " · " + album);
         var details = title ?? "Listening to music";
+        if (options.ShareSyncedLyric && FormatLyric(currentLyric) is { } lyric)
+            byline = lyric; // The activity's single secondary line normally shows artist/album.
         if (!options.ShareTime || duration <= TimeSpan.Zero) return new(details, byline, null, null);
         speed = double.IsFinite(speed) ? Math.Clamp(speed, .25, 4) : 1;
         var length = Math.Clamp(duration.TotalSeconds, 0, 366 * 86400);
         var progress = Math.Clamp(position.TotalSeconds, 0, length);
         var current = now.ToUnixTimeSeconds();
         return new(details, byline, current - (long)Math.Round(progress / speed), current + (long)Math.Round((length - progress) / speed));
+    }
+
+    internal static string? FormatLyric(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return null;
+        const int limit = 72;
+        var result = new StringBuilder(limit + 1);
+        var separator = false;
+        foreach (var rune in text.EnumerateRunes())
+        {
+            if (Rune.IsControl(rune) || Rune.IsWhiteSpace(rune))
+            {
+                separator = result.Length != 0;
+                continue;
+            }
+            if (result.Length + (separator ? 1 : 0) + rune.Utf16SequenceLength > limit)
+            {
+                result.Append('\u2026');
+                break;
+            }
+            if (separator) result.Append(' ');
+            separator = false;
+            result.Append(rune);
+        }
+        if (result.Length == 0) return null;
+        return "\u266A " + result;
     }
 
     private static string? SafeText(string? source)

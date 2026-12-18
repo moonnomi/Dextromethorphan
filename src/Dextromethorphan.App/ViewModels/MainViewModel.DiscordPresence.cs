@@ -10,6 +10,8 @@ public sealed partial class MainViewModel
     private DiscordPresencePublisher? _discordPublisher;
     private string _discordConnectionStatus = "Waiting for Discord desktop.";
     private Track? _discordTrack;
+    private LyricLine? _discordLyricLine;
+    private string? _discordLyricsTrackPath;
     private double _discordSpeed;
     private TimeSpan _discordDuration;
     private TimeSpan _discordPosition;
@@ -26,6 +28,7 @@ public sealed partial class MainViewModel
     public bool DiscordShareAlbum { get => _discordOptions.ShareAlbum; set => ConfigureDiscord(_discordOptions with { ShareAlbum = value }); }
     public bool DiscordShareTime { get => _discordOptions.ShareTime; set => ConfigureDiscord(_discordOptions with { ShareTime = value }); }
     public bool DiscordShareArtwork { get => _discordOptions.ShareArtwork; set => ConfigureDiscord(_discordOptions with { ShareArtwork = value }); }
+    public bool DiscordShareSyncedLyric { get => _discordOptions.ShareSyncedLyric; set => ConfigureDiscord(_discordOptions with { ShareSyncedLyric = value }); }
 
     public string DiscordPresenceStatus => IsSafeMode ? "Unavailable in Safe Mode. Nothing is shared."
         : !_discordOptions.Enabled ? "Off. Nothing is shared."
@@ -53,6 +56,7 @@ public sealed partial class MainViewModel
     {
         Raise(nameof(DiscordPresenceEnabled)); Raise(nameof(DiscordApplicationId)); Raise(nameof(DiscordShareTitle));
         Raise(nameof(DiscordShareArtist)); Raise(nameof(DiscordShareAlbum)); Raise(nameof(DiscordShareTime)); Raise(nameof(DiscordShareArtwork));
+        Raise(nameof(DiscordShareSyncedLyric));
         Raise(nameof(DiscordPresenceStatus));
     }
 
@@ -63,12 +67,20 @@ public sealed partial class MainViewModel
         var snapshot = presented ?? _audio.Snapshot;
         if (snapshot.State != PlaybackState.Playing || snapshot.Track is null) { StopDiscord(); return; }
         var track = CurrentTrack is { } ui && string.Equals(ui.Path, snapshot.Track.Path, StringComparison.OrdinalIgnoreCase) ? ui : snapshot.Track;
+        var ownsTimedLyrics = _discordOptions.ShareSyncedLyric && HasSyncedLyrics &&
+            string.Equals(_discordLyricsTrackPath, track.Path, StringComparison.OrdinalIgnoreCase);
+        var lyric = ownsTimedLyrics ? _lyricTimeline?.PrimaryAt(snapshot.Position) : null;
+        // Never let a previous track's line linger through the rate-limit delay,
+        // or keep disclosing text after the selected source loses timed lyrics.
+        var dropOldLyric = _discordLyricLine is not null && !ownsTimedLyrics;
         var now = DateTimeOffset.UtcNow;
         var rate = double.IsFinite(snapshot.Speed) ? Math.Clamp(snapshot.Speed, .25, 4) : 1;
         var timingUnchanged = !_discordOptions.ShareTime || (_discordSpeed.Equals(rate) && _discordDuration == snapshot.Duration &&
             Math.Abs((snapshot.Position - _discordPosition).TotalSeconds - (now - _discordAnchor).TotalSeconds * rate) < 2);
-        if (!configurationChanged && ReferenceEquals(track, _discordTrack) && timingUnchanged) return;
+        if (!configurationChanged && ReferenceEquals(track, _discordTrack) && timingUnchanged &&
+            ReferenceEquals(_discordLyricLine, lyric)) return;
         var wasIdle = _discordTrack is null;
+        _discordLyricLine = lyric;
         _discordTrack = track; _discordAnchor = now; _discordPosition = snapshot.Position;
         _discordSpeed = rate; _discordDuration = snapshot.Duration;
         if (wasIdle || configurationChanged)
@@ -84,13 +96,19 @@ public sealed partial class MainViewModel
         }));
         var coverKey = _discordOptions.ShareArtwork ? PublicAlbumKey.FromTags(track.Album, track.AlbumArtist, track.Artist) : null;
         _discordPublisher.Set(_discordOptions.ApplicationId, PresenceActivity.Create(_discordOptions, track,
-            snapshot.Position, snapshot.Duration, rate, now), configurationChanged, coverKey);
+            snapshot.Position, snapshot.Duration, rate, now, lyric?.Text), configurationChanged || dropOldLyric, coverKey);
+    }
+
+    private void RefreshDiscordLyrics()
+    {
+        if (_discordOptions.Enabled && _discordOptions.ShareSyncedLyric) RefreshDiscord();
     }
 
     private void StopDiscord()
     {
         if (_discordTrack is null) return;
         _discordTrack = null;
+        _discordLyricLine = null;
         _discordPublisher?.Set(null, null);
         Raise(nameof(DiscordPresenceStatus));
     }

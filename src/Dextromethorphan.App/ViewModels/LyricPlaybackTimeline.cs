@@ -62,6 +62,22 @@ internal sealed class LyricPlaybackTimeline
         return active;
     }
 
+    // Read the committed clock independently of UI seek previews. Do not change
+    // the lyric list, its highlight, or its animation state when Discord samples it.
+    internal LyricLine? PrimaryAt(TimeSpan position)
+    {
+        var target = FindGroup(position);
+        if (target < 0) return null;
+        var group = _groups[target];
+        for (var i = group.First; i < group.End; i++)
+        {
+            var line = _lines[i].Line;
+            if (line.Role == LyricLineRole.Primary && line.IsActive(position) && !string.IsNullOrWhiteSpace(line.Text))
+                return line;
+        }
+        return null;
+    }
+
     private int FindGroup(TimeSpan position)
     {
         if (_currentGroup >= 0

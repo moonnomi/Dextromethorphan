@@ -5604,6 +5604,7 @@ public sealed partial class MainViewModel : ObservableObject
         if (!ReferenceEquals(CurrentLyricsDocument, document)) _parsedLyrics = null;
         CurrentLyricsDocument = document;
         _lyricTimeline = null;
+        _discordLyricsTrackPath = null;
         ActiveLyricLine = null;
         HasSyncedLyrics = false;
         LyricsEditorVisible = false;
@@ -5616,6 +5617,7 @@ public sealed partial class MainViewModel : ObservableObject
             ActiveLyric = "No lyrics found. Choose a local file, create a sidecar, or use the optional online lookup.";
             LyricsStatus = OnlineLyricsEnabled ? "No lyrics found" : "No local lyrics found · online lookup is off";
             Raise(nameof(HasLyrics));
+            RefreshDiscordLyrics();
             return;
         }
 
@@ -5628,6 +5630,7 @@ public sealed partial class MainViewModel : ObservableObject
             var lines = synced.Lines.Select(line => new LyricLineViewModel(
                 offset == TimeSpan.Zero ? line : Shift(line, offset))).ToArray();
             _lyricTimeline = new LyricPlaybackTimeline(lines);
+            _discordLyricsTrackPath = track.Path;
             Replace(Lyrics, lines);
         }
         else if (synced.Lines.Count > 0)
@@ -5655,6 +5658,7 @@ public sealed partial class MainViewModel : ObservableObject
             };
         Raise(nameof(HasLyrics));
         UpdateLyricsPosition(_audio.Snapshot.Position);
+        RefreshDiscordLyrics();
     }
 
     private static LyricLine Shift(LyricLine line, TimeSpan offset) => line with

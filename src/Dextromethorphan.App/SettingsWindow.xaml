@@ -297,6 +297,11 @@
                                               AutomationProperties.AutomationId="DiscordShareTime"
                                               AutomationProperties.HelpText="Sends the track position and duration. Discord decides how to display them."/>
                                 </WrapPanel>
+                                <CheckBox Content="Show the current synced lyric" IsChecked="{Binding DiscordShareSyncedLyric}"
+                                          AutomationProperties.AutomationId="DiscordShareSyncedLyric" Margin="0,6,0,0"
+                                          AutomationProperties.HelpText="Shares one short current lyric line to your Discord profile instead of artist and album. Off by default. Uses already-loaded timed lyrics only; some fast lines are skipped."/>
+                                <TextBlock Text="Uses the timed lyrics already loaded in the player. Only the current line is shared, and Discord updates every few seconds."
+                                           Foreground="{DynamicResource TextMutedBrush}" FontSize="11" TextWrapping="Wrap" Margin="0,2,0,4"/>
                                 <CheckBox Content="Show public album covers" IsChecked="{Binding DiscordShareArtwork}"
                                           IsEnabled="{Binding DiscordPresenceEnabled}" Margin="0,8,0,2"
                                           AutomationProperties.AutomationId="DiscordShareArtwork"
