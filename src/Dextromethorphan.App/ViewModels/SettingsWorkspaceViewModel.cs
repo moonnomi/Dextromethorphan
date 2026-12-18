@@ -41,8 +41,7 @@ public sealed class SettingsWorkspaceViewModel : ObservableObject
     private double _glassRefraction = AppSettings.DefaultGlassRefraction;
     private double _glassTint = AppSettings.DefaultGlassTint;
     private int _queuePanelWidth = 320;
-    private bool _queuePanelCompact;
-    private PanelDockSide _queuePanelDockSide = PanelDockSide.Right;
+    private bool _libraryRailCompact;
     private bool _fullscreenHideNavigation = true;
     private string _appearanceStatus = "Visual changes apply immediately.";
     private PlaybackDraft _playbackBaseline = PlaybackDraft.Default;
@@ -243,38 +242,42 @@ public sealed class SettingsWorkspaceViewModel : ObservableObject
         get => _queuePanelWidth;
         set
         {
-            var normalized = Math.Clamp(value, 280, 520);
+            var normalized = Math.Clamp(value, AppSettings.MinimumQueuePanelWidth, 520);
             if (!Set(ref _queuePanelWidth, normalized)) return;
             Raise(nameof(QueuePanelWidthText));
-            ApplyLiveAppearance();
+            ScheduleLiveSave();
         }
     }
 
-    public string QueuePanelWidthText => $"{QueuePanelWidth} px";
+    public string QueuePanelWidthText => $"{QueuePanelWidth} DIP";
 
-    public bool QueuePanelCompact
+    public bool LibraryRailCompact
     {
-        get => _queuePanelCompact;
+        get => _libraryRailCompact;
         set
         {
-            if (!Set(ref _queuePanelCompact, value)) return;
-            _main.QueuePanelCompact = value;
-            ApplyLiveAppearance();
+            if (Set(ref _libraryRailCompact, value)) ScheduleLiveSave();
         }
+    }
+
+    // Queue state belongs to the main view model. Settings and the inspector
+    // must not save separate snapshots of its visibility, position or collapse.
+    public bool QueuePanelCompact
+    {
+        get => _main.QueuePanelCompact;
+        set => _main.QueuePanelCompact = value;
     }
 
     public PanelDockSide QueuePanelDockSide
     {
-        get => _queuePanelDockSide;
-        set
-        {
-            var normalized = Enum.IsDefined(value)
-                ? value
-                : PanelDockSide.Right;
-            if (!Set(ref _queuePanelDockSide, normalized)) return;
-            _main.QueuePanelDockSide = normalized;
-            ApplyLiveAppearance();
-        }
+        get => _main.QueuePanelDockSide;
+        set => _main.QueuePanelDockSide = value;
+    }
+
+    internal void RefreshQueuePanelState()
+    {
+        Raise(nameof(QueuePanelCompact));
+        Raise(nameof(QueuePanelDockSide));
     }
 
     public IReadOnlyList<PanelDockSide> PanelDockSides { get; } =
@@ -471,8 +474,7 @@ public sealed class SettingsWorkspaceViewModel : ObservableObject
             _glassRefraction = settings.GlassRefraction;
             _glassTint = settings.GlassTint;
             _queuePanelWidth = settings.QueuePanelWidth;
-            _queuePanelCompact = settings.QueuePanelCompact;
-            _queuePanelDockSide = settings.QueuePanelDockSide;
+            _libraryRailCompact = settings.LibraryRailCompact;
             _fullscreenHideNavigation = settings.FullscreenHideNavigation;
             RaiseAppearance();
             LoadPlayback(settings);
@@ -694,8 +696,7 @@ public sealed class SettingsWorkspaceViewModel : ObservableObject
             settings.GlassRefraction = GlassRefraction;
             settings.GlassTint = GlassTint;
             settings.QueuePanelWidth = QueuePanelWidth;
-            settings.QueuePanelCompact = QueuePanelCompact;
-            settings.QueuePanelDockSide = QueuePanelDockSide;
+            settings.LibraryRailCompact = LibraryRailCompact;
             settings.FullscreenHideNavigation = FullscreenHideNavigation;
         }, cancellationToken);
 
@@ -894,6 +895,7 @@ public sealed class SettingsWorkspaceViewModel : ObservableObject
         Raise(nameof(GlassTint));
         Raise(nameof(QueuePanelWidth));
         Raise(nameof(QueuePanelWidthText));
+        Raise(nameof(LibraryRailCompact));
         Raise(nameof(QueuePanelCompact));
         Raise(nameof(QueuePanelDockSide));
         Raise(nameof(FullscreenHideNavigation));

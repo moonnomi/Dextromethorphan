@@ -11,6 +11,22 @@ namespace Dextromethorphan.App.UI.Views;
 
 public partial class QueueInspectorView : UserControl
 {
+    public event EventHandler? DismissInvoked;
+
+    private void DismissInspector_Click(object sender, RoutedEventArgs e) =>
+        DismissInvoked?.Invoke(this, EventArgs.Empty);
+
+    private void QueueInspectorView_SizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        if (e.WidthChanged) RailDensity.SetCompact(this, e.NewSize.Width < 254);
+    }
+
+    private void QueueWidthPreset_Click(object sender, RoutedEventArgs e)
+    {
+        if (DataContext is MainViewModel vm && sender is MenuItem { Tag: string value } && int.TryParse(value, out var width))
+            vm.SettingsWorkspace.QueuePanelWidth = width;
+    }
+
     private readonly List<ListBoxItem> _queueDragSourceContainers = [];
     private MainViewModel? _viewModel;
     private bool _scrollHandlerAttached;

@@ -507,17 +507,19 @@
                     <Border Style="{StaticResource Card}" Padding="18" Margin="0,12,0,0">
                         <StackPanel>
                              <TextBlock Text="Shell behavior" FontWeight="SemiBold"/>
-                             <TextBlock Text="Queue panel width" Foreground="{DynamicResource TextMutedBrush}" FontSize="10" Margin="0,12,0,0"/><Slider Minimum="280" Maximum="520" SmallChange="10" LargeChange="40" TickFrequency="10" Value="{Binding SettingsWorkspace.QueuePanelWidth}" AutomationProperties.Name="Queue panel width" AutomationProperties.ItemStatus="{Binding SettingsWorkspace.QueuePanelWidthText}"/><TextBlock Text="{Binding SettingsWorkspace.QueuePanelWidthText}" Foreground="{DynamicResource AccentBrush}" FontSize="10"/>
+                             <TextBlock Text="Queue panel width" Foreground="{DynamicResource TextMutedBrush}" FontSize="10" Margin="0,12,0,0"/><Slider Minimum="224" Maximum="520" SmallChange="10" LargeChange="40" TickFrequency="10" Value="{Binding SettingsWorkspace.QueuePanelWidth}" AutomationProperties.Name="Queue panel width" AutomationProperties.ItemStatus="{Binding SettingsWorkspace.QueuePanelWidthText}"/><TextBlock Text="{Binding SettingsWorkspace.QueuePanelWidthText}" Foreground="{DynamicResource AccentBrush}" FontSize="10"/>
                              <TextBlock Text="Queue position" Foreground="{DynamicResource TextMutedBrush}" FontSize="10" Margin="0,12,0,0"/>
                              <ComboBox ItemsSource="{Binding SettingsWorkspace.PanelDockSides}"
                                        SelectedItem="{Binding SettingsWorkspace.QueuePanelDockSide}"
                                        Margin="0,5,0,0"
                                        AutomationProperties.Name="Queue panel position"/>
                              <CheckBox Content="Show queue panel" IsChecked="{Binding QueueVisible}" Margin="0,12,0,0"/>
-                             <CheckBox Content="Collapse queue to a compact rail"
+                             <CheckBox Content="Keep library sidebar compact" IsChecked="{Binding SettingsWorkspace.LibraryRailCompact}" Margin="0,10,0,0"
+                                       AutomationProperties.HelpText="Shows only icons in the library sidebar even at wide window sizes."/>
+                             <CheckBox Content="Collapse queue to the playback bar"
                                        IsChecked="{Binding SettingsWorkspace.QueuePanelCompact}"
                                        Margin="0,10,0,0"
-                                       AutomationProperties.HelpText="Keeps the queue available without occupying the full panel width."/>
+                                       AutomationProperties.HelpText="Hides the sidebar; open the queue again from the playback bar."/>
                             <CheckBox Content="Use interface animations" IsChecked="{Binding AnimationsEnabled}" Margin="0,10,0,0"/>
                             <CheckBox Content="Glow around bottom-player artwork" IsChecked="{Binding PlayerArtworkGlow}" Margin="0,10,0,0"/>
                             <CheckBox Content="Glow around Now Playing artwork" IsChecked="{Binding NowPlayingArtworkGlow}" Margin="0,10,0,0"/>

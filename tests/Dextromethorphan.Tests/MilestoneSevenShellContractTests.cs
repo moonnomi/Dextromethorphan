@@ -16,11 +16,10 @@ public sealed class MilestoneSevenShellContractTests
 
         Assert.Contains("QueuePanelColumn", AttachedAttribute(queue, "Column"));
         Assert.Contains("QueuePanelExpanded", Attribute(queue, "Visibility"));
-        Assert.Contains(
-            main.Descendants(),
-            element => Attribute(element, "Visibility")?.Contains(
-                "QueuePanelCollapsed",
-                StringComparison.Ordinal) == true);
+        var transport = NamedElement(main, "FloatingTransport");
+        Assert.Contains("ToggleQueueCommand", Attribute(transport.Descendants().Single(element => Attribute(element, "Name") == "TransportQueueButton"), "Command"));
+        Assert.DoesNotContain(main.Descendants(), element =>
+            Attribute(element, "Visibility")?.Contains("QueuePanelCollapsed", StringComparison.Ordinal) == true);
         Assert.Contains(
             main.Descendants().Concat(queueView.Descendants()),
             element => Attribute(element, "Command")?.Contains(

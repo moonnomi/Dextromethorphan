@@ -1,13 +1,14 @@
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
 
 namespace Dextromethorphan.App.UI;
 
-/// <summary>Drag the selected radio button's material lens within one navigation group.
-/// The buttons still own ordinary click, keyboard, automation, and selection semantics.</summary>
+/// <summary>One travelling optical plate for the sidebar. Native radio buttons own
+/// click, keyboard, automation and selection; a pointer drag commits only on release.</summary>
 public static class LibraryRailDrag
 {
     public static readonly DependencyProperty LensProperty = DependencyProperty.RegisterAttached(
@@ -23,7 +24,7 @@ public static class LibraryRailDrag
         "DragOptics", typeof(TransportOptics), typeof(LibraryRailDrag), new PropertyMetadata(null));
 
     public static readonly DependencyProperty AnimationsEnabledProperty = DependencyProperty.RegisterAttached(
-        "AnimationsEnabled", typeof(bool), typeof(LibraryRailDrag), new PropertyMetadata(true));
+        "AnimationsEnabled", typeof(bool), typeof(LibraryRailDrag), new PropertyMetadata(true, OnAnimationsEnabledChanged));
 
     private static readonly DependencyPropertyKey SelectionSuppressedPropertyKey = DependencyProperty.RegisterAttachedReadOnly(
         "SelectionSuppressed", typeof(bool), typeof(LibraryRailDrag), new PropertyMetadata(false));
@@ -66,13 +67,21 @@ public static class LibraryRailDrag
             rail.ClearValue(ControllerProperty);
     }
 
+    private static void OnAnimationsEnabledChanged(DependencyObject sender, DependencyPropertyChangedEventArgs e)
+    {
+        if (e.NewValue is false && sender is Panel rail) GetController(rail)?.RestoreLens();
+    }
+
     internal sealed class Controller : IDisposable
     {
         private readonly Panel _rail;
         private readonly FrameworkElement _lens;
         private readonly TranslateTransform _position = new();
         private readonly ScaleTransform _stretch = new();
+        private readonly Func<bool> _canFloat;
         private Window? _window;
+        private RadioButton? _selected;
+        private double _dragOriginY;
         private RadioButton? _source;
         private RadioButton? _candidate;
         private RadioButton? _suppressedSource;
@@ -84,14 +93,19 @@ public static class LibraryRailDrag
         private int _snapVersion;
         private AnimationClock? _snapClock;
 
-        internal Controller(Panel rail, FrameworkElement lens)
+        internal Controller(Panel rail, FrameworkElement lens, Func<bool>? motionPolicy = null)
         {
             _rail = rail;
             _lens = lens;
+            _canFloat = motionPolicy ?? (() => MotionPolicy.IsEnabled(GetAnimationsEnabled(_rail))
+                                               && !SystemParameters.HighContrast
+                                               && (GetDragOptics(_lens)?.MayRefract ?? true));
+            _selected = _rail.Children.OfType<RadioButton>().FirstOrDefault(tab => tab.IsChecked == true);
             _lens.IsHitTestVisible = false;
             _lens.RenderTransformOrigin = new Point(.5, .5);
             _lens.RenderTransform = new TransformGroup { Children = { _stretch, _position } };
             _lens.Visibility = Visibility.Collapsed;
+            _rail.AddHandler(ToggleButton.CheckedEvent, new RoutedEventHandler(OnSelectionChanged), true);
             _rail.AddHandler(Mouse.PreviewMouseDownEvent, new MouseButtonEventHandler(OnMouseDown), true);
             _rail.AddHandler(Mouse.PreviewMouseMoveEvent, new MouseEventHandler(OnMouseMove), true);
             _rail.AddHandler(Mouse.PreviewMouseUpEvent, new MouseButtonEventHandler(OnMouseUp), true);
@@ -107,8 +121,37 @@ public static class LibraryRailDrag
 
         internal bool IsDragging => _dragging;
 
-        private bool CanFloat => MotionPolicy.IsEnabled(GetAnimationsEnabled(_rail)) && !SystemParameters.HighContrast
-                                 && (GetDragOptics(_lens)?.MayRefract ?? true);
+        // The bound CurrentView (or RadioButton's native click) is the only source of truth.
+        // A checked event observes that transition without adding input handlers that
+        // re-execute Navigate or delay keyboard/UIA selection.
+        private void OnSelectionChanged(object sender, RoutedEventArgs e)
+        {
+            if (e.OriginalSource is not RadioButton tab || !ReferenceEquals(VisualTreeHelper.GetParent(tab), _rail))
+                return;
+            var previous = _selected;
+            _selected = tab;
+            if (ReferenceEquals(previous, tab) || (_snapClock is not null && ReferenceEquals(_suppressedDestination, tab)))
+                return;
+
+            // First selection, reduced motion, or navigation to an off-screen row:
+            // reveal the real checked indicator directly, never fly in from nowhere.
+            if (previous is null || !_canFloat() || !HasVisibleBounds(previous) || !HasVisibleBounds(tab)
+                || !VisibleRailBounds().IntersectsWith(BoundsOf(tab))
+                || (_snapClock is null && !VisibleRailBounds().IntersectsWith(BoundsOf(previous))))
+            {
+                RestoreLens();
+                return;
+            }
+
+            // Late input during a flight retargets *the existing visible plate*.
+            // The old source/destination remain real, hittable radio buttons throughout.
+            if (_suppressedSource is null)
+            {
+                _origin = BoundsOf(previous);
+                ShowLens(previous);
+            }
+            SnapTo(tab, fromSelection: true);
+        }
 
         private void OnMouseDown(object sender, MouseButtonEventArgs e)
         {
@@ -146,7 +189,11 @@ public static class LibraryRailDrag
             // Do not consume the wheel; the rail's ScrollViewer still handles it.
         }
 
-        private void OnLoaded(object sender, RoutedEventArgs e) => AttachWindow();
+        private void OnLoaded(object sender, RoutedEventArgs e)
+        {
+            _selected = _rail.Children.OfType<RadioButton>().FirstOrDefault(tab => tab.IsChecked == true);
+            AttachWindow();
+        }
         private void OnUnloaded(object sender, RoutedEventArgs e)
         {
             Cancel();
@@ -195,7 +242,6 @@ public static class LibraryRailDrag
         internal void Press(Point point)
         {
             if (_source is not null) return;
-            RestoreLens();
             var source = HitTarget(point, command: null);
             if (source?.IsChecked != true || source.ClickMode != ClickMode.Release) return;
             _press = point;
@@ -232,17 +278,24 @@ public static class LibraryRailDrag
                     return false;
                 }
                 _rail.SetCurrentValue(FrameworkElement.CursorProperty, Cursors.SizeNS);
-                if (CanFloat) ShowLens(source);
+                if (_canFloat())
+                {
+                    // Catch the glass where it is if a drag interrupts a tap mid-flight.
+                    _dragOriginY = _snapClock is null ? _origin.Top : _position.Y;
+                    RestoreLens();
+                    ShowLens(source);
+                    _position.Y = _dragOriginY;
+                }
             }
 
             var target = HitTarget(point, source.Command);
             SetCandidate(ReferenceEquals(target, source) ? null : target);
             if (_suppressedSource is not null)
             {
-                if (!CanFloat) RestoreLens();
+                if (!_canFloat()) RestoreLens();
                 else
                 {
-                    var top = Math.Clamp(_origin.Top + point.Y - _press.Y, 0, Math.Max(0, _rail.ActualHeight - _origin.Height));
+                    var top = Math.Clamp(_dragOriginY + point.Y - _press.Y, 0, Math.Max(0, _rail.ActualHeight - _origin.Height));
                     var speedHint = Math.Min(1, Math.Abs(top - _position.Y) / 18);
                     _position.Y = top;
                     _stretch.ScaleY = 1.025 + .055 * speedHint;
@@ -312,28 +365,30 @@ public static class LibraryRailDrag
             _lens.Visibility = Visibility.Visible;
         }
 
-        private void SnapTo(RadioButton tab)
+        private void SnapTo(RadioButton tab, bool fromSelection = false)
         {
-            if (_suppressedSource is null || !CanFloat || !HasVisibleBounds(tab))
+            if (_suppressedSource is null || !_canFloat() || !HasVisibleBounds(tab))
             {
                 RestoreLens();
                 return;
             }
 
-            // Both live indicators stay masked while their normal check animations run.
-            // Only the real navigation command changes the selected radio button.
+            var version = ++_snapVersion;
+            _snapClock?.Controller?.Remove();
+            if (!ReferenceEquals(_suppressedDestination, _suppressedSource))
+                _suppressedDestination?.ClearValue(SelectionSuppressedPropertyKey);
             _suppressedDestination = tab;
             tab.SetValue(SelectionSuppressedPropertyKey, true);
-            var version = ++_snapVersion;
             var destination = BoundsOf(tab).Top;
             var fromY = _position.Y;
             var fromStretch = _stretch.ScaleY;
             // Two independent compositor animations can move the plate one frame
             // ahead of its sampled crop. Drive both from one short native clock, and
             // update the crop in the same callback as its geometry. No idle frame loop.
-            var timeline = new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(155))
+            var distance = Math.Abs(destination - fromY);
+            var duration = fromSelection ? Math.Clamp(158 + distance * .19, 158, 224) : 155;
+            var timeline = new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(duration))
             {
-                EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut },
                 FillBehavior = FillBehavior.Stop
             };
             var clock = (AnimationClock)timeline.CreateClock(hasControllableRoot: true);
@@ -341,9 +396,10 @@ public static class LibraryRailDrag
             clock.CurrentTimeInvalidated += (_, _) =>
             {
                 if (_snapVersion != version || clock.CurrentProgress is null) return;
-                var t = timeline.GetCurrentValue(0, 1, clock);
-                _position.Y = fromY + (destination - fromY) * t;
-                _stretch.ScaleY = fromStretch + (1 - fromStretch) * t;
+                if (!_canFloat()) { RestoreLens(); return; }
+                var frame = TravelFrame(clock.CurrentProgress.Value, fromY, destination, fromStretch, fromSelection);
+                _position.Y = frame.Y;
+                _stretch.ScaleY = frame.Stretch;
                 GetDragOptics(_lens)?.RefreshBackdropPosition();
             };
             clock.Completed += (_, _) =>
@@ -353,7 +409,19 @@ public static class LibraryRailDrag
             clock.Controller!.Begin();
         }
 
-        private void RestoreLens()
+        // Input feedback starts on the first tick; the small, single stretch relaxes
+        // at the exact destination. No bounce, overshoot or animations on the controls.
+        internal static (double Y, double Stretch) TravelFrame(double progress, double from, double to,
+            double initialStretch, bool fromSelection)
+        {
+            var p = Math.Clamp(progress, 0, 1);
+            var remaining = Math.Pow(1 - p, 3);
+            var fleetingStretch = fromSelection ? Math.Min(.075, Math.Abs(to - from) / 1200)
+                                                       * 16 * p * Math.Pow(1 - p, 3) : 0;
+            return (to + (from - to) * remaining, 1 + (initialStretch - 1) * remaining + fleetingStretch);
+        }
+
+        internal void RestoreLens()
         {
             if (_suppressedSource is null && _suppressedDestination is null) return;
             _snapVersion++;
@@ -433,6 +501,7 @@ public static class LibraryRailDrag
         {
             Cancel();
             DetachWindow();
+            _rail.RemoveHandler(ToggleButton.CheckedEvent, new RoutedEventHandler(OnSelectionChanged));
             _rail.RemoveHandler(Mouse.PreviewMouseDownEvent, new MouseButtonEventHandler(OnMouseDown));
             _rail.RemoveHandler(Mouse.PreviewMouseMoveEvent, new MouseEventHandler(OnMouseMove));
             _rail.RemoveHandler(Mouse.PreviewMouseUpEvent, new MouseButtonEventHandler(OnMouseUp));

@@ -1242,6 +1242,7 @@ public sealed partial class MainViewModel : ObservableObject
         }
     }
     public bool QueuePanelExpanded => QueueVisible && !QueuePanelCompact;
+    public string QueueButtonText => QueuePanelExpanded ? "Close play queue" : "Open play queue";
     public bool QueuePanelCollapsed => QueueVisible && QueuePanelCompact;
     public int QueuePanelColumn => QueuePanelDockSide == PanelDockSide.Left ? 0 : 2;
     public string QueuePanelDockText => QueuePanelDockSide == PanelDockSide.Left
@@ -1884,7 +1885,7 @@ public sealed partial class MainViewModel : ObservableObject
 
     private void ToggleQueueVisibility()
     {
-        if (QueueVisible)
+        if (QueuePanelExpanded)
         {
             QueueVisible = false;
             return;
@@ -1913,10 +1914,12 @@ public sealed partial class MainViewModel : ObservableObject
     {
         Raise(nameof(QueueVisible));
         Raise(nameof(QueuePanelExpanded));
+        Raise(nameof(QueueButtonText));
         Raise(nameof(QueuePanelCollapsed));
         Raise(nameof(QueuePanelColumn));
         Raise(nameof(QueuePanelDockText));
         Raise(nameof(QueuePanelCollapseGlyph));
+        SettingsWorkspace?.RefreshQueuePanelState();
         _queueController.SetPanelExpanded(QueuePanelExpanded);
     }
 

@@ -271,7 +271,7 @@ public sealed class JsonSettingsService(AppPaths paths) : ISettingsService
         settings.GlassRefraction = FiniteClamp(settings.GlassRefraction, 0, 2, AppSettings.DefaultGlassRefraction);
         settings.GlassTint = FiniteClamp(settings.GlassTint, 0, 1, AppSettings.DefaultGlassTint);
         settings.AlbumTileSize = Math.Clamp(settings.AlbumTileSize, 80, 400);
-        settings.QueuePanelWidth = Math.Clamp(settings.QueuePanelWidth, 280, 520);
+        settings.QueuePanelWidth = Math.Clamp(settings.QueuePanelWidth, AppSettings.MinimumQueuePanelWidth, 520);
         if (!Enum.IsDefined(settings.QueuePanelDockSide))
             settings.QueuePanelDockSide = PanelDockSide.Right;
         settings.ViewSettings ??= new Dictionary<string, ViewSettings>(StringComparer.OrdinalIgnoreCase);
@@ -476,6 +476,7 @@ public sealed class JsonSettingsService(AppPaths paths) : ISettingsService
                 target.DashboardModules = defaults.DashboardModules;
                 target.QueuePanelVisible = defaults.QueuePanelVisible;
                 target.QueuePanelWidth = defaults.QueuePanelWidth;
+                target.LibraryRailCompact = defaults.LibraryRailCompact;
                 target.QueuePanelCompact = defaults.QueuePanelCompact;
                 target.QueuePanelDockSide = defaults.QueuePanelDockSide;
                 target.FullscreenHideNavigation =

@@ -54,7 +54,6 @@ public partial class MainWindow : Window
     private readonly IMetadataMatchService _metadataMatcher;
     private readonly WindowPlacementService _windowPlacement;
     private NavigationViewStateStore _viewStates => ViewModel.ActiveBrowserTab.Scroll;
-    private readonly Dictionary<RadioButton, int> _topTabAnimationVersions = [];
     private bool _scrollRestorePending;
     private bool _restoringScrollState;
     private CancellationTokenSource? _galleryPageCancellation;
@@ -117,6 +116,7 @@ public partial class MainWindow : Window
         StateChanged += MainWindow_StateChanged;
         InstallChapterMarkers();
         ViewModel.PropertyChanged += ViewModelOnPropertyChanged;
+        ViewModel.SettingsWorkspace.PropertyChanged += ShellDensityPreferenceChanged;
         ViewModel.NavigationStarting += ViewModelOnNavigationStarting;
         ViewModel.MetadataEditRequested += ViewModel_MetadataEditRequested;
         ViewModel.PlaylistEditRequested += ViewModel_PlaylistEditRequested;
@@ -694,7 +694,7 @@ public partial class MainWindow : Window
             Dispatcher.BeginInvoke(UpdateGalleryColumns, DispatcherPriority.Render);
         if (e.PropertyName is nameof(MainViewModel.QueuePanelExpanded) or nameof(MainViewModel.QueuePanelCollapsed))
             ApplyResponsiveShellLayout();
-        if (e.PropertyName == nameof(MainViewModel.QueueVisible) && ViewModel.QueueVisible)
+        if (e.PropertyName == nameof(MainViewModel.QueuePanelExpanded) && ViewModel.QueuePanelExpanded)
             Dispatcher.BeginInvoke(
                 () => _ = QueueInspectorPanel.FollowCurrentEntryAsync(),
                 DispatcherPriority.Loaded);
@@ -892,45 +892,6 @@ public partial class MainWindow : Window
         };
         translationAnimation.Completed += (_, _) => ReleaseViewTransitionAnimations(animationVersion);
         transform.BeginAnimation(TranslateTransform.YProperty, translationAnimation);
-    }
-
-    private void TopTab_Checked(object sender, RoutedEventArgs e) =>
-        AnimateTopTab(sender as RadioButton, selected: true);
-
-    private void TopTab_Unchecked(object sender, RoutedEventArgs e) =>
-        AnimateTopTab(sender as RadioButton, selected: false);
-
-    private void AnimateTopTab(RadioButton? tab, bool selected)
-    {
-        if (tab is null) return;
-        tab.ApplyTemplate();
-        if (tab.Template.FindName("Indicator", tab) is not Border indicator)
-            return;
-        var version = _topTabAnimationVersions.GetValueOrDefault(tab) + 1;
-        _topTabAnimationVersions[tab] = version;
-        indicator.BeginAnimation(OpacityProperty, null);
-        if (DataContext is not MainViewModel viewModel
-            || !MotionPolicy.IsEnabled(viewModel.AnimationsEnabled))
-            return;
-
-        var animation = new DoubleAnimation(
-            selected ? 0 : 1,
-            selected ? 1 : 0,
-            TimeSpan.FromMilliseconds(selected ? 140 : 100))
-        {
-            EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut },
-            FillBehavior = FillBehavior.Stop
-        };
-        animation.Completed += (_, _) =>
-        {
-            if (_topTabAnimationVersions.GetValueOrDefault(tab) != version)
-                return;
-            indicator.BeginAnimation(OpacityProperty, null);
-        };
-        indicator.BeginAnimation(
-            OpacityProperty,
-            animation,
-            HandoffBehavior.SnapshotAndReplace);
     }
 
     private void ReleaseViewTransitionAnimations(int animationVersion)
@@ -2773,6 +2734,7 @@ public partial class MainWindow : Window
         CancelDeferredPageLoads();
         PerformanceOverlay.Dispose();
         ViewModel.PropertyChanged -= ViewModelOnPropertyChanged;
+        ViewModel.SettingsWorkspace.PropertyChanged -= ShellDensityPreferenceChanged;
         ViewModel.NavigationStarting -= ViewModelOnNavigationStarting;
         ViewModel.SearchFocusRequested -= ViewModel_SearchFocusRequested;
         SearchBox.LostKeyboardFocus -= CompactSearch_LostKeyboardFocus;
@@ -2793,6 +2755,7 @@ public partial class MainWindow : Window
         CancelDeferredPageLoads();
         PerformanceOverlay.Dispose();
         ViewModel.PropertyChanged -= ViewModelOnPropertyChanged;
+        ViewModel.SettingsWorkspace.PropertyChanged -= ShellDensityPreferenceChanged;
         ViewModel.NavigationStarting -= ViewModelOnNavigationStarting;
         ViewModel.SearchFocusRequested -= ViewModel_SearchFocusRequested;
         _allowClose = true;

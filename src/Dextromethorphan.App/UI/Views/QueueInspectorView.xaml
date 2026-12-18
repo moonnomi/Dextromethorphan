@@ -11,7 +11,8 @@
              DataContextChanged="QueueInspectorView_DataContextChanged"
              Loaded="QueueInspectorView_Loaded"
              Unloaded="QueueInspectorView_Unloaded"
-             IsVisibleChanged="QueueInspectorView_IsVisibleChanged">
+             IsVisibleChanged="QueueInspectorView_IsVisibleChanged"
+             SizeChanged="QueueInspectorView_SizeChanged">
     <!-- A neutral smoked inspector, set just inside the library instead of separated
          by a window-height rule. One shared surface; no effects or artwork sampling on rows. -->
     <Border Background="{DynamicResource FieldGlassBrush}" CornerRadius="14"
@@ -44,7 +45,7 @@
                     <StackPanel VerticalAlignment="Center" Margin="0,0,8,0">
                         <TextBlock Text="LISTENING SESSION" FontSize="{StaticResource TypeCaptionSize}" FontWeight="Medium"
                                    Foreground="{DynamicResource TextMutedBrush}" Margin="0,0,0,3"/>
-                        <TextBlock Text="Play queue" FontSize="{StaticResource TypeTitleSize}" FontWeight="SemiBold"/>
+                        <TextBlock Text="Play queue" FontSize="20" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" ToolTip="Play queue"/>
                         <TextBlock Text="{Binding QueueSummaryText}"
                                    FontSize="12"
                                    Foreground="{DynamicResource TextMutedBrush}"
@@ -60,7 +61,7 @@
                     </StackPanel>
                     <Button Grid.Column="1"
                             Style="{StaticResource IconButton}"
-                            Command="{Binding ToggleQueueCompactCommand}"
+                            Command="{Binding ToggleQueueCompactCommand}" Click="DismissInspector_Click"
                             Content="{Binding QueuePanelCollapseGlyph}"
                             ToolTip="Collapse queue"
                             AutomationProperties.Name="Collapse queue panel"/>
@@ -81,8 +82,13 @@
                                 <Separator/>
                                 <MenuItem Header="Dock left" IsCheckable="True" IsChecked="{Binding DataContext.QueuePanelDockSide, RelativeSource={RelativeSource AncestorType=ContextMenu}, Converter={StaticResource StringEquals}, ConverterParameter=Left, Mode=OneWay}" Command="{Binding DataContext.SetQueueDockSideCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}" CommandParameter="Left"/>
                                 <MenuItem Header="Dock right" IsCheckable="True" IsChecked="{Binding DataContext.QueuePanelDockSide, RelativeSource={RelativeSource AncestorType=ContextMenu}, Converter={StaticResource StringEquals}, ConverterParameter=Right, Mode=OneWay}" Command="{Binding DataContext.SetQueueDockSideCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}" CommandParameter="Right"/>
-                                <MenuItem Header="Collapse queue" Command="{Binding DataContext.ToggleQueueCompactCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}"/>
-                                <MenuItem Header="Hide queue" Command="{Binding DataContext.ToggleQueueCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}"/>
+                                <MenuItem Header="Queue width">
+                                    <MenuItem Header="Compact (224)" Click="QueueWidthPreset_Click" Tag="224"/>
+                                    <MenuItem Header="Standard (320)" Click="QueueWidthPreset_Click" Tag="320"/>
+                                    <MenuItem Header="Wide (440)" Click="QueueWidthPreset_Click" Tag="440"/>
+                                </MenuItem>
+                                <MenuItem Header="Collapse queue" Click="DismissInspector_Click" Command="{Binding DataContext.ToggleQueueCompactCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}"/>
+                                <MenuItem Header="Hide queue" Click="DismissInspector_Click" Command="{Binding DataContext.ToggleQueueCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}"/>
                                 <Separator/>
                                 <MenuItem Header="Clear queue" Command="{Binding DataContext.ClearQueueCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}"/>
                             </ContextMenu>
@@ -186,6 +192,11 @@
                                                 SnapsToDevicePixels="True">
                                             <ContentPresenter/>
                                         </Border>
+                                        <ControlTemplate.Triggers>
+                                            <Trigger Property="ui:RailDensity.Compact" Value="True">
+                                                <Setter TargetName="ContainerSurface" Property="Margin" Value="4,2"/>
+                                            </Trigger>
+                                        </ControlTemplate.Triggers>
                                     </ControlTemplate>
                                 </Setter.Value>
                             </Setter>
@@ -194,7 +205,6 @@
                     <ListBox.ItemTemplate>
                         <DataTemplate>
                             <Border x:Name="RowSurface"
-                                    Padding="7,6"
                                     CornerRadius="8"
                                     BorderThickness="1"
                                     Tag="{Binding DataContext, RelativeSource={RelativeSource AncestorType=ListBox}}">
@@ -220,7 +230,11 @@
                                         <Setter Property="Background" Value="Transparent"/>
                                         <Setter Property="BorderBrush" Value="Transparent"/>
                                         <Setter Property="Cursor" Value="Arrow"/>
+                                        <Setter Property="Padding" Value="7,6"/>
                                         <Style.Triggers>
+                                            <Trigger Property="ui:RailDensity.Compact" Value="True">
+                                                <Setter Property="Padding" Value="4,5"/>
+                                            </Trigger>
                                             <DataTrigger Binding="{Binding CanReorder}" Value="True">
                                                 <Setter Property="Cursor" Value="SizeAll"/>
                                             </DataTrigger>
@@ -253,7 +267,7 @@
                                 <Grid>
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="Auto"/>
-                                        <ColumnDefinition Width="47"/>
+                                        <ColumnDefinition Width="Auto"/>
                                         <ColumnDefinition Width="*"/>
                                         <ColumnDefinition Width="Auto"/>
                                         <ColumnDefinition Width="Auto"/>
@@ -266,11 +280,19 @@
                                             Visibility="{Binding IsPlaying, Converter={StaticResource BoolToVisibility}}"/>
 
                                     <ui:RoundedSleeve Grid.Column="1"
-                                            Width="44"
-                                            Height="44"
                                             CornerRadius="5"
                                             ClipToBounds="True"
                                             Background="{DynamicResource SurfaceRaisedBrush}">
+                                        <ui:RoundedSleeve.Style>
+                                            <Style TargetType="ui:RoundedSleeve">
+                                                <Setter Property="Width" Value="44"/>
+                                                <Setter Property="Height" Value="44"/>
+                                                <Style.Triggers><Trigger Property="ui:RailDensity.Compact" Value="True">
+                                                    <Setter Property="Width" Value="32"/>
+                                                    <Setter Property="Height" Value="32"/>
+                                                </Trigger></Style.Triggers>
+                                            </Style>
+                                        </ui:RoundedSleeve.Style>
                                         <Grid>
                                             <TextBlock Text="♪"
                                                        Foreground="{DynamicResource TextMutedBrush}"
@@ -342,11 +364,13 @@
                                                 Margin="2,0">
                                         <ui:PlaybackStateGlyph Margin="0,0,4,0"
                                                                VerticalAlignment="Center"
-                                                               Visibility="{Binding IsPlaying, Converter={StaticResource BoolToVisibility}}"
                                                                AnimationsEnabled="{Binding DataContext.AnimationsEnabled, RelativeSource={RelativeSource AncestorType=Window}}">
                                             <ui:PlaybackStateGlyph.Style>
                                                 <Style TargetType="ui:PlaybackStateGlyph">
+                                                    <Setter Property="Visibility" Value="{Binding IsPlaying, Converter={StaticResource BoolToVisibility}}"/>
                                                     <Style.Triggers>
+                                                        <!-- Compact rows already have an accessible current-track label and accent stripe. -->
+                                                        <Trigger Property="ui:RailDensity.Compact" Value="True"><Setter Property="Visibility" Value="Collapsed"/></Trigger>
                                                         <DataTrigger Binding="{Binding IsSelected, RelativeSource={RelativeSource AncestorType=ListBoxItem}}" Value="True">
                                                             <Setter Property="Foreground" Value="{DynamicResource QueueSelectionForegroundBrush}"/>
                                                         </DataTrigger>

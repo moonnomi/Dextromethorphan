@@ -64,11 +64,11 @@ internal readonly record struct RecordShelfMetrics(bool ShowRailLabels)
 {
     public double RailWidth => ShowRailLabels ? 170 : 58;
 
-    public static RecordShelfMetrics ForWindow(double windowWidth, double occupiedByInspector)
+    public static RecordShelfMetrics ForWindow(double windowWidth, double occupiedByInspector, bool preferCompactRail = false)
     {
         windowWidth = double.IsFinite(windowWidth) ? Math.Max(0, windowWidth) : 0;
         occupiedByInspector = double.IsFinite(occupiedByInspector) ? Math.Max(0, occupiedByInspector) : 0;
-        return new(windowWidth >= 1180 && windowWidth - occupiedByInspector >= 965);
+        return new(!preferCompactRail && windowWidth >= 1180 && windowWidth - occupiedByInspector >= 965);
     }
 
     public static bool StackActions(double contentWidth) => contentWidth < 620;

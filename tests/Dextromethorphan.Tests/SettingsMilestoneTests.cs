@@ -116,7 +116,7 @@ public sealed class SettingsMilestoneTests : IDisposable
 
         Assert.Equal("#123456", settings.AccentColor);
         Assert.Equal(0.72, settings.BackgroundOpacity);
-        Assert.Equal(280, settings.QueuePanelWidth);
+        Assert.Equal(AppSettings.MinimumQueuePanelWidth, settings.QueuePanelWidth);
         Assert.Equal(
             MetadataWriteMode.WriteToFile,
             settings.DefaultMetadataWriteMode);
@@ -137,6 +137,7 @@ public sealed class SettingsMilestoneTests : IDisposable
                 settings.AccentColor = "#ABCDEF";
                 settings.BackgroundOpacity = 0.84;
                 settings.QueuePanelWidth = 444;
+                settings.LibraryRailCompact = true;
                 settings.QueuePanelCompact = true;
                 settings.QueuePanelDockSide = PanelDockSide.Left;
                 settings.FullscreenHideNavigation = false;
@@ -152,6 +153,7 @@ public sealed class SettingsMilestoneTests : IDisposable
         Assert.Equal("#ABCDEF", reloaded.Current.AccentColor);
         Assert.Equal(0.84, reloaded.Current.BackgroundOpacity);
         Assert.Equal(444, reloaded.Current.QueuePanelWidth);
+        Assert.True(reloaded.Current.LibraryRailCompact);
         Assert.True(reloaded.Current.QueuePanelCompact);
         Assert.Equal(PanelDockSide.Left, reloaded.Current.QueuePanelDockSide);
         Assert.False(reloaded.Current.FullscreenHideNavigation);
@@ -374,6 +376,7 @@ public sealed class SettingsMilestoneTests : IDisposable
             nameof(AppSettings.ArtworkCacheMegabytes),
             nameof(AppSettings.QueuePanelVisible),
             nameof(AppSettings.QueuePanelWidth),
+            nameof(AppSettings.LibraryRailCompact),
             nameof(AppSettings.QueuePanelCompact),
             nameof(AppSettings.QueuePanelDockSide),
             nameof(AppSettings.FullscreenHideNavigation),

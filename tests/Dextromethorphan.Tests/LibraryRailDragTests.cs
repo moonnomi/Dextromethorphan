@@ -1,4 +1,6 @@
 using System.Windows;
+using System.Windows.Automation.Peers;
+using System.Windows.Automation.Provider;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Media;
@@ -124,6 +126,68 @@ public sealed class LibraryRailDragTests
         Assert.Equal(["Artists"], rail.Calls);
     });
 
+    [Fact]
+    public Task NativeSelectionUsesOneCommandAndTheSameTravellingLens() => OnSta(() =>
+    {
+        using var rail = new Rail(allowFlight: true);
+        var initialY = rail.Tabs[0].TranslatePoint(new Point(), rail.Panel).Y;
+        rail.SelectNative(2);
+        Assert.Equal(["Genres"], rail.Calls);
+        Assert.True(rail.Tabs[2].IsChecked);
+        Assert.Equal(Visibility.Visible, rail.Lens.Visibility);
+        Assert.False(rail.Lens.IsHitTestVisible);
+        Assert.True(LibraryRailDrag.GetIsLensInFlight(rail.Tabs[1]));
+        Assert.Equal(initialY, rail.PlatePosition.Y, precision: 6); // no teleport to the new checked item
+        Assert.True(LibraryRailDrag.GetSelectionSuppressed(rail.Tabs[0]));
+        Assert.True(LibraryRailDrag.GetSelectionSuppressed(rail.Tabs[2]));
+
+        // Advance the retained transform like a clock tick at 26% of the first flight.
+        // A quick press on a different row must not restore the first flight's destination.
+        var point = LibraryRailDrag.Controller.TravelFrame(.26, initialY, rail.Center(2).Y - 19, 1, true);
+        rail.PlatePosition.Y = point.Y;
+        rail.Drag.Press(rail.Center(1));
+        rail.SelectNative(1);
+        Assert.Equal(["Genres", "Artists"], rail.Calls);
+        Assert.Equal(point.Y, rail.PlatePosition.Y, precision: 6);
+        Assert.True(rail.Tabs[1].IsChecked);
+        Assert.False(LibraryRailDrag.GetSelectionSuppressed(rail.Tabs[2]));
+
+        rail.Drag.Cancel();
+        Assert.Equal(Visibility.Collapsed, rail.Lens.Visibility);
+        Assert.False(LibraryRailDrag.GetIsLensInFlight(rail.Tabs[1]));
+        Assert.DoesNotContain(rail.Tabs, LibraryRailDrag.GetSelectionSuppressed);
+    });
+
+    [Fact]
+    public Task MotionOffLeavesTheNativeDestinationVisibleOnClick() => OnSta(() =>
+    {
+        using var rail = new Rail();
+        rail.SelectNative(3);
+        Assert.Equal(["Folders"], rail.Calls);
+        Assert.True(rail.Tabs[3].IsChecked);
+        Assert.Equal(Visibility.Collapsed, rail.Lens.Visibility);
+        Assert.DoesNotContain(rail.Tabs, LibraryRailDrag.GetSelectionSuppressed);
+    });
+
+    [Theory]
+    [InlineData(38, 76)]
+    [InlineData(390, 38)]
+    public void ClickTravelMovesImmediatelyWithoutOvershootAndFinishesUndeformed(double from, double to)
+    {
+        Assert.Equal((from, 1d), LibraryRailDrag.Controller.TravelFrame(0, from, to, 1, true));
+        Assert.Equal((to, 1d), LibraryRailDrag.Controller.TravelFrame(1, from, to, 1, true));
+        var last = from;
+        for (var i = 1; i < 100; i++)
+        {
+            var frame = LibraryRailDrag.Controller.TravelFrame(i / 100d, from, to, 1, true);
+            Assert.InRange(frame.Y, Math.Min(from, to), Math.Max(from, to));
+            Assert.True((to - from) * (frame.Y - last) > 0);
+            Assert.InRange(frame.Stretch, 1, 1.13);
+            if (i == 25) Assert.True(frame.Stretch > 1.03);
+            last = frame.Y;
+        }
+    }
+
     private sealed class Rail : IDisposable
     {
         private readonly Grid _root = new() { Width = 154, Height = 152, ClipToBounds = true };
@@ -131,13 +195,21 @@ public sealed class LibraryRailDragTests
         public List<string> Calls { get; } = new();
         public RadioButton[] Tabs { get; }
         public Border Lens { get; } = new() { HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top };
-        public LibraryRailDrag.Controller Drag => LibraryRailDrag.GetController(_panel)!;
+        private readonly LibraryRailDrag.Controller? _controlledMotion;
+        public LibraryRailDrag.Controller Drag => _controlledMotion ?? LibraryRailDrag.GetController(_panel)!;
+        public Panel Panel => _panel;
+        public TranslateTransform PlatePosition => (TranslateTransform)((TransformGroup)Lens.RenderTransform).Children[1];
+        public void SelectNative(int index)
+        {
+            var peer = UIElementAutomationPeer.CreatePeerForElement(Tabs[index]);
+            Assert.IsAssignableFrom<ISelectionItemProvider>(peer.GetPattern(PatternInterface.SelectionItem)).Select();
+        }
 
-        public Rail()
+        public Rail(bool allowFlight = false)
         {
             _root.Children.Add(Lens);
             _root.Children.Add(_panel);
-            Tabs = new[] { "Albums", "Artists", "Genres", "Folders" }.Select(title => new RadioButton
+            Tabs = new[] { "Albums", "Artists", "Genres", "Folders" }.Select<string, RadioButton>(title => new NavigationRadioButton
             {
                 Content = title, CommandParameter = title
             }).ToArray();
@@ -155,7 +227,10 @@ public sealed class LibraryRailDragTests
             Tabs[0].IsChecked = true;
             Arrange(_root, 152);
             LibraryRailDrag.SetAnimationsEnabled(_panel, false);
-            LibraryRailDrag.SetLens(_panel, Lens);
+            if (allowFlight)
+                _controlledMotion = new LibraryRailDrag.Controller(_panel, Lens, () => true);
+            else
+                LibraryRailDrag.SetLens(_panel, Lens);
         }
 
         public Point Center(int index) =>
@@ -175,7 +250,11 @@ public sealed class LibraryRailDragTests
             element.UpdateLayout();
         }
 
-        public void Dispose() => _panel.ClearValue(LibraryRailDrag.LensProperty);
+        public void Dispose()
+        {
+            _controlledMotion?.Dispose();
+            _panel.ClearValue(LibraryRailDrag.LensProperty);
+        }
     }
 
     private static Task OnSta(Action action)

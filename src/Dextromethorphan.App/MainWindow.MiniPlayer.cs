@@ -184,6 +184,9 @@ public partial class MainWindow
                 TransportRating.IsKeyboardFocusWithin || ShuffleButton.IsKeyboardFocusWithin || RepeatButton.IsKeyboardFocusWithin))
             TransportGrip.Focus();
         _miniDetached = detached;
+        // Fixed Now Playing content must end above the dock. When it becomes
+        // a movable square, return this space without changing regular shelves.
+        NowPlayingHost.Margin = detached ? default : ScrollTail.DockClearance;
         if (detached)
         {
             // Store a reachable position, not an unbounded coordinate after dragging outside the app.

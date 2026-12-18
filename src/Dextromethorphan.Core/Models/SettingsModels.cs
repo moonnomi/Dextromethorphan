@@ -50,7 +50,9 @@ public sealed class AppSettings
     public List<string> SearchHistory { get; set; } = [];
     public int ArtworkCacheMegabytes { get; set; } = 512;
     public bool QueuePanelVisible { get; set; } = true;
+    public const int MinimumQueuePanelWidth = 224;
     public int QueuePanelWidth { get; set; } = 320;
+    public bool LibraryRailCompact { get; set; }
     public bool QueuePanelCompact { get; set; }
     public PanelDockSide QueuePanelDockSide { get; set; } = PanelDockSide.Right;
     public bool FullscreenHideNavigation { get; set; } = true;

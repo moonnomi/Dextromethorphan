@@ -8,7 +8,8 @@ public sealed class RecordShelfLayoutTests
     [InlineData(800, 272, false)]
     [InlineData(1024, 0, false)]
     [InlineData(1200, 320, false)]
-    [InlineData(1200, 52, true)]
+    [InlineData(1200, 0, true)]
+    [InlineData(1200, 224, true)]
     [InlineData(1366, 320, true)]
     [InlineData(1366, 520, false)]
     [InlineData(1920, 520, true)]
@@ -17,6 +18,14 @@ public sealed class RecordShelfLayoutTests
         var shelf = RecordShelfMetrics.ForWindow(window, occupied);
         Assert.Equal(labels, shelf.ShowRailLabels);
         Assert.Equal(labels ? 170d : 58d, shelf.RailWidth);
+    }
+
+    [Fact]
+    public void ManualCompactRailStaysIconOnlyEvenOnWideWindows()
+    {
+        var shelf = RecordShelfMetrics.ForWindow(1920, 224, preferCompactRail: true);
+        Assert.False(shelf.ShowRailLabels);
+        Assert.Equal(58d, shelf.RailWidth);
     }
 
     [Theory]

@@ -14,6 +14,7 @@ public static class ScrollTail
 {
     // A 94 DIP card + 18 DIP bottom gutter and comfortable focus clearance.
     public const double TransportInset = 122;
+    public static Thickness DockClearance => new(0, 0, 0, TransportInset);
     public static readonly DependencyProperty InsetProperty = DependencyProperty.RegisterAttached(
         "Inset", typeof(double), typeof(ScrollTail), new PropertyMetadata(0d, OnChanged));
     private static readonly DependencyProperty ObserverProperty = DependencyProperty.RegisterAttached(

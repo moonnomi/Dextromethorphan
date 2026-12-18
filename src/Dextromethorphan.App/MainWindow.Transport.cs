@@ -60,7 +60,7 @@ public partial class MainWindow
             : new GridLength(Math.Min(shell.PlayerIdentityWidth, Math.Clamp(width * .275, 166, 246)));
         var middle = compact ? new GridLength(142) : new GridLength(1, GridUnitType.Star);
         var roomForSpectrum = shell.VisualizerWidth > 0 && width >= 818;
-        var utility = compact ? 0 : Math.Min(shell.PlayerUtilitiesWidth, roomForSpectrum ? 229 : 172);
+        var utility = compact ? 0 : Math.Min(shell.PlayerUtilitiesWidth, roomForSpectrum ? 250 : 198);
         PlayerBody.ColumnDefinitions[0].Width = first;
         PlayerBody.ColumnDefinitions[1].Width = middle;
         PlayerBody.ColumnDefinitions[2].Width = new GridLength(utility);
@@ -76,6 +76,8 @@ public partial class MainWindow
         LoveButton.Visibility = width < 420 ? Visibility.Collapsed : Visibility.Visible;
         FullScreenButton.Height = compact ? 24 : 32;
         FullScreenButton.Width = compact ? 26 : 32;
+        TransportQueueButton.Height = compact ? 24 : 32;
+        TransportQueueButton.Width = compact ? 26 : 32;
         PlaybackMenuButton.Height = compact ? 24 : 26;
         PlaybackMenuButton.Width = compact ? 25 : 30;
         LiveSpectrum.Width = roomForSpectrum ? 39 : 0;
@@ -160,6 +162,7 @@ public partial class MainWindow
             var full = new MenuItem { Header = _isFullScreen ? "Exit full screen" : "Enter full screen", InputGestureText = "F11" };
             full.Click += FullScreen_Click;
             menu.Items.Add(full);
+            menu.Items.Add(new MenuItem { Header = ViewModel.QueueButtonText, Command = ViewModel.ToggleQueueCommand });
         }
         if (LoveButton.Visibility != Visibility.Visible)
             menu.Items.Add(new MenuItem { Header = ViewModel.LoveText, Command = ViewModel.LoveCommand });

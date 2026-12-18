@@ -534,7 +534,7 @@
                 <Grid Margin="4,0"><Grid.ColumnDefinitions><ColumnDefinition Width="34"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
                     <TextBlock x:Name="Glyph" Text="{TemplateBinding Tag}" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="16"
                                Foreground="{TemplateBinding Foreground}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
-                    <ContentPresenter Grid.Column="1" Margin="5,0,6,0" VerticalAlignment="Center" RecognizesAccessKey="True"/>
+                    <ContentPresenter x:Name="RailLabel" Grid.Column="1" Margin="5,0,6,0" VerticalAlignment="Center" RecognizesAccessKey="True"/>
                 </Grid>
                 <Border x:Name="ActiveTick" Width="2" Height="10" Margin="4,0,0,0" CornerRadius="1"
                         HorizontalAlignment="Left" VerticalAlignment="Center" Background="{DynamicResource MaterialAccentBrush}"
@@ -553,6 +553,9 @@
                 </Trigger>
                 <Trigger SourceName="RailOptics" Property="ui:TransportOptics.IsActive" Value="True">
                     <Setter TargetName="Indicator" Property="Background" Value="Transparent"/>
+                </Trigger>
+                <Trigger Property="ui:RailDensity.Compact" Value="True">
+                    <Setter TargetName="RailLabel" Property="Opacity" Value="0"/>
                 </Trigger>
                 <Trigger Property="ui:LibraryRailDrag.SelectionSuppressed" Value="True">
                     <Setter TargetName="Indicator" Property="Visibility" Value="Hidden"/>
@@ -580,8 +583,13 @@
         <Setter Property="ContentTemplate"><Setter.Value><DataTemplate>
             <Grid ClipToBounds="True"><Grid.ColumnDefinitions><ColumnDefinition Width="34"/><ColumnDefinition/></Grid.ColumnDefinitions>
                 <TextBlock Text="{Binding Tag, RelativeSource={RelativeSource AncestorType=Button}}" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" HorizontalAlignment="Center" VerticalAlignment="Center"/>
-                <TextBlock Grid.Column="1" Text="{Binding}" Margin="4,0" VerticalAlignment="Center" TextWrapping="NoWrap"/>
+                <TextBlock x:Name="SourceRailLabel" Grid.Column="1" Text="{Binding}" Margin="4,0" VerticalAlignment="Center" TextWrapping="NoWrap"/>
             </Grid>
+            <DataTemplate.Triggers>
+                <Trigger Property="ui:RailDensity.Compact" SourceName="SourceRailLabel" Value="True">
+                    <Setter TargetName="SourceRailLabel" Property="Opacity" Value="0"/>
+                </Trigger>
+            </DataTemplate.Triggers>
         </DataTemplate></Setter.Value></Setter>
     </Style>
     <Style x:Key="WordmarkButton" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">

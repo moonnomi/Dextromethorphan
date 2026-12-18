@@ -205,6 +205,45 @@ public sealed class UiPolishAndLayoutTests
     }
 
     [Fact]
+    public async Task LyricsFrostKeepsArtworkRevealUnderItsTintAndRespectsOpaquePolicy()
+    {
+        var error = await RunOnStaAsync(() =>
+        {
+            var view = new NowPlayingView();
+            view.Resources[GlassMaterials.OpticsProfile] = new TransportOpticalProfile(Colors.Black, Colors.Black);
+            void Bind(bool enabled, bool safe)
+            {
+                view.DataContext = new { IsSafeMode = safe, SettingsWorkspace = new { GlassEnabled = enabled }, LyricsBlurStrength = 8d };
+                view.Dispatcher.Invoke(() => { }, System.Windows.Threading.DispatcherPriority.DataBind);
+            }
+            Bind(true, false);
+            var atmosphere = Assert.IsType<Viewbox>(view.FindName("LyricsAtmosphere"));
+            var cover = Assert.IsType<Image>(view.FindName("LyricsFrostSource"));
+            var field = Assert.IsType<Grid>(atmosphere.Child);
+            Assert.Equal(Visibility.Visible, atmosphere.Visibility);
+            Assert.InRange(AsyncArtwork.GetDecodePixelWidth(cover), 32, 96);
+            Assert.IsType<BitmapCache>(field.CacheMode);
+            Assert.InRange(field.Width, 32, 96);
+            Assert.Equal(field.Width, field.Height);
+            Assert.Equal(8, Assert.IsType<System.Windows.Media.Effects.BlurEffect>(cover.Effect).Radius);
+            // AsyncArtwork owns Image.Opacity. Its completed reveal must not bypass the wash.
+            cover.SetCurrentValue(UIElement.OpacityProperty, 1d);
+            Assert.InRange(atmosphere.Opacity, .1, .5);
+            Assert.False(atmosphere.IsAncestorOf(view.LyricsListControl));
+            Assert.Equal(0, ScrollTail.GetInset(view.LyricsListControl));
+
+            Bind(false, false);
+            Assert.Equal(Visibility.Collapsed, atmosphere.Visibility);
+            Bind(true, true);
+            Assert.Equal(Visibility.Collapsed, atmosphere.Visibility);
+            Bind(true, false);
+            view.Resources[GlassMaterials.OpticsProfile] = null;
+            Assert.Equal(Visibility.Collapsed, atmosphere.Visibility);
+        });
+        Assert.Null(error);
+    }
+
+    [Fact]
     public async Task NowPlayingViewTransitionPreservesMountedLyricsListAndScrollViewer()
     {
         var error = await RunOnStaAsync(() =>

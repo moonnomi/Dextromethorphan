@@ -144,19 +144,36 @@
                 ClipToBounds="True"
                 Visibility="{Binding IsNowPlayingInspectorVisible, Converter={StaticResource BoolToVisibility}}">
             <Grid>
-                <Image ui:AsyncArtwork.Path="{Binding CurrentArtworkPath}"
-                       ui:AsyncArtwork.DecodePixelWidth="640"
-                       ui:AsyncArtwork.Priority="Deferred"
-                       Stretch="UniformToFill"
-                       Margin="-44"
-                       Opacity="0.19"
-                       IsHitTestVisible="False"
-                       CacheMode="BitmapCache"
-                       RenderOptions.BitmapScalingMode="LowQuality">
-                    <Image.Effect>
-                        <BlurEffect Radius="{Binding LyricsBlurStrength}" RenderingBias="Performance"/>
-                    </Image.Effect>
-                </Image>
+                <!-- Only the backdrop is frosted; glyphs, focus and hit targets stay native.
+                     AsyncArtwork owns Image.Opacity during reveals. Keep the tint cap on
+                     its parent so a completed decode cannot turn the full cover back on. -->
+                <Grid ClipToBounds="True" IsHitTestVisible="False">
+                    <Viewbox x:Name="LyricsAtmosphere" Stretch="UniformToFill" Opacity="0.46"
+                             Tag="{DynamicResource TransportOpticalProfile}">
+                        <Viewbox.Style>
+                            <Style TargetType="Viewbox">
+                                <Style.Triggers>
+                                    <!-- High contrast and Windows reduced transparency provide no profile. -->
+                                    <Trigger Property="Tag" Value="{x:Null}"><Setter Property="Visibility" Value="Collapsed"/></Trigger>
+                                    <DataTrigger Binding="{Binding SettingsWorkspace.GlassEnabled}" Value="False"><Setter Property="Visibility" Value="Collapsed"/></DataTrigger>
+                                    <DataTrigger Binding="{Binding IsSafeMode}" Value="True"><Setter Property="Visibility" Value="Collapsed"/></DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </Viewbox.Style>
+                        <!-- Filter one small, overscanned color field, not a pane-sized texture.
+                             The user's 0–20 blur is now in texture texels, before enlargement. -->
+                        <Grid Width="64" Height="64" ClipToBounds="True"
+                              CacheMode="BitmapCache" RenderOptions.BitmapScalingMode="Linear">
+                            <Image x:Name="LyricsFrostSource" Margin="-12" Stretch="UniformToFill"
+                                   ui:AsyncArtwork.Path="{Binding CurrentArtworkPath}"
+                                   ui:AsyncArtwork.DecodePixelWidth="64" ui:AsyncArtwork.Priority="Deferred">
+                                <Image.Effect>
+                                    <BlurEffect Radius="{Binding LyricsBlurStrength}" RenderingBias="Performance"/>
+                                </Image.Effect>
+                            </Image>
+                        </Grid>
+                    </Viewbox>
+                </Grid>
                 <Border IsHitTestVisible="False" Background="{DynamicResource NowPlayingScrimBrush}"/>
                 <Grid Margin="18,15,14,13">
                     <Grid.RowDefinitions>
@@ -257,7 +274,7 @@
                     <Grid Grid.Row="2"
                           Visibility="{Binding IsLyricsInspectorSelected, Converter={StaticResource BoolToVisibility}}"
                           AutomationProperties.Name="Lyrics inspector content">
-                        <ListBox x:Name="LyricsList" ui:ScrollTail.Inset="{x:Static ui:ScrollTail.TransportInset}"
+                        <ListBox x:Name="LyricsList"
                                  ItemsSource="{Binding Lyrics}"
                                  Background="Transparent"
                                  BorderThickness="0"
@@ -456,7 +473,7 @@
                                       ui:SmoothScrollBehavior.Enabled="True"
                                       Visibility="{Binding HasCurrentTrack, Converter={StaticResource BoolToVisibility}}"
                                       AutomationProperties.Name="Track details">
-                            <StackPanel Margin="7,18,12,124">
+                            <StackPanel Margin="7,18,12,8">
                                 <TextBlock Text="{Binding CurrentTrack.Title}"
                                            FontSize="24"
                                            FontWeight="SemiBold"

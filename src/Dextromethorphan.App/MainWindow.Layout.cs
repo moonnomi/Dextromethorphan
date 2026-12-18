@@ -176,10 +176,18 @@ public partial class MainWindow
 
         var inspectorWidth = ViewModel.QueuePanelExpanded
             ? Math.Min(metrics.QueueMaximumWidth, ViewModel.SettingsWorkspace.QueuePanelWidth)
-            : ViewModel.QueuePanelCollapsed ? 52 : 0;
-        var shelf = RecordShelfMetrics.ForWindow(width, inspectorWidth);
+            : 0;
+        var preferCompactRail = ViewModel.SettingsWorkspace.LibraryRailCompact;
+        var shelf = RecordShelfMetrics.ForWindow(width, inspectorWidth, preferCompactRail);
         var wideRail = shelf.ShowRailLabels;
         LibraryRail.Width = shelf.RailWidth;
+        RailDensity.SetCompact(LibraryRail, !wideRail);
+        LibraryDensityButton.HorizontalAlignment = wideRail ? HorizontalAlignment.Left : HorizontalAlignment.Center;
+        LibraryDensityButton.Content = preferCompactRail ? "\uE76C" : "\uE76B";
+        var railToggle = preferCompactRail ? "Use automatic library sidebar width" : "Keep library sidebar compact";
+        LibraryDensityButton.ToolTip = railToggle;
+        AutomationProperties.SetName(LibraryDensityButton, railToggle);
+        AutomationProperties.SetItemStatus(LibraryDensityButton, wideRail ? "Labels shown" : "Icons only");
         LibraryCaption.Visibility = PlaybackCaption.Visibility = wideRail ? Visibility.Visible : Visibility.Collapsed;
         CollectionSidebarColumn.Width = new GridLength(metrics.WidthClass switch
         {
@@ -189,6 +197,24 @@ public partial class MainWindow
         if (_queuePanel is not null)
             _queuePanel.MaxWidth = metrics.QueueMaximumWidth;
         ApplyTransportLayout(FloatingTransport.ActualWidth, metrics);
+    }
+
+    private void QueueInspector_DismissInvoked(object? sender, EventArgs e)
+    {
+        // Click is raised before the command hides the inspector. Return focus
+        // to the control that restores it instead of dropping it on the window.
+        if (TransportQueueButton.IsVisible) TransportQueueButton.Focus();
+        else if (MiniOptionsButton.IsVisible) MiniOptionsButton.Focus();
+    }
+
+    private void LibraryDensityButton_Click(object sender, RoutedEventArgs e) =>
+        ViewModel.SettingsWorkspace.LibraryRailCompact = !ViewModel.SettingsWorkspace.LibraryRailCompact;
+
+    private void ShellDensityPreferenceChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName is nameof(ViewModels.SettingsWorkspaceViewModel.LibraryRailCompact)
+            or nameof(ViewModels.SettingsWorkspaceViewModel.QueuePanelWidth))
+            ApplyResponsiveShellLayout();
     }
 
     private void UpdateMaximizePresentation()
