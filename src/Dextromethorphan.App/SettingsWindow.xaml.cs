@@ -25,6 +25,7 @@ public partial class SettingsWindow : Window
         new("Bit-perfect playback", "Exclusive mode, direct path, and reported endpoint formats", "Audio"),
         new("Resume playback", "Restore the current song and position when reopening the app", "Playback"),
         new("Crossfade and fades", "Smart Fade, Dynamic crossfade, fixed, gapless, fade-in, and fade-out", "Playback"),
+        new("Discord Rich Presence", "Share listening activity, public album covers, synced lyrics, update delay, and the GitHub button", "Playback"),
         new("ReplayGain", "Track or album normalization, preamp, and clipping guard", "Playback"),
         new("Speed and pitch", "Tempo, pitch preservation, seek, and volume steps", "Playback"),
         new("Music sources", "Local, mounted, network, SMB, watchers, and exclusions", "Library"),
@@ -139,6 +140,30 @@ public partial class SettingsWindow : Window
             SettingsSearchBox.Focus();
             SettingsSearchBox.SelectAll();
             e.Handled = true;
+            return;
+        }
+        // Popup content has a separate presentation source. Normal directional
+        // navigation from an editable TextBox cannot reach its suggestions.
+        if (!ReferenceEquals(e.OriginalSource, SettingsSearchBox) || !SettingsSearchPopup.IsOpen
+            || Keyboard.Modifiers != ModifierKeys.None) return;
+        if (e.Key == Key.Escape)
+        {
+            SettingsSearchPopup.IsOpen = false;
+            e.Handled = true;
+        }
+        else if (e.Key is Key.Down or Key.Enter && SettingsSearchResults.Items.Count > 0)
+        {
+            SettingsSearchResults.SelectedIndex = 0;
+            if (e.Key == Key.Enter)
+                SettingsSearchResult_Click(SettingsSearchResults, e);
+            else
+            {
+                SettingsSearchResults.ScrollIntoView(SettingsSearchResults.SelectedItem);
+                SettingsSearchResults.UpdateLayout();
+                if (SettingsSearchResults.ItemContainerGenerator.ContainerFromIndex(0) is ListBoxItem item)
+                    item.Focus();
+            }
+            e.Handled = true;
         }
     }
 
@@ -148,6 +173,7 @@ public partial class SettingsWindow : Window
         var query = SettingsSearchBox.Text.Trim();
         if (query.Length < 2)
         {
+            SettingsSearchResults.ItemsSource = null;
             SettingsSearchPopup.IsOpen = false;
             return;
         }
@@ -163,6 +189,14 @@ public partial class SettingsWindow : Window
 
     private void SettingsSearchResults_PreviewKeyDown(object sender, KeyEventArgs e)
     {
+        if (Keyboard.Modifiers != ModifierKeys.None) return;
+        if (e.Key == Key.Escape)
+        {
+            SettingsSearchPopup.IsOpen = false;
+            SettingsSearchBox.Focus();
+            e.Handled = true;
+            return;
+        }
         if (e.Key != Key.Enter) return;
         SettingsSearchResult_Click(SettingsSearchResults, e);
         e.Handled = true;
@@ -176,8 +210,8 @@ public partial class SettingsWindow : Window
             _ => SettingsSearchResults.SelectedItem as SettingsSearchEntry
         };
         if (result is null) return;
-        SelectSettingsTab(result.TabHeader);
         SettingsSearchPopup.IsOpen = false;
+        SelectSettingsTab(result.TabHeader);
     }
 
     internal bool SelectSettingsTab(string tabHeader)

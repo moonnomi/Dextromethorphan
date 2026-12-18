@@ -117,6 +117,38 @@ public sealed class SettingsWindowSmokeTests
                 var selectedTab = Assert.IsType<TabItem>(settingsTabs.SelectedItem);
                 Assert.Equal("Appearance", SettingsWindow.StripAccessKey(selectedTab.Header?.ToString()));
 
+                // Suggestions are a separate native popup: arrow/Enter from the
+                // textbox must work without mouse input. This never enables sharing.
+                window.Show();
+                window.UpdateLayout();
+                var popup = Assert.IsType<System.Windows.Controls.Primitives.Popup>(window.FindName("SettingsSearchPopup"));
+                void KeyAt(UIElement target, System.Windows.Input.Key key)
+                {
+                    var input = new System.Windows.Input.KeyEventArgs(
+                        System.Windows.Input.Keyboard.PrimaryDevice, PresentationSource.FromVisual(target)!,
+                        Environment.TickCount, key) { RoutedEvent = System.Windows.Input.Keyboard.PreviewKeyDownEvent };
+                    target.RaiseEvent(input);
+                    Assert.True(input.Handled);
+                }
+                searchBox.Focus();
+                searchBox.Text = "Discord";
+                Assert.Single(searchResults.Items.Cast<object>());
+                Assert.True(popup.IsOpen);
+                KeyAt(searchBox, System.Windows.Input.Key.Down);
+                Assert.Equal(0, searchResults.SelectedIndex);
+                KeyAt(searchResults, System.Windows.Input.Key.Enter);
+                Assert.False(popup.IsOpen);
+                Assert.Equal("Playback", SettingsWindow.StripAccessKey(((TabItem)settingsTabs.SelectedItem).Header?.ToString()));
+                searchBox.Focus();
+                searchBox.Text = "theme";
+                KeyAt(searchBox, System.Windows.Input.Key.Escape);
+                Assert.False(popup.IsOpen);
+                searchBox.Text = "t";
+                Assert.Empty(searchResults.Items);
+                searchBox.Text = "glass";
+                KeyAt(searchBox, System.Windows.Input.Key.Enter);
+                Assert.Equal("Appearance", SettingsWindow.StripAccessKey(((TabItem)settingsTabs.SelectedItem).Header?.ToString()));
+
                 var errorDialog = new ErrorDialog(
                     new InvalidOperationException("smoke"),
                     string.Empty,
