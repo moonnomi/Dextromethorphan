@@ -64,6 +64,56 @@ public sealed class LyricsDocumentServiceTests : IDisposable
         Assert.Equal([1, 2, 3], await File.ReadAllBytesAsync(media, cancellationToken));
     }
 
+    [Theory]
+    [InlineData(".wav")]
+    [InlineData(".flac")]
+    [InlineData(".txt")] // Even a media file with a text suffix is not its own lyric sidecar.
+    public async Task ChoosingImportingOrEditingAMediaPathCannotOverwriteTheMedia(string suffix)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        Directory.CreateDirectory(_root);
+        var media = Path.Combine(_root, "song" + suffix);
+        byte[] sentinel = [82, 73, 70, 70, 0, 255, 17];
+        await File.WriteAllBytesAsync(media, sentinel, ct);
+        var settings = new JsonSettingsService(new AppPaths(Path.Combine(_root, "state")));
+        await settings.InitializeAsync(ct);
+        var service = new LyricsDocumentService(settings);
+        var track = TrackAt(media);
+        await Assert.ThrowsAsync<InvalidDataException>(() => service.ChooseAsync(track, media, ct));
+        Assert.False(settings.Current.SelectedLyricFiles.ContainsKey(track.Path));
+        await settings.UpdateAsync(s => s.SelectedLyricFiles[track.Path] = media, ct);
+        Assert.DoesNotContain(await service.DiscoverAsync(track, ct), doc => doc.FilePath == media);
+
+        var stale = new LyricsDocument("synthetic", "selected file", LyricsSourceKind.LocalFile, media);
+        if (suffix != ".txt") Assert.False(stale.CanEdit);
+        await Assert.ThrowsAsync<InvalidDataException>(() => service.SaveAsync(track, "replacement", stale, ct));
+        await Assert.ThrowsAsync<InvalidDataException>(() => service.RemoveAsync(track, stale, ct));
+        Assert.Equal(sentinel, await File.ReadAllBytesAsync(media, ct));
+    }
+
+    [Theory]
+    [InlineData(".TxT")]
+    [InlineData(".LrC")]
+    public async Task GenuineMixedCaseSidecarsRemainEditable(string suffix)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        Directory.CreateDirectory(_root);
+        var media = Path.Combine(_root, "song.flac");
+        byte[] sentinel = [11, 22, 33];
+        await File.WriteAllBytesAsync(media, sentinel, ct);
+        var sidecar = Path.Combine(_root, "alternate" + suffix);
+        await File.WriteAllTextAsync(sidecar, "before", ct);
+        var track = TrackAt(media);
+        var service = await CreateServiceAsync(ct);
+        var doc = await service.ChooseAsync(track, sidecar, ct);
+        Assert.True(doc.CanEdit);
+        await service.SaveAsync(track, "after", doc, ct);
+        Assert.Equal("after", await File.ReadAllTextAsync(sidecar, ct));
+        await service.RemoveAsync(track, doc, ct);
+        Assert.False(File.Exists(sidecar));
+        Assert.Equal(sentinel, await File.ReadAllBytesAsync(media, ct));
+    }
+
     [Fact]
     public void DecoderHandlesUtf8AndUtf16Bom()
     {

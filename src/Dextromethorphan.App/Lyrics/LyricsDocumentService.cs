@@ -22,7 +22,7 @@ public sealed record LyricsDocument(
     string? Attribution = null,
     long? SourceId = null)
 {
-    public bool CanEdit => Kind == LyricsSourceKind.LocalFile && FilePath is not null;
+    public bool CanEdit => Kind == LyricsSourceKind.LocalFile && LyricsDocumentService.HasSidecarExtension(FilePath);
 }
 
 public sealed class LyricsDocumentService(ISettingsService settings)
@@ -32,24 +32,24 @@ public sealed class LyricsDocumentService(ISettingsService settings)
         var documents = new List<LyricsDocument>();
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         if (settings.Current.SelectedLyricFiles.TryGetValue(track.Path, out var selected))
-            await AddFileAsync(selected, documents, seen, cancellationToken);
+            await AddFileAsync(track, selected, documents, seen, cancellationToken);
 
         var directory = Path.GetDirectoryName(track.EffectiveMediaPath);
         if (!string.IsNullOrWhiteSpace(directory) && Directory.Exists(directory))
         {
             var stem = Path.GetFileNameWithoutExtension(track.EffectiveMediaPath);
             foreach (var extension in new[] { ".lrc", ".txt" })
-                await AddFileAsync(Path.Combine(directory, stem + extension), documents, seen, cancellationToken);
+                await AddFileAsync(track, Path.Combine(directory, stem + extension), documents, seen, cancellationToken);
             try
             {
                 foreach (var path in Directory.EnumerateFiles(directory, stem + ".*.lrc").OrderBy(path => path, StringComparer.OrdinalIgnoreCase).Take(32))
-                    await AddFileAsync(path, documents, seen, cancellationToken);
+                    await AddFileAsync(track, path, documents, seen, cancellationToken);
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { }
 
             foreach (var candidateStem in CandidateNames(track))
                 foreach (var extension in new[] { ".lrc", ".txt" })
-                    await AddFileAsync(Path.Combine(directory, candidateStem + extension), documents, seen, cancellationToken);
+                    await AddFileAsync(track, Path.Combine(directory, candidateStem + extension), documents, seen, cancellationToken);
         }
 
         if (!string.IsNullOrWhiteSpace(track.Lyrics))
@@ -72,7 +72,7 @@ public sealed class LyricsDocumentService(ISettingsService settings)
 
     public async Task<LyricsDocument> ChooseAsync(Track track, string path, CancellationToken cancellationToken = default)
     {
-        var document = await ReadFileAsync(path, cancellationToken);
+        var document = await ReadFileAsync(track, path, cancellationToken);
         await settings.UpdateAsync(value => value.SelectedLyricFiles[track.Path] = document.FilePath!, cancellationToken);
         return document;
     }
@@ -80,10 +80,10 @@ public sealed class LyricsDocumentService(ISettingsService settings)
     public async Task<LyricsDocument> SaveAsync(Track track, string content, LyricsDocument? current, CancellationToken cancellationToken = default)
     {
         if (content.Length > LrcParser.MaximumContentLength) throw new InvalidDataException("Lyrics exceed the 2 MB safety limit.");
-        var path = current is { CanEdit: true, FilePath: { } existing }
+        var path = current is { Kind: LyricsSourceKind.LocalFile, FilePath: { } existing }
             ? existing
             : Path.ChangeExtension(track.EffectiveMediaPath, ".lrc");
-        var fullPath = Path.GetFullPath(path);
+        var fullPath = CheckedSidecarPath(track, path);
         var temporary = fullPath + ".tmp-" + Guid.NewGuid().ToString("N");
         try
         {
@@ -100,17 +100,29 @@ public sealed class LyricsDocumentService(ISettingsService settings)
 
     public async Task RemoveAsync(Track track, LyricsDocument document, CancellationToken cancellationToken = default)
     {
-        if (!document.CanEdit || document.FilePath is not { } filePath) return;
-        var extension = Path.GetExtension(filePath);
-        if (!extension.Equals(".lrc", StringComparison.OrdinalIgnoreCase)
-            && !extension.Equals(".txt", StringComparison.OrdinalIgnoreCase))
-            throw new InvalidOperationException("Only local lyric sidecars can be removed.");
-        File.Delete(filePath);
+        if (document.Kind != LyricsSourceKind.LocalFile || document.FilePath is not { } filePath) return;
+        File.Delete(CheckedSidecarPath(track, filePath));
         await settings.UpdateAsync(value => value.SelectedLyricFiles.Remove(track.Path), cancellationToken);
     }
 
+    internal static bool HasSidecarExtension(string? path)
+    {
+        var extension = Path.GetExtension(path);
+        return string.Equals(extension, ".lrc", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(extension, ".txt", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static string CheckedSidecarPath(Track track, string path)
+    {
+        var fullPath = Path.GetFullPath(path);
+        if (!HasSidecarExtension(fullPath)
+            || string.Equals(fullPath, Path.GetFullPath(track.EffectiveMediaPath), StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException("Choose a separate .lrc or .txt lyric sidecar, not the audio file.");
+        return fullPath;
+    }
+
     private static async Task AddFileAsync(
-        string path,
+        Track track, string path,
         ICollection<LyricsDocument> target,
         ISet<string> seen,
         CancellationToken cancellationToken)
@@ -119,13 +131,13 @@ public sealed class LyricsDocumentService(ISettingsService settings)
         try { fullPath = Path.GetFullPath(path); }
         catch (Exception exception) when (exception is ArgumentException or NotSupportedException or PathTooLongException) { return; }
         if (!seen.Add(fullPath) || !File.Exists(fullPath)) return;
-        try { target.Add(await ReadFileAsync(fullPath, cancellationToken)); }
+        try { target.Add(await ReadFileAsync(track, fullPath, cancellationToken)); }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException) { }
     }
 
-    private static async Task<LyricsDocument> ReadFileAsync(string path, CancellationToken cancellationToken)
+    private static async Task<LyricsDocument> ReadFileAsync(Track track, string path, CancellationToken cancellationToken)
     {
-        var fullPath = Path.GetFullPath(path);
+        var fullPath = CheckedSidecarPath(track, path);
         await using var stream = new FileStream(
             fullPath,
             FileMode.Open,
