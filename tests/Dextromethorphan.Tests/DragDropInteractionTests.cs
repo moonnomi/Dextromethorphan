@@ -25,6 +25,7 @@ public sealed class DragDropInteractionTests
             .ToArray();
 
         Assert.Contains("_Open collection", headers);
+        Assert.Contains("Open in _new tab", headers);
         Assert.Contains("_Play collection", headers);
         Assert.Contains("Play _next", headers);
         Assert.Contains("Add to _queue", headers);
@@ -32,9 +33,11 @@ public sealed class DragDropInteractionTests
             template.Descendants(),
             element => Attribute(element, "ContextMenu") == "{StaticResource GroupCardMenu}");
         Assert.Equal("GalleryContextMenu_Opened", Attribute(menu, "Opened"));
-        Assert.Equal(["Open", "Play", "Next", "Enqueue"], menu.Descendants()
+        Assert.Equal(["Open", "NewTab", "Play", "Next", "Enqueue"], menu.Descendants()
             .Where(element => element.Name.LocalName == "MenuItem")
             .Select(element => Attribute(element, "Tag")));
+        var actions = File.ReadAllText(Path.Combine(RepositoryRoot(), "src/Dextromethorphan.App/MainWindow.xaml.cs"));
+        Assert.Contains("\"NewTab\" => ViewModel.NewBrowserTabCommand", actions);
     }
 
     [Fact]

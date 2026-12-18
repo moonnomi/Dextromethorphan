@@ -12,6 +12,10 @@ The transport is an inset, width-capped overlay inside the current browsing pane
 
 The shader samples a bounded, coordinate-registered live WPF brush of a sibling visual in the same window. Scrolling, navigation and artwork decode update the optical input as they happen. The transport does not allocate bitmaps, capture the desktop or feed its own controls back into the scene. There is no settle delay, stale-frame crossfade or animation clock driving an idle lens. **⋯ → Now Playing modules → Ambience mode** optionally tints the controls and active navigation from the current album; it does not recolor the library.
 
+**Settings → Appearance → Liquid glass** controls the dock, mini-player and navigation. Refraction strength changes how far the surface displaces a backdrop (0% means no geometric bend). Tint density changes the body dye independently; the transport still protects text contrast. **Reset glass** restores 100% refraction and 45% tint without resetting the rest of Appearance.
+
+The rail's faint runout grooves are fixed to the sidebar and visible even in an empty library. At rest a selected row draws its native type above that small refracted inlay. During a drag a single moving plate instead reads the real row scene, so its bevel bends passing letters while its center remains clear. No copied labels or destination-sized outline are drawn. Reduced motion leaves the selected row in place and uses a small drop marker.
+
 The production shader uses a compatible WPF tier-2 hardware surface and a bounded render target. In Windows **Contrast themes**, with **Transparency effects** disabled, in safe mode, or without a compatible renderer, the same floating, keyboard-accessible controls use a solid theme-colored plate.
 
 Regular .NET builds embed the checked-in shader. After editing `TransportOptics.hlsl`, developers with the Windows SDK can regenerate it with `./scripts/build-transport-optics.ps1` or verify the bytecode with `-Check`. A test-only software render of the same shader can prove pixel displacement in an offscreen WPF capture; it is not a production software fallback.

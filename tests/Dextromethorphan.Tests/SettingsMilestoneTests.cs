@@ -53,6 +53,29 @@ public sealed class SettingsMilestoneTests : IDisposable
     }
 
     [Fact]
+    public async Task GlassPreferencesRoundTripResetSeparatelyAndRepairInvalidNumbers()
+    {
+        var token = TestContext.Current.CancellationToken;
+        var service = new JsonSettingsService(new AppPaths(_root));
+        await service.InitializeAsync(token);
+        await service.UpdateAsync(s => { s.GlassEnabled = false; s.GlassRefraction = 1.65; s.GlassTint = .1; s.Volume = .23; }, token);
+        var next = new JsonSettingsService(new AppPaths(_root));
+        await next.InitializeAsync(token);
+        Assert.False(next.Current.GlassEnabled);
+        Assert.Equal(1.65, next.Current.GlassRefraction);
+        Assert.Equal(.1, next.Current.GlassTint);
+        await next.ResetAsync(SettingsResetScope.Appearance, token);
+        Assert.True(next.Current.GlassEnabled);
+        Assert.Equal(AppSettings.DefaultGlassRefraction, next.Current.GlassRefraction);
+        Assert.Equal(AppSettings.DefaultGlassTint, next.Current.GlassTint);
+        Assert.Equal(.23, next.Current.Volume);
+        var invalid = new AppSettings { GlassRefraction = 900, GlassTint = double.NaN };
+        JsonSettingsService.Normalize(invalid);
+        Assert.Equal(2, invalid.GlassRefraction);
+        Assert.Equal(AppSettings.DefaultGlassTint, invalid.GlassTint);
+    }
+
+    [Fact]
     public void NormalizeMigratesLegacyDefaultsAndRepairsNewFields()
     {
         var settings = new AppSettings
@@ -319,6 +342,9 @@ public sealed class SettingsMilestoneTests : IDisposable
             nameof(AppSettings.FontFamily),
             nameof(AppSettings.FontSize),
             nameof(AppSettings.BackgroundOpacity),
+            nameof(AppSettings.GlassEnabled),
+            nameof(AppSettings.GlassRefraction),
+            nameof(AppSettings.GlassTint),
             nameof(AppSettings.AnimationsEnabled),
             nameof(AppSettings.VisualizerEnabled),
             nameof(AppSettings.WaveformSeekBarEnabled),

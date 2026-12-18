@@ -1,5 +1,6 @@
 using System.Runtime.InteropServices;
 using System.Threading.Channels;
+using Dextromethorphan.Core.Abstractions;
 using Dextromethorphan.Core.Models;
 using Dextromethorphan.Infrastructure.Audio;
 using NAudio.Wave;
@@ -279,9 +280,74 @@ public sealed class AudioTransportIntentTests : IDisposable
         Assert.Equal(SampleAt(0, 2), BitConverter.ToInt16(_outputs[1].ReadFrames(1)));
     }
 
-    private async Task<WasapiAudioEngine> Engine(string mode)
+    [Fact]
+    public async Task SmartFadeDecodesBothRatesAndRestagesTheActualPairAfterSeek()
     {
-        var engine = new WasapiAudioEngine(null, registerEndpointNotifications: false,
+        // Use the real decoder, analysis worker, two-deck renderer, seek path and
+        // transport commands; only the WASAPI endpoint is replaced.
+        var planLog = new PlanLog();
+        await using var engine = await Engine("smart", planLog);
+        Track Wave(string name, int rate, bool incoming)
+        {
+            var path = Path.Combine(_root, name + ".wav");
+            using var writer = new WaveFileWriter(path, new WaveFormat(rate, 16, 2));
+            var data = new short[rate * 4 * 2];
+            for (var f = 0; f < rate * 4; f++)
+            {
+                var sec = f / (double)rate;
+                var level = (incoming ? sec < .45 : sec >= 2.5) ? .007 : .65;
+                data[f * 2 + (incoming ? 1 : 0)] = (short)(short.MaxValue * level * Math.Sin(2 * Math.PI * 220 * sec));
+            }
+            writer.WriteSamples(data, 0, data.Length);
+            return new Track { Title = name, Path = path, Duration = TimeSpan.FromSeconds(4) };
+        }
+        var a = Wave("out", Rate, false); var b = Wave("in", Rate * 2, true);
+        await engine.LoadAsync(a, Token);
+        await engine.QueueNextAsync(b, Token);
+        var first = await planLog.Next();
+        Assert.Contains("Independent ramps", first["result"]?.ToString());
+        Assert.Equal(.75, Assert.IsType<double>(first["effectiveSeconds"]));
+        await engine.SeekAsync(TimeSpan.FromMilliseconds(500), Token);
+        var restaged = await planLog.Next();
+        Assert.Equal(b.Title, restaged["nextTitle"]);
+        Assert.Equal(first["effectiveSeconds"], restaged["effectiveSeconds"]);
+        var promoted = new List<TrackTransitionedEventArgs>();
+        engine.TrackTransitioned += (_, e) => promoted.Add(e);
+        await engine.PlayAsync(Token);
+        var endpoint = _outputs[^1];
+        Assert.Equal(Rate, endpoint.OutputWaveFormat.SampleRate);
+        var bytes = endpoint.ReadFrames(Rate * 8);
+        // 3.5s remaining + 4s next - .75s overlap. A resampler may round the last frame.
+        Assert.InRange(bytes.Length / endpoint.OutputWaveFormat.BlockAlign, Rate * 27 / 4 - 2, Rate * 27 / 4 + 2);
+        var transition = Assert.Single(promoted);
+        Assert.True(transition.Crossfaded);
+        Assert.Same(b, transition.Current);
+        var activeLeft = false; var activeRight = false;
+        Assert.Equal(WaveFormatEncoding.IeeeFloat, endpoint.OutputWaveFormat.Encoding);
+        for (var i = 0; i + 8 <= bytes.Length; i += 8)
+        {
+            var left = BitConverter.ToSingle(bytes, i); var right = BitConverter.ToSingle(bytes, i + 4);
+            Assert.True(float.IsFinite(left) && float.IsFinite(right));
+            activeLeft |= Math.Abs(left) > .01; activeRight |= Math.Abs(right) > .01;
+        }
+        Assert.True(activeLeft && activeRight);
+    }
+
+    private sealed class PlanLog : IApplicationLog
+    {
+        private readonly Channel<IReadOnlyDictionary<string, object?>> _plans = Channel.CreateUnbounded<IReadOnlyDictionary<string, object?>>();
+        public void Write(ApplicationLogLevel level, string category, string operation,
+            IReadOnlyDictionary<string, object?>? data = null, Exception? exception = null)
+        {
+            if (operation == "boundary-plan" && data is not null) _plans.Writer.TryWrite(data);
+        }
+        public Task CompleteAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
+        public Task<IReadOnlyDictionary<string, object?>> Next() => _plans.Reader.ReadAsync(Token).AsTask().WaitAsync(Timeout, Token);
+    }
+
+    private async Task<WasapiAudioEngine> Engine(string mode, IApplicationLog? log = null)
+    {
+        var engine = new WasapiAudioEngine(log, registerEndpointNotifications: false,
             headlessOutput: () =>
             {
                 var output = new Endpoint(_failNextInit);
@@ -299,8 +365,9 @@ public sealed class AudioTransportIntentTests : IDisposable
         {
             ReplayGainMode = ReplayGainMode.Off,
             Speed = mode == "tempo" ? 1.1 : 1,
-            TransitionMode = mode == "overlap" ? TransitionMode.Crossfade : TransitionMode.Gapless,
-            CrossfadeSeconds = mode == "overlap" ? .25 : 0
+            TransitionMode = mode is "overlap" or "smart" ? TransitionMode.Crossfade : TransitionMode.Gapless,
+            CrossfadeSeconds = mode == "smart" ? .75 : mode == "overlap" ? .25 : 0,
+            CrossfadeShape = mode == "smart" ? new() { BeforeSmartFade = SmartFadeReturnMode.FixedCrossfade } : new()
         }, Token);
         return engine;
     }

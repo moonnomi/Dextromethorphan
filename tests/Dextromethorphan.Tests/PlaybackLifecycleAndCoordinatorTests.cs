@@ -943,6 +943,8 @@ public sealed partial class PlaybackLifecycleAndCoordinatorTests
     {
         private readonly Dictionary<long, IReadOnlyList<PlaybackBookmark>> _bookmarks = [];
         public Func<long, CancellationToken, Task>? OnRecordPlay { get; set; }
+        public IReadOnlyList<Track> AllTracks { get; set; } = [];
+        public Func<string, CancellationToken, Task<IReadOnlyList<Track>>>? OnSearch { get; set; }
         public Func<IReadOnlyCollection<string>, CancellationToken, Task<IReadOnlyDictionary<string, Track>>>? OnGetByPaths { get; set; }
 
         public void SetBookmarks(long trackId, IReadOnlyList<PlaybackBookmark> bookmarks) =>
@@ -965,8 +967,10 @@ public sealed partial class PlaybackLifecycleAndCoordinatorTests
         public Task RemoveTracksAsync(IReadOnlyCollection<long> trackIds, CancellationToken cancellationToken = default) => Task.CompletedTask;
         public Task<IReadOnlyList<Track>> GetMissingAsync(CancellationToken cancellationToken = default) => Task.FromResult<IReadOnlyList<Track>>([]);
         public Task<long> CountUnderRootAsync(string root, CancellationToken cancellationToken = default) => Task.FromResult(0L);
-        public Task<IReadOnlyList<Track>> GetAllAsync(CancellationToken cancellationToken = default) => Task.FromResult<IReadOnlyList<Track>>([]);
-        public Task<IReadOnlyList<Track>> SearchAsync(string query, int limit = 250, CancellationToken cancellationToken = default) => Task.FromResult<IReadOnlyList<Track>>([]);
+        public Task<IReadOnlyList<Track>> GetAllAsync(CancellationToken cancellationToken = default) => Task.FromResult(AllTracks);
+        public Task<IReadOnlyList<Track>> SearchAsync(string query, int limit = 250, CancellationToken cancellationToken = default) =>
+            OnSearch?.Invoke(query, cancellationToken)
+            ?? Task.FromResult<IReadOnlyList<Track>>(AllTracks.Where(track => track.Title.Contains(query, StringComparison.OrdinalIgnoreCase)).Take(limit).ToArray());
         public Task<IReadOnlyList<Track>> SearchStructuredAsync(LibrarySearchQuery query, CancellationToken cancellationToken = default) => Task.FromResult<IReadOnlyList<Track>>([]);
         public Task<IReadOnlyList<Track>> GetRecentlyAddedAsync(int limit = 100, CancellationToken cancellationToken = default) => Task.FromResult<IReadOnlyList<Track>>([]);
         public Task<LibraryStats> GetStatsAsync(CancellationToken cancellationToken = default) => Task.FromResult(new LibraryStats(0, 0, 0, TimeSpan.Zero));

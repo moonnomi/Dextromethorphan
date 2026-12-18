@@ -28,6 +28,7 @@
         </HierarchicalDataTemplate>
         <ContextMenu x:Key="GroupCardMenu" Opened="GalleryContextMenu_Opened" Closed="GalleryContextMenu_Closed">
             <MenuItem Header="_Open collection" Tag="Open"/>
+            <MenuItem Header="Open in _new tab" Tag="NewTab"/>
             <MenuItem Header="_Play collection" Tag="Play"/>
             <Separator/>
             <MenuItem Header="Play _next" Tag="Next"/>
@@ -130,11 +131,7 @@
                             </Rectangle.OpacityMask>
                         </Rectangle>
                     </Button>
-                    <Grid Grid.Column="1" Margin="4,0"><Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
-                        <Border x:Name="DetailTrail" Grid.Column="1" MaxWidth="250" HorizontalAlignment="Left" Margin="6,9" Padding="2,0" CornerRadius="9" Background="{DynamicResource FieldGlassBrush}" BorderBrush="{DynamicResource FieldGlassRimBrush}" BorderThickness="1" Visibility="{Binding IsCollectionDetailOpen, Converter={StaticResource BoolToVisibility}}">
-                            <Grid Margin="12,0,5,0"><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="34"/></Grid.ColumnDefinitions><TextBlock Text="{Binding DetailTabTitle}" FontSize="11" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/><Button Grid.Column="1" Style="{StaticResource IconButton}" Width="30" Height="30" FontSize="12" Content="&#xE8BB;" Command="{Binding CloseCollectionCommand}" ToolTip="Close collection" AutomationProperties.Name="Close collection tab"/></Grid>
-                        </Border>
-                    </Grid>
+                    <views:BrowserTabStrip x:Name="LibraryBrowserStrip" Grid.Column="1" Margin="4,0,14,0" VerticalAlignment="Center"/>
                     <!-- Center the native 36-DIP field in the full title row; its previous
                          35-DIP host cropped the bottom of the capsule. Round the slot at fractional DPI. -->
                     <Grid x:Name="SearchHost" Grid.Column="2" Margin="8,0" VerticalAlignment="Center" UseLayoutRounding="True">
@@ -190,24 +187,7 @@
                 <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
                 <Border x:Name="LibraryRail" Width="170" Background="{DynamicResource SurfaceBrush}" Padding="0,0,1,0" Visibility="{Binding ElementName=TitleBarHost, Path=Visibility}">
                     <Grid>
-                        <!-- The opaque rail has a small clear window at the selection. Its
-                             inlay lives in the same HWND, fixed to the rail, not to the pill.
-                             Reuse the decoded cover, when ambience is on; no new file read,
-                             offscreen capture, glyphs, or neighbouring controls enter the lens. -->
-                        <Grid x:Name="LibraryRailBackdrop" Background="{DynamicResource ActiveNavGlassBrush}"
-                              ClipToBounds="True" IsHitTestVisible="False">
-                            <Image Source="{Binding Source, ElementName=TransportCoverImage}" Stretch="UniformToFill"
-                                   Opacity=".40" Visibility="{Binding AmbienceEnabled, Converter={StaticResource BoolToVisibility}}"/>
-                            <Border Background="{DynamicResource TextBrush}" Opacity=".18">
-                                <Border.OpacityMask>
-                                    <RadialGradientBrush Center=".05,.16" GradientOrigin=".05,.16" RadiusX=".85" RadiusY=".42">
-                                        <GradientStop Offset="0" Color="White"/><GradientStop Offset="1" Color="Transparent"/>
-                                    </RadialGradientBrush>
-                                </Border.OpacityMask>
-                            </Border>
-                        </Grid>
-                        <Border Padding="7,0" Background="{DynamicResource SurfaceBrush}"
-                                ui:LibraryRailDrag.BackdropSource="{Binding ElementName=LibraryRailBackdrop}">
+                        <Border Padding="7,0" Background="{DynamicResource SurfaceBrush}">
                             <DockPanel LastChildFill="True">
                                 <Border DockPanel.Dock="Bottom" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0,1,0,0" Margin="1,4" Padding="0,5">
                                     <Button Style="{StaticResource SourceRailButton}" Content="Add folder" Tag="&#xE8F4;" Click="AddFolder_Click" ToolTip="Add a music folder" AutomationProperties.Name="Add a music folder"/>
@@ -216,41 +196,47 @@
                                     <StackPanel>
                                         <TextBlock x:Name="LibraryCaption" Style="{StaticResource RailSectionLabel}" Text="LIBRARY"/>
                                         <Grid ClipToBounds="True">
-                                            <Border x:Name="LibraryDragLens" HorizontalAlignment="Left" VerticalAlignment="Top"
+                                            <!-- The proxy is a sibling of (not part of) its live input.
+                                                 At rest only the fixed inlay is sampled under native text.
+                                                 In flight the real rows, including native glyphs, cross the
+                                                 clear lens. No duplicate or hand-positioned labels. -->
+                                            <Grid x:Name="LibraryNavScene">
+                                                <ui:RailInlay x:Name="LibraryRailBackdrop" Style="{StaticResource RailEngraving}"
+                                                             Artwork="{Binding Source, ElementName=TransportCoverImage}"/>
+                                                <UniformGrid x:Name="LibraryNav" Columns="1" AutomationProperties.Name="Library navigation"
+                                                             AutomationProperties.HelpText="Select any library view or drag the currently selected pill between library views."
+                                                             ui:LibraryRailDrag.BackdropSource="{Binding ElementName=LibraryRailBackdrop}"
+                                                             ui:LibraryRailDrag.Lens="{Binding ElementName=LibraryDragLens}"
+                                                             ui:LibraryRailDrag.AnimationsEnabled="{Binding AnimationsEnabled}">
+                                                    <RadioButton Style="{StaticResource LibraryRailTab}" Tag="&#xE93C;" ToolTip="Albums" Content="Al_bums" AutomationProperties.Name="Albums" AutomationProperties.HelpText="Open the album library. Access key Alt+B." Command="{Binding NavigateCommand}" CommandParameter="Albums" IsChecked="{Binding CurrentView, Converter={StaticResource StringEquals}, ConverterParameter=Albums, Mode=OneWay}" Checked="TopTab_Checked" Unchecked="TopTab_Unchecked"/>
+                                                    <RadioButton Style="{StaticResource LibraryRailTab}" Tag="&#xE716;" ToolTip="Artists" Content="A_rtists" AutomationProperties.Name="Artists" AutomationProperties.HelpText="Open the artist library. Access key Alt+R." Command="{Binding NavigateCommand}" CommandParameter="Artists" IsChecked="{Binding CurrentView, Converter={StaticResource StringEquals}, ConverterParameter=Artists, Mode=OneWay}" Checked="TopTab_Checked" Unchecked="TopTab_Unchecked"/>
+                                                    <RadioButton Style="{StaticResource LibraryRailTab}" Tag="&#xE8EC;" ToolTip="Genres" Content="_Genres" AutomationProperties.Name="Genres" AutomationProperties.HelpText="Open the genre library. Access key Alt+G." Command="{Binding NavigateCommand}" CommandParameter="Genres" IsChecked="{Binding CurrentView, Converter={StaticResource StringEquals}, ConverterParameter=Genres, Mode=OneWay}" Checked="TopTab_Checked" Unchecked="TopTab_Unchecked"/>
+                                                    <RadioButton Style="{StaticResource LibraryRailTab}" Tag="&#xE8D6;" ToolTip="Songs" Content="_Songs" AutomationProperties.Name="Songs" AutomationProperties.HelpText="Open all songs. Access key Alt+S." Command="{Binding NavigateCommand}" CommandParameter="Songs" IsChecked="{Binding CurrentView, Converter={StaticResource StringEquals}, ConverterParameter=Songs, Mode=OneWay}" Checked="TopTab_Checked" Unchecked="TopTab_Unchecked"/>
+                                                    <RadioButton Style="{StaticResource LibraryRailTab}" Tag="&#xE8B7;" ToolTip="Folders" Content="_Folders" AutomationProperties.Name="Folders" AutomationProperties.HelpText="Browse music folders. Access key Alt+F." Command="{Binding NavigateCommand}" CommandParameter="Folders" IsChecked="{Binding CurrentView, Converter={StaticResource StringEquals}, ConverterParameter=Folders, Mode=OneWay}" Checked="TopTab_Checked" Unchecked="TopTab_Unchecked"/>
+                                                    <RadioButton Style="{StaticResource LibraryRailTab}" Tag="&#xE142;" ToolTip="Playlists" Content="_Playlists" AutomationProperties.Name="Playlists" AutomationProperties.HelpText="Open playlists. Access key Alt+P." Command="{Binding NavigateCommand}" CommandParameter="Playlists" IsChecked="{Binding CurrentView, Converter={StaticResource StringEquals}, ConverterParameter=Playlists, Mode=OneWay}" Checked="TopTab_Checked" Unchecked="TopTab_Unchecked"/>
+                                                </UniformGrid>
+                                            </Grid>
+                                            <Border x:Name="LibraryDragLens" Panel.ZIndex="1" HorizontalAlignment="Left" VerticalAlignment="Top"
                                                     Height="0" Width="0" Visibility="Collapsed" IsHitTestVisible="False"
                                                     ui:LibraryRailDrag.DragOptics="{Binding ElementName=LibraryDragOptics}">
                                                 <Grid>
-                                                    <Border CornerRadius="17" Background="{DynamicResource ActiveNavGlassBrush}"
-                                                            BorderBrush="{DynamicResource FieldGlassRimBrush}" BorderThickness="0,1,0,0">
-                                                        <Border.Style><Style TargetType="Border"><Style.Triggers>
-                                                            <DataTrigger Binding="{Binding IsActive, ElementName=LibraryDragOptics}" Value="True">
-                                                                <Setter Property="Visibility" Value="Collapsed"/>
-                                                            </DataTrigger>
-                                                        </Style.Triggers></Style></Border.Style>
-                                                    </Border>
-                                                    <ui:TransportOptics x:Name="LibraryDragOptics" Style="{StaticResource RailLensOptics}"/>
+                                                    <ui:TransportOptics x:Name="LibraryDragOptics" Style="{StaticResource RailLensOptics}"
+                                                                        BackdropSource="{Binding ElementName=LibraryNavScene}"/>
                                                     <Border Width="2" Height="10" Margin="4,0,0,0" CornerRadius="1"
                                                             HorizontalAlignment="Left" VerticalAlignment="Center"
                                                             Background="{DynamicResource MaterialAccentBrush}"/>
                                                 </Grid>
                                             </Border>
-                                            <UniformGrid x:Name="LibraryNav" Columns="1" AutomationProperties.Name="Library navigation"
-                                                         AutomationProperties.HelpText="Select any library view or drag the currently selected pill between library views."
-                                                         ui:LibraryRailDrag.Lens="{Binding ElementName=LibraryDragLens}"
-                                                         ui:LibraryRailDrag.AnimationsEnabled="{Binding AnimationsEnabled}">
-                                                <RadioButton Style="{StaticResource LibraryRailTab}" Tag="&#xE93C;" ToolTip="Albums" Content="Al_bums" AutomationProperties.Name="Albums" AutomationProperties.HelpText="Open the album library. Access key Alt+B." Command="{Binding NavigateCommand}" CommandParameter="Albums" IsChecked="{Binding CurrentView, Converter={StaticResource StringEquals}, ConverterParameter=Albums, Mode=OneWay}" Checked="TopTab_Checked" Unchecked="TopTab_Unchecked"/>
-                                                <RadioButton Style="{StaticResource LibraryRailTab}" Tag="&#xE716;" ToolTip="Artists" Content="A_rtists" AutomationProperties.Name="Artists" AutomationProperties.HelpText="Open the artist library. Access key Alt+R." Command="{Binding NavigateCommand}" CommandParameter="Artists" IsChecked="{Binding CurrentView, Converter={StaticResource StringEquals}, ConverterParameter=Artists, Mode=OneWay}" Checked="TopTab_Checked" Unchecked="TopTab_Unchecked"/>
-                                                <RadioButton Style="{StaticResource LibraryRailTab}" Tag="&#xE8EC;" ToolTip="Genres" Content="_Genres" AutomationProperties.Name="Genres" AutomationProperties.HelpText="Open the genre library. Access key Alt+G." Command="{Binding NavigateCommand}" CommandParameter="Genres" IsChecked="{Binding CurrentView, Converter={StaticResource StringEquals}, ConverterParameter=Genres, Mode=OneWay}" Checked="TopTab_Checked" Unchecked="TopTab_Unchecked"/>
-                                                <RadioButton Style="{StaticResource LibraryRailTab}" Tag="&#xE8D6;" ToolTip="Songs" Content="_Songs" AutomationProperties.Name="Songs" AutomationProperties.HelpText="Open all songs. Access key Alt+S." Command="{Binding NavigateCommand}" CommandParameter="Songs" IsChecked="{Binding CurrentView, Converter={StaticResource StringEquals}, ConverterParameter=Songs, Mode=OneWay}" Checked="TopTab_Checked" Unchecked="TopTab_Unchecked"/>
-                                                <RadioButton Style="{StaticResource LibraryRailTab}" Tag="&#xE8B7;" ToolTip="Folders" Content="_Folders" AutomationProperties.Name="Folders" AutomationProperties.HelpText="Browse music folders. Access key Alt+F." Command="{Binding NavigateCommand}" CommandParameter="Folders" IsChecked="{Binding CurrentView, Converter={StaticResource StringEquals}, ConverterParameter=Folders, Mode=OneWay}" Checked="TopTab_Checked" Unchecked="TopTab_Unchecked"/>
-                                                <RadioButton Style="{StaticResource LibraryRailTab}" Tag="&#xE142;" ToolTip="Playlists" Content="_Playlists" AutomationProperties.Name="Playlists" AutomationProperties.HelpText="Open playlists. Access key Alt+P." Command="{Binding NavigateCommand}" CommandParameter="Playlists" IsChecked="{Binding CurrentView, Converter={StaticResource StringEquals}, ConverterParameter=Playlists, Mode=OneWay}" Checked="TopTab_Checked" Unchecked="TopTab_Unchecked"/>
-                                            </UniformGrid>
                                         </Grid>
                                         <Border Height="1" Background="{DynamicResource BorderBrush}" Opacity=".45" Margin="7,12,7,4"/>
                                         <TextBlock x:Name="PlaybackCaption" Style="{StaticResource RailSectionLabel}" Text="LISTENING"/>
-                                        <StackPanel><RadioButton Style="{StaticResource LibraryRailTab}" Content="Now playing" Tag="&#xE768;" ToolTip="Now Playing" AutomationProperties.Name="Now Playing" Command="{Binding NavigateCommand}" CommandParameter="Now Playing" IsChecked="{Binding CurrentView, Converter={StaticResource StringEquals}, ConverterParameter='Now Playing', Mode=OneWay}" Checked="TopTab_Checked" Unchecked="TopTab_Unchecked"/>
+                                        <Grid>
+                                            <ui:RailInlay x:Name="ListeningRailBackdrop" Style="{StaticResource RailEngraving}"
+                                                         Artwork="{Binding Source, ElementName=TransportCoverImage}"/>
+                                            <StackPanel ui:LibraryRailDrag.BackdropSource="{Binding ElementName=ListeningRailBackdrop}"><RadioButton Style="{StaticResource LibraryRailTab}" Content="Now playing" Tag="&#xE768;" ToolTip="Now Playing" AutomationProperties.Name="Now Playing" Command="{Binding NavigateCommand}" CommandParameter="Now Playing" IsChecked="{Binding CurrentView, Converter={StaticResource StringEquals}, ConverterParameter='Now Playing', Mode=OneWay}" Checked="TopTab_Checked" Unchecked="TopTab_Unchecked"/>
                                     <RadioButton Style="{StaticResource LibraryRailTab}" Content="Favorites" Tag="&#xEB51;" ToolTip="Favorites" AutomationProperties.Name="Favorites" Command="{Binding NavigateCommand}" CommandParameter="Favorites" IsChecked="{Binding CurrentView, Converter={StaticResource StringEquals}, ConverterParameter='Favorites', Mode=OneWay}" Checked="TopTab_Checked" Unchecked="TopTab_Unchecked"/>
                                     <RadioButton Style="{StaticResource LibraryRailTab}" Content="History" Tag="&#xE81C;" ToolTip="History" AutomationProperties.Name="History" Command="{Binding NavigateCommand}" CommandParameter="History" IsChecked="{Binding CurrentView, Converter={StaticResource StringEquals}, ConverterParameter='History', Mode=OneWay}" Checked="TopTab_Checked" Unchecked="TopTab_Unchecked"/></StackPanel>
+                                        </Grid>
                                     </StackPanel>
                                 </ScrollViewer>
                             </DockPanel>
@@ -393,20 +379,26 @@
 
                 </Grid>
 
-                <!-- A real overlay, in the same cell as the full-height shelf. The MaxWidth
-                     and margins are exterior gutters; no footer row is reserved. -->
-                <Grid x:Name="FloatingTransport" Grid.Column="1" Panel.ZIndex="12"
-                      Height="94" MaxWidth="940" VerticalAlignment="Bottom" Margin="20,0,20,18"
+                <!-- A transparent, non-hit-testing space outside the actual player. Both poses use
+                     the very same lens, native transport controls, seek binding and playback session. -->
+                <Canvas x:Name="TransportStage" Grid.Column="1" Panel.ZIndex="12" ClipToBounds="True"
+                        Loaded="TransportStage_Loaded" Unloaded="TransportStage_Unloaded" SizeChanged="TransportStage_SizeChanged">
+                    <Border x:Name="MiniDockHint" Visibility="Collapsed" IsHitTestVisible="False" CornerRadius="16"
+                            BorderThickness="1" Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource BorderBrush}">
+                        <TextBlock x:Name="MiniDockHintText" Text="Pull down to dock" FontSize="11" FontWeight="SemiBold"
+                                   HorizontalAlignment="Center" VerticalAlignment="Center" Foreground="{DynamicResource TextBrush}"/>
+                    </Border>
+                <Grid x:Name="FloatingTransport" Width="0" Height="94"
                       SizeChanged="FloatingTransport_SizeChanged" PreviewMouseWheel="FloatingTransport_PreviewMouseWheel"
                       AutomationProperties.Name="Floating playback controls">
                     <!-- Shadow only the static rounded shape, never the changing visual or the controls. -->
-                    <Border CornerRadius="19" Background="#A5101214" IsHitTestVisible="False">
+                    <Border x:Name="TransportShadow" CornerRadius="19" Background="#A5101214" IsHitTestVisible="False">
                         <Border.Effect><DropShadowEffect ShadowDepth="3" Direction="270" BlurRadius="13" Opacity="0.28" Color="Black"/></Border.Effect>
                         <Border.Style><Style TargetType="Border"><Setter Property="Visibility" Value="Collapsed"/>
                             <Style.Triggers><DataTrigger Binding="{Binding IsActive, ElementName=PlayerOptics}" Value="True"><Setter Property="Visibility" Value="Visible"/></DataTrigger></Style.Triggers>
                         </Style></Border.Style>
                     </Border>
-                    <ui:RoundedSleeve CornerRadius="19">
+                    <ui:RoundedSleeve x:Name="PlayerSleeve" CornerRadius="19">
                         <Grid Background="Transparent">
                             <Border x:Name="TransportGlass" CornerRadius="19" Background="{DynamicResource SurfaceBrush}"
                                     BorderThickness="1" BorderBrush="{DynamicResource BorderBrush}" IsHitTestVisible="False">
@@ -414,38 +406,41 @@
                                     <DataTrigger Binding="{Binding IsActive, ElementName=PlayerOptics}" Value="True"><Setter Property="Visibility" Value="Collapsed"/></DataTrigger>
                                 </Style.Triggers></Style></Border.Style>
                             </Border>
-                            <ui:TransportOptics x:Name="PlayerOptics" CornerRadius="19"
-                                    Profile="{DynamicResource TransportOpticalProfile}"
-                                    BackdropSource="{Binding ElementName=TransportBackdropSource}">
-                    <ui:TransportOptics.Style>
-                        <Style TargetType="{x:Type ui:TransportOptics}">
-                            <Style.Triggers>
-                                <DataTrigger Binding="{Binding IsSafeMode}" Value="True">
-                                    <Setter Property="IsEnabled" Value="False"/>
-                                </DataTrigger>
-                            </Style.Triggers>
-                        </Style>
-                    </ui:TransportOptics.Style>
-                </ui:TransportOptics>
+                            <ui:TransportOptics x:Name="PlayerOptics" CornerRadius="19" Style="{StaticResource UserGlassOptics}"
+                                    Profile="{DynamicResource TransportOpticalProfile}" BackdropSource="{Binding ElementName=TransportBackdropSource}"/>
                             <!-- These native controls are siblings of the optics; never part of its input. -->
-                            <Grid x:Name="PlayerBody" Margin="14,8">
-                                <Grid.RowDefinitions><RowDefinition Height="*"/><RowDefinition Height="24"/></Grid.RowDefinitions>
+                            <Grid x:Name="PlayerBody" Margin="14,16,14,6">
+                                <Grid.RowDefinitions><RowDefinition Height="*"/><RowDefinition Height="24"/><RowDefinition Height="0"/></Grid.RowDefinitions>
                                 <Grid.ColumnDefinitions><ColumnDefinition Width="238"/><ColumnDefinition Width="*"/><ColumnDefinition Width="220"/></Grid.ColumnDefinitions>
                                 <Grid x:Name="PlayerIdentity" Grid.RowSpan="2">
+                                    <Grid.RowDefinitions><RowDefinition/><RowDefinition Height="0"/></Grid.RowDefinitions>
                                     <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-                                    <Button Padding="0" Width="49" Height="49" VerticalAlignment="Center" Command="{Binding NavigateCommand}" CommandParameter="Now Playing" AutomationProperties.Name="Open Now Playing artwork">
-                                        <ui:RoundedSleeve Width="46" Height="46" ui:ArtworkGlow.Enabled="{Binding PlayerArtworkGlow}" ui:ArtworkGlow.Tint="{DynamicResource AccentBrush}" ui:ArtworkGlow.ArtworkPath="{Binding CurrentArtworkPath}" CornerRadius="7" Background="{DynamicResource SurfaceRaisedBrush}">
+                                    <Button x:Name="TransportArtworkButton" Padding="0" Width="49" Height="49" VerticalAlignment="Center" Command="{Binding NavigateCommand}" CommandParameter="Now Playing" AutomationProperties.Name="Open Now Playing artwork">
+                                        <ui:RoundedSleeve x:Name="TransportArtSleeve" Width="46" Height="46" ui:ArtworkGlow.Enabled="{Binding PlayerArtworkGlow}" ui:ArtworkGlow.Tint="{DynamicResource AccentBrush}" ui:ArtworkGlow.ArtworkPath="{Binding CurrentArtworkPath}" CornerRadius="7" Background="{DynamicResource SurfaceRaisedBrush}">
                                             <Grid>
-                                                <TextBlock Text="&#xE8D6;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="17"
+                                                <!-- A blank record jacket if the track has no cover, not a second artwork request. -->
+                                                <Viewbox x:Name="MiniSleeveFallback" Visibility="Collapsed" IsHitTestVisible="False">
+                                                    <Grid Width="128" Height="128" ClipToBounds="True" Background="{DynamicResource AccentSoftBrush}">
+                                                        <Canvas>
+                                                            <Ellipse Canvas.Left="21" Canvas.Top="5" Width="118" Height="118" Stroke="{DynamicResource TextMutedBrush}" Opacity=".34"/>
+                                                            <Ellipse Canvas.Left="28" Canvas.Top="12" Width="104" Height="104" Stroke="{DynamicResource TextMutedBrush}" Opacity=".22"/>
+                                                            <Ellipse Canvas.Left="41" Canvas.Top="25" Width="78" Height="78" Stroke="{DynamicResource TextMutedBrush}" Opacity=".22"/>
+                                                            <Ellipse Canvas.Left="66" Canvas.Top="50" Width="28" Height="28" Fill="{DynamicResource MaterialAccentBrush}"/>
+                                                            <Ellipse Canvas.Left="78" Canvas.Top="62" Width="4" Height="4" Fill="{DynamicResource SurfaceBrush}"/>
+                                                            <Path Data="M 9,108 L 27,108 M 9,113 L 20,113" Stroke="{DynamicResource TextMutedBrush}" StrokeThickness="2"/>
+                                                        </Canvas>
+                                                    </Grid>
+                                                </Viewbox>
+                                                <TextBlock x:Name="TransportArtGlyph" Text="&#xE8D6;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="17"
                                                            Foreground="{DynamicResource TextMutedBrush}" HorizontalAlignment="Center" VerticalAlignment="Center" IsHitTestVisible="False"/>
-                                                <Image x:Name="TransportCoverImage" ui:AsyncArtwork.Path="{Binding CurrentArtworkPath}" ui:AsyncArtwork.DecodePixelWidth="96" ui:AsyncArtwork.Priority="Immediate" Stretch="UniformToFill"/>
+                                                <Image x:Name="TransportCoverImage" ui:AsyncArtwork.Path="{Binding CurrentArtworkPath}" ui:AsyncArtwork.DecodePixelWidth="256" ui:AsyncArtwork.Priority="Immediate" Stretch="UniformToFill"/>
                                             </Grid>
                                         </ui:RoundedSleeve>
                                     </Button>
-                                    <StackPanel Grid.Column="1" Margin="6,0,0,0" VerticalAlignment="Center">
-                                        <Button Command="{Binding NavigateCommand}" CommandParameter="Now Playing" HorizontalContentAlignment="Left" Padding="2,1" AutomationProperties.Name="{Binding CurrentTitle, StringFormat=Open Now Playing for {0}}" AutomationProperties.HelpText="{Binding CurrentArtist}">
-                                            <StackPanel><TextBlock Text="{Binding CurrentTitle}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
-                                                <TextBlock Text="{Binding CurrentArtist}" Foreground="{DynamicResource TextMutedBrush}" FontSize="11" Margin="0,2,0,0" TextTrimming="CharacterEllipsis"/></StackPanel>
+                                    <StackPanel x:Name="TransportIdentityText" Grid.Column="1" Margin="6,0,0,0" VerticalAlignment="Center">
+                                        <Button x:Name="TransportTitleButton" Command="{Binding NavigateCommand}" CommandParameter="Now Playing" HorizontalContentAlignment="Left" Padding="2,1" AutomationProperties.Name="{Binding CurrentTitle, StringFormat=Open Now Playing for {0}}" AutomationProperties.HelpText="{Binding CurrentArtist}">
+                                            <StackPanel><TextBlock x:Name="TransportTitle" Text="{Binding CurrentTitle}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
+                                                <TextBlock x:Name="TransportArtist" Text="{Binding CurrentArtist}" Foreground="{DynamicResource TextMutedBrush}" FontSize="11" Margin="0,2,0,0" TextTrimming="CharacterEllipsis"/></StackPanel>
                                         </Button>
                                         <StackPanel x:Name="TransportRating" Orientation="Horizontal" Margin="0,1,0,0" TextElement.FontFamily="Segoe UI Symbol">
                                             <Button Width="18" Height="18" Padding="0" FontFamily="Segoe UI Symbol" FontSize="11" Command="{Binding SetCurrentRatingCommand}" CommandParameter="1" ToolTip="Rate 1 star" AutomationProperties.Name="Rate current track 1 star" AutomationProperties.ItemStatus="{Binding CurrentRating, StringFormat=Current rating {0} of 5}"><Button.Style><Style TargetType="Button" BasedOn="{StaticResource IconButton}"><Setter Property="Content" Value="&#x2606;"/><Setter Property="Foreground" Value="{DynamicResource TextMutedBrush}"/><Style.Triggers><DataTrigger Binding="{Binding CurrentRating, Converter={StaticResource RatingAtLeast}, ConverterParameter=1}" Value="True"><Setter Property="Content" Value="&#x2605;"/><Setter Property="Foreground" Value="{DynamicResource AccentBrush}"/></DataTrigger></Style.Triggers></Style></Button.Style></Button>
@@ -485,9 +480,41 @@
                                             AutomationProperties.Name="Bookmarks and playback options"/>
                                 </Grid>
                             </Grid>
+                            <Button x:Name="MiniOptionsButton" Style="{StaticResource IconButton}" Visibility="Collapsed"
+                                    HorizontalAlignment="Left" VerticalAlignment="Top" Margin="10,4,0,0" Height="26" Width="32" FontSize="14"
+                                    Content="&#xE712;" Click="OpenPlaybackMenu_Click" ToolTip="More playback options"
+                                    AutomationProperties.Name="Mini-player playback options"/>
+                            <Button x:Name="MiniDockButton" Style="{StaticResource IconButton}" Visibility="Collapsed"
+                                    HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,4,10,0" Height="26" Width="32"
+                                    Click="MiniDockButton_Click" ToolTip="Dock player" AutomationProperties.Name="Dock mini-player" AutomationProperties.AutomationId="MiniDockButton">
+                                <Path Width="14" Height="14" Data="M7,1 L7,9 M3.7,5.8 L7,9.2 L10.3,5.8 M1.5,10.5 L1.5,12.5 L12.5,12.5 L12.5,10.5"
+                                      Stroke="{DynamicResource TextBrush}" StrokeThickness="1.45" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"/>
+                            </Button>
+                            <!-- Only this grip starts a drag. Artwork, buttons, timeline and waveforms
+                                 stay native and interactive throughout the rest of the surface. -->
+                            <Button x:Name="TransportGrip" Stylus.IsPressAndHoldEnabled="False" Stylus.IsFlicksEnabled="False" Width="78" Height="16" Padding="0" BorderThickness="0" Background="Transparent"
+                                    HorizontalAlignment="Center" VerticalAlignment="Top" Cursor="Hand" FocusVisualStyle="{StaticResource KeyboardFocusVisual}"
+                                    AutomationProperties.AutomationId="TransportGrip" AutomationProperties.Name="Open mini-player"
+                                    AutomationProperties.HelpText="Pull up, click, or press Enter to open the mini-player."
+                                    ToolTip="Pull up or click for mini-player" Click="TransportGrip_Click"
+                                    PreviewMouseLeftButtonDown="TransportGrip_Down" PreviewMouseMove="TransportGrip_Move"
+                                    PreviewMouseLeftButtonUp="TransportGrip_Up" LostMouseCapture="TransportGrip_LostCapture">
+                                <Button.Template><ControlTemplate TargetType="Button">
+                                    <Grid Background="Transparent">
+                                        <Border x:Name="Pill" Width="33" Height="3" CornerRadius="2"
+                                                Background="{DynamicResource TextMutedBrush}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                    </Grid>
+                                    <ControlTemplate.Triggers>
+                                        <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Pill" Property="Width" Value="40"/><Setter TargetName="Pill" Property="Background" Value="{DynamicResource TextBrush}"/></Trigger>
+                                        <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Pill" Property="Background" Value="{DynamicResource MaterialAccentBrush}"/></Trigger>
+                                        <Trigger Property="IsPressed" Value="True"><Setter TargetName="Pill" Property="Width" Value="28"/></Trigger>
+                                    </ControlTemplate.Triggers>
+                                </ControlTemplate></Button.Template>
+                            </Button>
                         </Grid>
                     </ui:RoundedSleeve>
                 </Grid>
+                </Canvas>
 
                 <!-- Queue inspector -->
                 <views:QueueInspectorView x:Name="QueueInspectorPanel"

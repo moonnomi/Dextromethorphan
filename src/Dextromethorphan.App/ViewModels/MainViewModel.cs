@@ -19,7 +19,7 @@ using Dextromethorphan.Infrastructure.Storage;
 
 namespace Dextromethorphan.App.ViewModels;
 
-public sealed class MainViewModel : ObservableObject
+public sealed partial class MainViewModel : ObservableObject
 {
     private static readonly string[] Views = ["Albums", "Artists", "Genres", "Songs", "Folders", "Playlists", "Favorites", "Missing", "Recently Added", "Recently Played", "Most Played", "Never Played", "History", "Now Playing"];
     private readonly ISettingsService _settings;
@@ -57,14 +57,14 @@ public sealed class MainViewModel : ObservableObject
     private readonly object _shutdownGate = new();
     private readonly ArtworkResolutionState _resolvedArtwork = new();
     private readonly ConcurrentDictionary<string, string> _playbackFailures = new(StringComparer.OrdinalIgnoreCase);
-    private readonly Stack<NavigationEntry> _backHistory = new();
-    private readonly Stack<NavigationEntry> _forwardHistory = new();
-    private readonly Dictionary<string, CardSelection> _cardSelections = new(StringComparer.OrdinalIgnoreCase);
-    private readonly Dictionary<string, string> _trackSelections = new(StringComparer.Ordinal);
+    private Stack<NavigationEntry> _backHistory => ActiveBrowserTab.Back;
+    private Stack<NavigationEntry> _forwardHistory => ActiveBrowserTab.Forward;
+    private Dictionary<string, CardSelection> _cardSelections => ActiveBrowserTab.Cards;
+    private Dictionary<string, string> _trackSelections => ActiveBrowserTab.Tracks;
     private readonly PresentationCollectionCache<LibraryCardViewModel> _galleryViews = new();
     private readonly PresentationCollectionCache<LibraryCardViewModel> _sidebarViews = new();
     private readonly PresentationCollectionCache<Track> _trackViews = new();
-    private readonly LibraryGroupingIndex _groupingIndex = new();
+    private volatile LibraryGroupingIndex _groupingIndex = new();
     private readonly SemaphoreSlim _groupingGate = new(1, 1);
     private readonly object _pendingLibraryChangeGate = new();
     private readonly List<LibraryFileChange> _pendingLibraryChanges = [];
@@ -372,6 +372,7 @@ public sealed class MainViewModel : ObservableObject
             timerDispatcher);
         DismissNoticeCommand = new RelayCommand(_ => DismissNotice());
         NavigateCommand = new RelayCommand(p => Navigate(p?.ToString()));
+        InitializeBrowserTabs();
         SelectGroupCommand = new RelayCommand(p => SelectGroup(p as LibraryCardViewModel));
         CloseCollectionCommand = new RelayCommand(_ => CloseCollectionDetail());
         PlayGroupCommand = new AsyncRelayCommand(p => PlayGroupAsync(p as LibraryCardViewModel), p => p is LibraryCardViewModel card && card.TrackCount > 0);
@@ -893,8 +894,13 @@ public sealed class MainViewModel : ObservableObject
         get => _selectedFolderNode;
         private set
         {
+            if (ReferenceEquals(_selectedFolderNode, value))
+            {
+                if (value is not null) value.IsSelected = true;
+                return;
+            }
             if (_selectedFolderNode is not null) _selectedFolderNode.IsSelected = false;
-            if (!Set(ref _selectedFolderNode, value)) return;
+            Set(ref _selectedFolderNode, value);
             if (value is not null) value.IsSelected = true;
         }
     }
@@ -1010,10 +1016,12 @@ public sealed class MainViewModel : ObservableObject
         get => _currentView;
         private set
         {
-            if (!Set(ref _currentView, value)) return;
+            if (value == _currentView) return;
+            if (!_switchingBrowserTab) RememberBrowserOptions();
+            Set(ref _currentView, value);
             Raise(nameof(ViewTitle));
             Raise(nameof(PrimaryViewStateKey)); Raise(nameof(ContentViewStateKey));
-            LoadViewSettings();
+            LoadViewSettings(restoreTabOptions: true);
         }
     }
 
@@ -1426,9 +1434,10 @@ public sealed class MainViewModel : ObservableObject
         return created;
     }
 
-    private void LoadViewSettings()
+    private void LoadViewSettings(bool restoreTabOptions = false)
     {
-        var view = GetViewSettings();
+        var view = restoreTabOptions && ActiveBrowserTab.Options.TryGetValue(CurrentView, out var saved)
+            ? saved : BrowserViewOptions.From(GetViewSettings());
         var sortBy = NormalizeSortField(view.SortBy);
         var tileSize = Math.Clamp(view.CoverSize, 80, 400);
         var sortChanged = _sortBy != sortBy;
@@ -3574,6 +3583,9 @@ public sealed class MainViewModel : ObservableObject
         var activeRoots = EnabledSourcePaths();
         IReadOnlyList<Track> tracks = activeRoots.Count == 0 ? indexedTracks
             : indexedTracks.Where(track => IsWithinEnabledSources(track.Path, activeRoots)).ToArray();
+        // Build off to the side. A canceled search must not replace the track-slot index
+        // still serving the visible tab (especially when a file watcher fires next).
+        var nextIndex = new LibraryGroupingIndex();
         LibraryGroupSnapshot groups;
         await _groupingGate.WaitAsync(cancellationToken);
         try
@@ -3589,8 +3601,8 @@ public sealed class MainViewModel : ObservableObject
                             ["tracks"] = tracks.Count
                         }
                         : null);
-                _groupingIndex.ConfigureSeparators(_settings.Current.MultiValueSeparators);
-                return _groupingIndex.Reset(tracks);
+                nextIndex.ConfigureSeparators(_settings.Current.MultiValueSeparators);
+                return nextIndex.Reset(tracks);
             }, cancellationToken);
         }
         finally
@@ -3605,7 +3617,7 @@ public sealed class MainViewModel : ObservableObject
             playlistCards = await Task.Run(() => BuildPlaylistCardsAsync(query, cancellationToken), cancellationToken);
         RunOnUi(() =>
         {
-            if (cancellationToken.IsCancellationRequested) return;
+            if (cancellationToken.IsCancellationRequested || !string.Equals(query, SearchText, StringComparison.Ordinal)) return;
             using var scope = _diagnostics.Measure("view", "library-result-application",
                 _diagnostics.Enabled ? new Dictionary<string, object?>
                 {
@@ -3615,6 +3627,7 @@ public sealed class MainViewModel : ObservableObject
                     ["folders"] = groups.Folders.Count,
                     ["playlists"] = playlistCards.Count
                 } : null);
+            _groupingIndex = nextIndex;
             _allTracks = tracks;
             _galleryViews.Clear();
             _sidebarViews.Clear();
@@ -3637,7 +3650,7 @@ public sealed class MainViewModel : ObservableObject
                 : $"{availableCount:N0} tracks · {groups.Albums.Count:N0} albums · {groups.Artists.Count:N0} artists";
             Raise(nameof(HasLibrary));
             Raise(nameof(HasMissingTracks));
-            ApplyCurrentView(true);
+            ApplyBrowserLibraryResult(query);
             RaiseLibraryState();
         });
     }
@@ -3803,6 +3816,12 @@ public sealed class MainViewModel : ObservableObject
     private void Navigate(string? view)
     {
         if (view is null || !Views.Contains(view, StringComparer.OrdinalIgnoreCase)) return;
+        if (_pendingBrowserRoute is { } pending)
+        {
+            RetargetPendingBrowserRoute(new NavigationEntry(Views.First(x => x.Equals(view, StringComparison.OrdinalIgnoreCase)), null, null, false));
+            RecordNavigation(pending);
+            return;
+        }
         NavigationStarting?.Invoke(this, EventArgs.Empty);
         using var scope = _diagnostics.Measure("navigation", "command-application",
             _diagnostics.Enabled ? new Dictionary<string, object?> { ["from"] = CurrentView, ["to"] = view } : null);
@@ -3945,7 +3964,8 @@ public sealed class MainViewModel : ObservableObject
 
     public void SelectFolderNode(FolderTreeNodeViewModel? node)
     {
-        if (node is null || CurrentView != "Folders") return;
+        if (node is null || CurrentView != "Folders" || _switchingBrowserTab || IsBrowserTabLoading
+            || ReferenceEquals(node, SelectedFolderNode)) return;
         NavigationStarting?.Invoke(this, EventArgs.Empty);
         var previous = CaptureNavigation();
         SelectFolderNodeCore(node, rememberSelection: true);
@@ -3980,7 +4000,12 @@ public sealed class MainViewModel : ObservableObject
         {
             if (node.FullPath.Equals(path, StringComparison.OrdinalIgnoreCase)) return node;
             var child = FindFolderNode(node.Children, path);
-            if (child is not null) return child;
+            if (child is not null)
+            {
+                // A different tab can collapse a shared tree branch. Reveal the remembered folder.
+                node.IsExpanded = true;
+                return child;
+            }
         }
         return null;
     }
@@ -4101,6 +4126,7 @@ public sealed class MainViewModel : ObservableObject
         var target = _backHistory.Pop();
         _forwardHistory.Push(current);
         RestoreNavigation(target);
+        NotifyBrowserHistory();
         return true;
     }
 
@@ -4111,21 +4137,35 @@ public sealed class MainViewModel : ObservableObject
         var target = _forwardHistory.Pop();
         _backHistory.Push(current);
         RestoreNavigation(target);
+        NotifyBrowserHistory();
         return true;
     }
 
-    private NavigationEntry CaptureNavigation() => new(CurrentView, SelectedCard?.Kind, SelectedCard?.Key, IsCollectionDetailOpen);
+    private NavigationEntry CaptureNavigation()
+    {
+        if (_pendingBrowserRoute is { } pending) return pending;
+        var card = IsGroupView || IsCollectionDetailOpen || IsSidebarView ? SelectedCard : null;
+        return new NavigationEntry(CurrentView, card?.Kind, card?.Key, IsCollectionDetailOpen);
+    }
 
     private void RecordNavigation(NavigationEntry previous)
     {
         if (previous == CaptureNavigation()) return;
         _backHistory.Push(previous);
         _forwardHistory.Clear();
+        NotifyBrowserHistory();
     }
 
-    private void RestoreNavigation(NavigationEntry entry)
+    private void RestoreNavigation(NavigationEntry entry, bool captureScroll = true)
     {
-        NavigationStarting?.Invoke(this, EventArgs.Empty);
+        if (IsBrowserTabLoading)
+        {
+            RetargetPendingBrowserRoute(entry);
+            return;
+        }
+        if (captureScroll) NavigationStarting?.Invoke(this, EventArgs.Empty);
+        if (SelectedCard is { } previousCard) previousCard.IsSelected = false;
+        SelectedCard = null;
         IsCollectionDetailOpen = false;
         CurrentView = entry.View;
         Raise(nameof(ViewTitle));
@@ -4660,12 +4700,14 @@ public sealed class MainViewModel : ObservableObject
         }
 
         LibraryGroupingUpdate update;
+        LibraryGroupingIndex index;
         await _groupingGate.WaitAsync(cancellationToken);
         try
         {
-            _groupingIndex.ConfigureSeparators(_settings.Current.MultiValueSeparators);
+            index = _groupingIndex;
+            index.ConfigureSeparators(_settings.Current.MultiValueSeparators);
             update = await Task.Run(
-                () => _groupingIndex.Apply(trackUpdates),
+                () => index.Apply(trackUpdates),
                 cancellationToken);
         }
         finally
@@ -4680,6 +4722,15 @@ public sealed class MainViewModel : ObservableObject
 
         await _ui.InvokeAsync(() =>
         {
+            // A full query may have replaced this snapshot while folder metadata was being read.
+            // Reload the active query rather than applying indexes against different rows.
+            if (!ReferenceEquals(index, _groupingIndex) || !string.IsNullOrWhiteSpace(SearchText) || !string.IsNullOrWhiteSpace(_appliedBrowserQuery))
+            {
+                var query = SearchText;
+                _ = _tasks.RunLatest("watcher-query-reconcile", "library", "refresh-active-query",
+                    token => RefreshLibraryAsync(query, token), useThreadPool: true);
+                return;
+            }
             _allTracks = update.Tracks;
             _availableTrackCount = _allTracks.Count(track => !track.IsMissing);
             var affectedViews = update.AffectedKinds.Select(kind => kind + "s").ToHashSet(StringComparer.OrdinalIgnoreCase);
@@ -6026,17 +6077,13 @@ public sealed class MainViewModel : ObservableObject
 
     private void DebounceSearch()
     {
-        var query = SearchText;
-        _ = _tasks.RunLatest(
-            "search",
-            "library",
-            "debounced-search",
-            async token =>
-            {
-                await Task.Delay(220, token);
-                await RefreshLibraryAsync(query, token);
-            },
-            useThreadPool: true);
+        if (IsBrowserTabLoading)
+        {
+            RetargetPendingBrowserRoute(new NavigationEntry(CurrentView, null, null, false));
+            BrowserTabLoadFailed = false;
+            Raise(nameof(BrowserTabLoadFailed));
+        }
+        QueueBrowserSearch(SearchText, delayMilliseconds: 220);
     }
 
     private void DebounceQuickFilter()
@@ -6325,8 +6372,8 @@ public sealed class MainViewModel : ObservableObject
         List<string> QueueHistoryPaths,
         string LastView);
 
-    private sealed record NavigationEntry(string View, string? CardKind, string? CardKey, bool IsCollectionDetail);
-    private sealed record CardSelection(string Kind, string Key);
+    internal sealed record NavigationEntry(string View, string? CardKind, string? CardKey, bool IsCollectionDetail);
+    internal sealed record CardSelection(string Kind, string Key);
 }
 
 public sealed record PlaylistEditContext(Playlist? Existing, IReadOnlyList<Track>? InitialTracks = null);

@@ -19,7 +19,7 @@ public partial class MainWindow
 
     private void ApplyTransportLayout(double width, ResponsiveShellMetrics shell)
     {
-        if (width <= 0 || PlayerBody is null) return;
+        if (width <= 0 || PlayerBody is null || _squareFace) return;
         var compact = width < CompactPlayerWidth;
         // The shelf, not the monitor, owns the transport. A left or right inspector
         // can make it compact while the main window is still quite wide.
@@ -87,6 +87,19 @@ public partial class MainWindow
                 var focus = target.TransformToVisual(viewer).TransformBounds(new Rect(target.RenderSize));
                 var card = FloatingTransport.TransformToVisual(viewer).TransformBounds(new Rect(FloatingTransport.RenderSize));
                 if (!focus.IntersectsWith(card)) return;
+                if (_miniDetached)
+                {
+                    // A floating square may sit at the top, unlike a docked footer:
+                    // revealing the target beneath it can be the shorter (or only) route.
+                    var below = card.Bottom + 6 - focus.Top;
+                    var above = focus.Bottom - card.Top + 6;
+                    if (focus.Bottom + below <= viewer.ActualHeight &&
+                        below <= viewer.VerticalOffset && (below < above || above > viewer.ScrollableHeight - viewer.VerticalOffset))
+                    {
+                        viewer.ScrollToVerticalOffset(viewer.VerticalOffset - below);
+                        return;
+                    }
+                }
                 var heightAboveCard = Math.Max(0, card.Top - 6);
                 var shift = focus.Height > heightAboveCard ? focus.Top : focus.Bottom - heightAboveCard;
                 if (shift > 0) viewer.ScrollToVerticalOffset(Math.Min(viewer.ScrollableHeight, viewer.VerticalOffset + shift));
@@ -97,7 +110,24 @@ public partial class MainWindow
 
     private void AppendCompactTransportOptions(ContextMenu menu)
     {
-        if (FloatingTransport.ActualWidth >= CompactPlayerWidth) return;
+        if (!_squareFace && FloatingTransport.ActualWidth >= CompactPlayerWidth) return;
+        if (_squareFace)
+        {
+            // The square keeps its face uncluttered. Its menu still reaches the docked
+            // bar's volume and fullscreen controls, as well as its normal playback options.
+            var volume = new MenuItem { Header = $"Volume ({ViewModel.Volume:P0})" };
+            foreach (var level in new[] { 0d, .25, .5, .75, 1d })
+            {
+                var item = new MenuItem { Header = level == 0 ? "Mute" : $"{level:P0}", IsCheckable = true,
+                    IsChecked = Math.Abs(ViewModel.Volume - level) < .001 };
+                item.Click += (_, _) => ViewModel.Volume = level;
+                volume.Items.Add(item);
+            }
+            menu.Items.Add(volume);
+            var full = new MenuItem { Header = _isFullScreen ? "Exit full screen" : "Enter full screen", InputGestureText = "F11" };
+            full.Click += FullScreen_Click;
+            menu.Items.Add(full);
+        }
         if (LoveButton.Visibility != Visibility.Visible)
             menu.Items.Add(new MenuItem { Header = ViewModel.LoveText, Command = ViewModel.LoveCommand });
         menu.Items.Add(new MenuItem { Header = ViewModel.ShuffleText, Command = ViewModel.ToggleShuffleCommand });

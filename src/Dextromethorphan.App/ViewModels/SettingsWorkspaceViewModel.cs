@@ -37,6 +37,9 @@ public sealed class SettingsWorkspaceViewModel : ObservableObject
     private string _fontFamily = "Segoe UI Variable Text";
     private double _interfaceFontSize = 14;
     private double _backgroundOpacity = 1;
+    private bool _glassEnabled = true;
+    private double _glassRefraction = AppSettings.DefaultGlassRefraction;
+    private double _glassTint = AppSettings.DefaultGlassTint;
     private int _queuePanelWidth = 320;
     private bool _queuePanelCompact;
     private PanelDockSide _queuePanelDockSide = PanelDockSide.Right;
@@ -193,6 +196,38 @@ public sealed class SettingsWorkspaceViewModel : ObservableObject
         }
     }
 
+    public bool GlassEnabled
+    {
+        get => _glassEnabled;
+        set { if (Set(ref _glassEnabled, value)) GlassChanged(); }
+    }
+    public double GlassRefraction
+    {
+        get => _glassRefraction;
+        set { if (Set(ref _glassRefraction, Math.Clamp(double.IsFinite(value) ? value : AppSettings.DefaultGlassRefraction, 0, 2))) GlassChanged(); }
+    }
+    public double GlassTint
+    {
+        get => _glassTint;
+        set { if (Set(ref _glassTint, Math.Clamp(double.IsFinite(value) ? value : AppSettings.DefaultGlassTint, 0, 1))) GlassChanged(); }
+    }
+
+    public void ResetGlass()
+    {
+        GlassEnabled = true;
+        GlassRefraction = AppSettings.DefaultGlassRefraction;
+        GlassTint = AppSettings.DefaultGlassTint;
+    }
+
+    private void GlassChanged()
+    {
+        // Live DPs update the existing shader constants. Do not regenerate all theme
+        // resources or start a palette transition on every step of a slider.
+        if (_loading) return;
+        AppearanceStatus = "Previewing glass changes…";
+        ScheduleLiveSave();
+    }
+
     public double BackgroundOpacity
     {
         get => _backgroundOpacity;
@@ -291,34 +326,75 @@ public sealed class SettingsWorkspaceViewModel : ObservableObject
         }
     }
 
-    public TransitionChoice SelectedTransition
+    // Smart Fade is an exclusive override, not another pass on top of Dynamic.
+    // The disabled ordinary picker shows exactly what will return when switched off.
+    public bool SmartFadeEnabled
     {
-        get => _transitionMode == TransitionMode.Gapless
-            ? TransitionChoice.Gapless
-            : _crossfadeShape.DynamicEnabled ? TransitionChoice.DynamicCrossfade : TransitionChoice.Crossfade;
+        get => _crossfadeShape.SmartFadeEnabled;
         set
         {
-            var mode = value == TransitionChoice.Gapless ? TransitionMode.Gapless : TransitionMode.Crossfade;
-            var dynamic = value == TransitionChoice.DynamicCrossfade;
-            if (_transitionMode == mode && _crossfadeShape.DynamicEnabled == dynamic) return;
-            // Update both persisted fields before notifying the ComboBox or dirty state bindings.
-            _transitionMode = mode;
-            _crossfadeShape = _crossfadeShape with { DynamicEnabled = dynamic };
-            if (mode == TransitionMode.Crossfade && _crossfadeSeconds <= 0) _crossfadeSeconds = 6;
-            PlaybackStatus = "Playback changes are waiting to be applied.";
-            Raise(nameof(SelectedTransition));
-            Raise(nameof(CrossfadeShape));
-            Raise(nameof(MinimumCrossfadeSeconds));
-            Raise(nameof(CrossfadeSeconds));
-            Raise(nameof(TransitionSummary));
-            RaiseDirtyState();
+            if (value == SmartFadeEnabled) return;
+            var previous = SelectedTransition;
+            if (value)
+            {
+                var restore = previous switch
+                {
+                    TransitionChoice.DynamicCrossfade => SmartFadeReturnMode.DynamicCrossfade,
+                    TransitionChoice.Crossfade => SmartFadeReturnMode.FixedCrossfade,
+                    _ => SmartFadeReturnMode.Gapless
+                };
+                _transitionMode = TransitionMode.Crossfade;
+                _crossfadeShape = _crossfadeShape with { BeforeSmartFade = restore, DynamicEnabled = false };
+            }
+            else
+            {
+                _transitionMode = previous == TransitionChoice.Gapless ? TransitionMode.Gapless : TransitionMode.Crossfade;
+                _crossfadeShape = _crossfadeShape with { BeforeSmartFade = null, DynamicEnabled = previous == TransitionChoice.DynamicCrossfade };
+            }
+            NotifyTransitionChanged();
         }
+    }
+
+    public bool CanChooseRegularTransition => !SmartFadeEnabled;
+    public TransitionChoice SelectedTransition
+    {
+        get => _crossfadeShape.BeforeSmartFade switch
+        {
+            SmartFadeReturnMode.DynamicCrossfade => TransitionChoice.DynamicCrossfade,
+            SmartFadeReturnMode.FixedCrossfade => TransitionChoice.Crossfade,
+            SmartFadeReturnMode.Gapless => TransitionChoice.Gapless,
+            _ => _transitionMode == TransitionMode.Gapless ? TransitionChoice.Gapless
+                : _crossfadeShape.DynamicEnabled ? TransitionChoice.DynamicCrossfade : TransitionChoice.Crossfade
+        };
+        set
+        {
+            if (SmartFadeEnabled || SelectedTransition == value) return;
+            _transitionMode = value == TransitionChoice.Gapless ? TransitionMode.Gapless : TransitionMode.Crossfade;
+            _crossfadeShape = _crossfadeShape with { DynamicEnabled = value == TransitionChoice.DynamicCrossfade };
+            NotifyTransitionChanged();
+        }
+    }
+
+    private void NotifyTransitionChanged()
+    {
+        if (_transitionMode == TransitionMode.Crossfade && _crossfadeSeconds <= 0) _crossfadeSeconds = 6;
+        PlaybackStatus = "Playback changes are waiting to be applied.";
+        Raise(nameof(SmartFadeEnabled));
+        Raise(nameof(CanChooseRegularTransition));
+        Raise(nameof(SelectedTransition));
+        Raise(nameof(CrossfadeShape));
+        Raise(nameof(MinimumCrossfadeSeconds));
+        Raise(nameof(CrossfadeSeconds));
+        Raise(nameof(TransitionSummary));
+        RaiseDirtyState();
     }
     public double MinimumCrossfadeSeconds => _transitionMode == TransitionMode.Crossfade ? .25 : 0;
     public double CrossfadeSeconds { get => _crossfadeSeconds; set { if (SetPlayback(ref _crossfadeSeconds, Clamp(value, MinimumCrossfadeSeconds, 10, 6))) Raise(nameof(TransitionSummary)); } }
     public string TransitionSummary => _transitionMode == TransitionMode.Gapless
         ? "Gapless plays tracks back to back. Select a crossfade mode to hear an overlap."
         : CrossfadeSeconds <= 0 ? "Crossfade duration is zero. Set a duration above zero to overlap tracks."
+        : SmartFadeEnabled
+            ? $"Smart Fade shapes the ending and intro separately, up to {CrossfadeSeconds:0.##} seconds. Your fixed duration and curve are the fallback if analysis is unavailable."
         : _crossfadeShape.DynamicEnabled
             ? $"Dynamic crossfade uses up to {CrossfadeSeconds:0.##} seconds. If analysis is unavailable, fixed crossfade takes over."
             : $"Fixed crossfade overlaps queued tracks for up to {CrossfadeSeconds:0.##} seconds.";
@@ -391,6 +467,9 @@ public sealed class SettingsWorkspaceViewModel : ObservableObject
             _fontFamily = FontFamilies.FirstOrDefault(font => font.Equals(settings.FontFamily, StringComparison.CurrentCultureIgnoreCase)) ?? "Segoe UI Variable Text";
             _interfaceFontSize = settings.FontSize;
             _backgroundOpacity = settings.BackgroundOpacity;
+            _glassEnabled = settings.GlassEnabled;
+            _glassRefraction = settings.GlassRefraction;
+            _glassTint = settings.GlassTint;
             _queuePanelWidth = settings.QueuePanelWidth;
             _queuePanelCompact = settings.QueuePanelCompact;
             _queuePanelDockSide = settings.QueuePanelDockSide;
@@ -611,6 +690,9 @@ public sealed class SettingsWorkspaceViewModel : ObservableObject
             settings.FontFamily = FontFamily;
             settings.FontSize = InterfaceFontSize;
             settings.BackgroundOpacity = BackgroundOpacity;
+            settings.GlassEnabled = GlassEnabled;
+            settings.GlassRefraction = GlassRefraction;
+            settings.GlassTint = GlassTint;
             settings.QueuePanelWidth = QueuePanelWidth;
             settings.QueuePanelCompact = QueuePanelCompact;
             settings.QueuePanelDockSide = QueuePanelDockSide;
@@ -807,6 +889,9 @@ public sealed class SettingsWorkspaceViewModel : ObservableObject
         Raise(nameof(FontFamily));
         Raise(nameof(InterfaceFontSize));
         Raise(nameof(BackgroundOpacity));
+        Raise(nameof(GlassEnabled));
+        Raise(nameof(GlassRefraction));
+        Raise(nameof(GlassTint));
         Raise(nameof(QueuePanelWidth));
         Raise(nameof(QueuePanelWidthText));
         Raise(nameof(QueuePanelCompact));
@@ -831,7 +916,7 @@ public sealed class SettingsWorkspaceViewModel : ObservableObject
     private static readonly string[] PlaybackPropertyNames =
     [
         nameof(ResumeOnStartup), nameof(ResumeTrackBookmarks), nameof(StopAfterCurrent),
-        nameof(StopAfterQueue), nameof(SelectedTransition), nameof(CrossfadeSeconds), nameof(MinimumCrossfadeSeconds),
+        nameof(StopAfterQueue), nameof(SmartFadeEnabled), nameof(CanChooseRegularTransition), nameof(SelectedTransition), nameof(CrossfadeSeconds), nameof(MinimumCrossfadeSeconds),
         nameof(CrossfadeShape), nameof(CrossfadeCurve), nameof(CrossfadeIncomingPower), nameof(CrossfadeOutgoingPower),
         nameof(TransitionSummary),
         nameof(SkipTrailingSilence),

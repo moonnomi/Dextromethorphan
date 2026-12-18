@@ -24,7 +24,7 @@ public partial class SettingsWindow : Window
         new("Output device", "WASAPI endpoint, mode, format, buffer, DSD, and recovery", "Audio"),
         new("Bit-perfect playback", "Exclusive mode, direct path, and reported endpoint formats", "Audio"),
         new("Resume playback", "Restore the current song and position when reopening the app", "Playback"),
-        new("Crossfade and fades", "Gapless, crossfade, fade-in, and fade-out", "Playback"),
+        new("Crossfade and fades", "Smart Fade, Dynamic crossfade, fixed, gapless, fade-in, and fade-out", "Playback"),
         new("ReplayGain", "Track or album normalization, preamp, and clipping guard", "Playback"),
         new("Speed and pitch", "Tempo, pitch preservation, seek, and volume steps", "Playback"),
         new("Music sources", "Local, mounted, network, SMB, watchers, and exclusions", "Library"),
@@ -35,6 +35,7 @@ public partial class SettingsWindow : Window
         new("Lyrics display", "Mode, alignment, typography, blur, and karaoke", "Lyrics"),
         new("Online lyrics", "Manual LRCLIB lookup and local cache", "Lyrics"),
         new("Theme and accent", "Dark, Light, AMOLED, accent color, and contrast", "Appearance"),
+        new("Liquid glass", "Navigation and playback glass, refraction strength, tint density, transparency", "Appearance"),
         new("Font and opacity", "Interface font, size, and surface opacity", "Appearance"),
         new("Queue and fullscreen", "Panel width, visualizer, animations, and navigation", "Appearance"),
         new("Per-view settings", "Sort, density, cover size, quick filter, and columns", "Views"),
@@ -262,6 +263,11 @@ public partial class SettingsWindow : Window
     {
         if (DataContext is MainViewModel viewModel)
             viewModel.SettingsWorkspace.RevertMetadata();
+    }
+
+    private void ResetGlass_Click(object sender, RoutedEventArgs e)
+    {
+        if (DataContext is MainViewModel viewModel) viewModel.SettingsWorkspace.ResetGlass();
     }
 
     private void AccentSwatch_Click(object sender, RoutedEventArgs e)

@@ -13,7 +13,21 @@ public sealed class TransitionSampleProvider : ISampleProvider, IDisposable
     private Source? _next;
     private Source? _originalNext;
     private long _queueRevision;
-    private long _crossfadeSamples;
+    private long _crossfadeSamples; // configured fallback; never overwritten by a pair-specific plan
+    private long _plannedCrossfadeSamples = -1;
+    private SmartFadeEnvelope? _plannedSmart;
+    private SmartFadeEnvelope? _activeSmart;
+    private bool _preserveBoundary;
+    private long EffectiveCrossfadeSamples => _preserveBoundary ? 0
+        : _plannedCrossfadeSamples >= 0 ? _plannedCrossfadeSamples : _crossfadeSamples;
+    internal bool PreservesBoundary { get { lock (_sync) return _preserveBoundary; } }
+    private void UpdateBoundaryPolicy() => _preserveBoundary = _shape.SmartFadeEnabled
+        && SmartFadePlanner.PreserveBoundary(_current.Track, _next?.Track);
+    private void ForgetPairPlan()
+    {
+        _plannedCrossfadeSamples = -1;
+        _plannedSmart = null;
+    }
     private long _activeCrossfadeSamples;
     private long _crossfadeConsumed;
     private CrossfadeShape _shape = new();
@@ -23,7 +37,18 @@ public sealed class TransitionSampleProvider : ISampleProvider, IDisposable
     public CrossfadeShape Shape
     {
         get { lock (_sync) return _shape; }
-        set { lock (_sync) _shape = (value ?? new()).Normalize(); }
+        set
+        {
+            lock (_sync)
+            {
+                var next = (value ?? new()).Normalize();
+                if (_shape.SmartFadeEnabled != next.SmartFadeEnabled || _shape.DynamicEnabled != next.DynamicEnabled
+                    || _shape.SkipTrailingSilence != next.SkipTrailingSilence)
+                    RestoreFullEnding(); // retire old cues/plan before the audio thread sees the new mode
+                _shape = next;
+                UpdateBoundaryPolicy();
+            }
+        }
     }
     private bool _completedRaised;
     private bool _disposed;
@@ -111,14 +136,19 @@ public sealed class TransitionSampleProvider : ISampleProvider, IDisposable
 
     public double CrossfadeSeconds
     {
-        get => Volatile.Read(ref _crossfadeSamples) / (double)(WaveFormat.SampleRate * WaveFormat.Channels);
-        set
+        get { lock (_sync) return EffectiveCrossfadeSamples / (double)(WaveFormat.SampleRate * WaveFormat.Channels); }
+        set => SetConfiguredDuration(value, discardPlan: true);
+    }
+
+    // A generic DSP refresh (e.g. volume) updates the fallback without replacing a
+    // verified pair-specific plan. An explicit public duration edit still takes effect.
+    internal void SetConfiguredDuration(double seconds, bool discardPlan = false)
+    {
+        lock (_sync)
         {
-            lock (_sync)
-            {
-                var requested = Math.Clamp(value, 0, 10) * WaveFormat.SampleRate * WaveFormat.Channels;
-                Volatile.Write(ref _crossfadeSamples, Align((long)requested, WaveFormat.Channels));
-            }
+            var requested = double.IsFinite(seconds) ? Math.Clamp(seconds, 0, 10) : 0;
+            _crossfadeSamples = Align((long)(requested * WaveFormat.SampleRate * WaveFormat.Channels), WaveFormat.Channels);
+            if (discardPlan) { _queueRevision++; ForgetPairPlan(); }
         }
     }
 
@@ -147,6 +177,8 @@ public sealed class TransitionSampleProvider : ISampleProvider, IDisposable
                 NormalizeGain(gain),
                 track,
                 tempo);
+            ForgetPairPlan();
+            UpdateBoundaryPolicy(); // fixed fallback/protection is in place before the next Read
             _crossfadeConsumed = 0;
             _activeCrossfadeSamples = 0;
             _completedRaised = false;
@@ -198,11 +230,13 @@ public sealed class TransitionSampleProvider : ISampleProvider, IDisposable
         long revision,
         double seconds,
         double trimTrailingSeconds,
-        PreparedCue? cue)
+        PreparedCue? cue,
+        SmartFadeEnvelope? smart = null)
     {
         lock (_sync)
         {
-            if (revision != _queueRevision || _next is null || _originalNext is not null
+            if (_preserveBoundary || smart is { IsValid: false } || (smart is not null && !_shape.SmartFadeEnabled)
+                || revision != _queueRevision || _next is null || _originalNext is not null
                 || _activeCrossfadeSamples > 0 || !double.IsFinite(seconds) || seconds is < 0 or > 10) return false;
             if (!double.IsFinite(trimTrailingSeconds) || trimTrailingSeconds < 0 || trimTrailingSeconds > 20) return false;
             var end = _current.TotalSamples - Align((long)(trimTrailingSeconds * WaveFormat.SampleRate * WaveFormat.Channels), WaveFormat.Channels);
@@ -224,7 +258,10 @@ public sealed class TransitionSampleProvider : ISampleProvider, IDisposable
                 _next = new Source(cue.Provider, total, cue.Owner, _originalNext.Gain, _originalNext.Track, _originalNext.Tempo) { SamplesRead = start };
             }
             _current.EndSamples = end;
-            CrossfadeSeconds = seconds;
+            _plannedCrossfadeSamples = smart is null
+                ? Align((long)(seconds * WaveFormat.SampleRate * WaveFormat.Channels), WaveFormat.Channels)
+                : (long)Math.Round(seconds * WaveFormat.SampleRate) * WaveFormat.Channels;
+            _plannedSmart = smart;
             return true;
         }
     }
@@ -233,7 +270,9 @@ public sealed class TransitionSampleProvider : ISampleProvider, IDisposable
     {
         lock (_sync)
         {
-            if (fixedSeconds is { } seconds) CrossfadeSeconds = seconds;
+            if (fixedSeconds is { } seconds) SetConfiguredDuration(seconds);
+            _queueRevision++;
+            ForgetPairPlan();
             if (_activeCrossfadeSamples == 0)
             {
                 _current.EndSamples = _current.TotalSamples;
@@ -269,7 +308,7 @@ public sealed class TransitionSampleProvider : ISampleProvider, IDisposable
                     if (mixed > 0) continue;
                 }
 
-                var beforeFade = _next is null || _crossfadeSamples == 0
+                var beforeFade = _next is null || EffectiveCrossfadeSamples == 0
                     ? (int)Math.Min(count - written, Remaining(_current))
                     : (int)Math.Min(
                         count - written,
@@ -335,6 +374,7 @@ public sealed class TransitionSampleProvider : ISampleProvider, IDisposable
         if (_activeCrossfadeSamples == 0)
         {
             _activeShape = _shape;
+            _activeSmart = _plannedSmart;
             _activeProtectMix = ProtectMixHeadroom;
             _activeCrossfadeSamples = Align(
                 Math.Min(
@@ -367,7 +407,7 @@ public sealed class TransitionSampleProvider : ISampleProvider, IDisposable
             var frameProgress = fadeFrames <= 1
                 ? 1
                 : frame / (double)(fadeFrames - 1);
-            var gains = _activeShape.Gains(frameProgress);
+            var gains = _activeSmart is { } smart ? smart.Gains(frameProgress) : _activeShape.Gains(frameProgress);
             // A correlated pair can exceed full scale even if each source is
             // valid. Use a smooth shared scale rather than flattening peaks.
             var scale = _activeProtectMix ? 1d / Math.Max(1d, gains.Outgoing + gains.Incoming) : 1d;
@@ -402,6 +442,9 @@ public sealed class TransitionSampleProvider : ISampleProvider, IDisposable
         var retired = previous.Owner;
         _current = next;
         _next = null;
+        ForgetPairPlan();
+        _activeSmart = null;
+        _preserveBoundary = false;
         Retire(_originalNext?.Owner);
         _originalNext = null;
         _queueRevision++;
@@ -432,7 +475,7 @@ public sealed class TransitionSampleProvider : ISampleProvider, IDisposable
         ? 0
         : Align(
             Math.Min(
-                _crossfadeSamples,
+                EffectiveCrossfadeSamples,
                 Math.Min(_current.EndSamples, Remaining(_next))),
             WaveFormat.Channels);
     private static int Align(int value, int channels) => value - (value % channels);

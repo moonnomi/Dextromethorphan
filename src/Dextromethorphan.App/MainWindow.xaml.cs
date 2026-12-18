@@ -53,7 +53,7 @@ public partial class MainWindow : Window
     private readonly ArtworkPropertyUpdateBatcher _artworkUpdates;
     private readonly IMetadataMatchService _metadataMatcher;
     private readonly WindowPlacementService _windowPlacement;
-    private readonly NavigationViewStateStore _viewStates = new();
+    private NavigationViewStateStore _viewStates => ViewModel.ActiveBrowserTab.Scroll;
     private readonly Dictionary<RadioButton, int> _topTabAnimationVersions = [];
     private bool _scrollRestorePending;
     private bool _restoringScrollState;
@@ -352,6 +352,7 @@ public partial class MainWindow : Window
             item.Command = (item.Tag as string) switch
             {
                 "Open" => ViewModel.SelectGroupCommand,
+                "NewTab" => ViewModel.NewBrowserTabCommand,
                 "Play" => ViewModel.PlayGroupCommand,
                 "Next" => ViewModel.PlayGroupNextCommand,
                 "Enqueue" => ViewModel.AddGroupToQueueCommand,
@@ -676,6 +677,8 @@ public partial class MainWindow : Window
 
     private void ViewModelOnPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
+        if (e.PropertyName == nameof(MainViewModel.ActiveBrowserTab)) LibraryBrowserStrip.FocusActiveHeader();
+        if (e.PropertyName is nameof(MainViewModel.IsBrowserTabLoading) or nameof(MainViewModel.BrowserTabLoadFailed)) UpdateBrowserTabLoading();
         if (e.PropertyName == nameof(MainViewModel.CurrentArtworkPath))
             ViewModel.RefreshAmbience();
         // The seek thumb is intentionally previewed locally while the user
@@ -1130,7 +1133,7 @@ public partial class MainWindow : Window
 
     private void ScheduleScrollStateRestore()
     {
-        if (!IsLoaded) return;
+        if (!IsLoaded || ViewModel.IsBrowserTabLoading) return;
         _restoringScrollState = true;
         if (_scrollRestorePending) return;
         _scrollRestorePending = true;
@@ -1209,6 +1212,7 @@ public partial class MainWindow : Window
     {
         if (_pendingScrollReapplication is not null)
             CompositionTarget.Rendering -= _pendingScrollReapplication;
+        var browserTab = ViewModel.ActiveBrowserTab;
         EventHandler? handler = null;
         handler = (_, _) =>
         {
@@ -1217,7 +1221,7 @@ public partial class MainWindow : Window
                 _pendingScrollReapplication = null;
             var isGallery = ReferenceEquals(list, GalleryList);
             var visibleKey = isGallery ? ViewModel.PrimaryViewStateKey : ViewModel.ContentViewStateKey;
-            if (!list.IsVisible
+            if (!list.IsVisible || !ReferenceEquals(browserTab, ViewModel.ActiveBrowserTab)
                 || !stateKey.Equals(visibleKey, StringComparison.Ordinal)
                 || _lastInteraction != interactionAtSchedule
                 || list.IsMouseCaptureWithin)
@@ -2649,6 +2653,7 @@ public partial class MainWindow : Window
 
     private async void Window_PreviewKeyDown(object sender, KeyEventArgs e)
     {
+        if (TryHandleMiniPlayerKey(e) || TryHandleBrowserTabKey(e)) return;
         var pressedKey = e.Key == Key.System ? e.SystemKey : e.Key;
         if (pressedKey == Key.F11
             || pressedKey == Key.Escape && _isFullScreen)
@@ -2721,6 +2726,7 @@ public partial class MainWindow : Window
     private void Window_PreviewMouseDown(object sender, MouseButtonEventArgs e)
     {
         _lastInteraction = DateTimeOffset.UtcNow;
+        if (TryOpenBrowserLink(e)) return;
         var handled = e.ChangedButton switch
         {
             MouseButton.XButton1 => ViewModel.NavigateBack(),

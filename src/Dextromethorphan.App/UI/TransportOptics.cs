@@ -5,6 +5,7 @@ using System.Windows.Media;
 using System.Windows.Media.Effects;
 using System.Windows.Media.Imaging;
 using System.Windows.Media.Media3D;
+using Dextromethorphan.Core.Models;
 
 namespace Dextromethorphan.App.UI;
 
@@ -31,6 +32,17 @@ public sealed class TransportOptics : FrameworkElement
         nameof(CornerRadius), typeof(double), typeof(TransportOptics),
         new PropertyMetadata(19d, (d, _) => ((TransportOptics)d).ConfigureShader()),
         static v => (double)v >= 0 && double.IsFinite((double)v));
+    public static readonly DependencyProperty RefractionStrengthProperty = DependencyProperty.Register(
+        nameof(RefractionStrength), typeof(double), typeof(TransportOptics),
+        new PropertyMetadata(AppSettings.DefaultGlassRefraction, OnTuningChanged),
+        static v => double.IsFinite((double)v) && (double)v is >= 0 and <= 2.5);
+    public static readonly DependencyProperty TintDensityProperty = DependencyProperty.Register(
+        nameof(TintDensity), typeof(double), typeof(TransportOptics),
+        new PropertyMetadata(AppSettings.DefaultGlassTint, OnTuningChanged),
+        static v => double.IsFinite((double)v) && (double)v is >= 0 and <= 1);
+    public static readonly DependencyProperty NavigationLensProperty = DependencyProperty.Register(
+        nameof(NavigationLens), typeof(bool), typeof(TransportOptics), new PropertyMetadata(false, OnTuningChanged));
+    private static void OnTuningChanged(DependencyObject d, DependencyPropertyChangedEventArgs _) => ((TransportOptics)d).ConfigureShader();
     private static readonly DependencyPropertyKey IsActivePropertyKey = DependencyProperty.RegisterReadOnly(
         nameof(IsActive), typeof(bool), typeof(TransportOptics), new PropertyMetadata(false));
     public static readonly DependencyProperty IsActiveProperty = IsActivePropertyKey.DependencyProperty;
@@ -44,7 +56,6 @@ public sealed class TransportOptics : FrameworkElement
     private DpiScale _dpi;
     private bool _watchingLayout;
     private bool _softwareForTesting;
-    private double _strength = 1;
     private int _tuning = 1;
     private double _contrastRange;
 
@@ -90,6 +101,21 @@ public sealed class TransportOptics : FrameworkElement
         get => (double)GetValue(CornerRadiusProperty);
         set => SetValue(CornerRadiusProperty, value);
     }
+    public double RefractionStrength
+    {
+        get => (double)GetValue(RefractionStrengthProperty);
+        set => SetValue(RefractionStrengthProperty, value);
+    }
+    public double TintDensity
+    {
+        get => (double)GetValue(TintDensityProperty);
+        set => SetValue(TintDensityProperty, value);
+    }
+    public bool NavigationLens
+    {
+        get => (bool)GetValue(NavigationLensProperty);
+        set => SetValue(NavigationLensProperty, value);
+    }
     public bool IsActive => (bool)GetValue(IsActiveProperty);
     internal bool HasBackdrop => _liveBrush is not null;
     internal int RegistrationCount { get; private set; }
@@ -109,8 +135,7 @@ public sealed class TransportOptics : FrameworkElement
     {
         if (!double.IsFinite(strength) || strength < 0 || strength > 2.5)
             throw new ArgumentOutOfRangeException(nameof(strength));
-        _strength = strength;
-        ConfigureShader();
+        SetCurrentValue(RefractionStrengthProperty, strength);
     }
     internal void SetTuningForTesting(int preset)
     {
@@ -145,6 +170,20 @@ public sealed class TransportOptics : FrameworkElement
         else _ = Dispatcher.InvokeAsync(RefreshPolicy);
     }
 
+    // The rail may query this while its moving proxy is still collapsed. That
+    // keeps the real native selection visible if no optical surface can run.
+    internal bool MayRefract
+    {
+        get
+        {
+            if (!IsEnabled || Profile is null) return false;
+            var target = PresentationSource.FromVisual(this)?.CompositionTarget as HwndTarget;
+            return _softwareForTesting || CanUseHardware(RenderCapability.Tier >> 16,
+                RenderCapability.IsPixelShaderVersionSupported(2, 0), RenderOptions.ProcessRenderMode == RenderMode.SoftwareOnly
+                                                                     || target?.RenderMode == RenderMode.SoftwareOnly);
+        }
+    }
+
     private void RefreshPolicy()
     {
         var size = RenderSize;
@@ -156,16 +195,12 @@ public sealed class TransportOptics : FrameworkElement
             StopTracking();
             return;
         }
-        var target = PresentationSource.FromVisual(this)?.CompositionTarget as HwndTarget;
-        var software = RenderOptions.ProcessRenderMode == RenderMode.SoftwareOnly
-                       || target?.RenderMode == RenderMode.SoftwareOnly;
-        if (!_softwareForTesting && !CanUseHardware(RenderCapability.Tier >> 16,
-                RenderCapability.IsPixelShaderVersionSupported(2, 0), software))
+        if (!MayRefract)
         {
             StopTracking();
             return;
         }
-        _lens ??= OpticalEffect.Create(_softwareForTesting);
+        _lens ??= OpticalEffect.Create(_softwareForTesting, NavigationLens);
         if (_lens is null)
         {
             StopTracking();
@@ -225,7 +260,9 @@ public sealed class TransportOptics : FrameworkElement
     private void ConfigureShader()
     {
         if (_lens is null || _registeredProfile is not { } profile || _registration is not { } plan) return;
-        _lens.SetOptics(plan.Lens, _dpi, CornerRadius, profile.Matte, _contrastRange, Tunings[_tuning], _strength);
+        var accent = TryFindResource(GlassMaterials.MaterialAccent) is SolidColorBrush ink ? ink.Color : profile.Matte;
+        _lens.SetOptics(plan.Lens, _dpi, CornerRadius, profile.Matte, _contrastRange, Tunings[_tuning],
+            RefractionStrength, TintDensity, NavigationLens, accent);
     }
     private void ClearRegistration()
     {
@@ -294,7 +331,9 @@ public sealed class TransportOptics : FrameworkElement
     {
         private static readonly Lazy<PixelShader?> Hardware = new(() => Load(ShaderRenderMode.HardwareOnly));
         private static readonly Lazy<PixelShader?> Software = new(() => Load(ShaderRenderMode.SoftwareOnly));
-        private static readonly Lazy<ImageBrush> Field = new(SlabField.Create);
+        private static readonly Lazy<ImageBrush> Field = new(() => SlabField.Create(false));
+        private static readonly Lazy<ImageBrush> RailField = new(() => SlabField.Create(true));
+        private bool _navigationField;
         private static readonly DependencyProperty InputProperty =
             RegisterPixelShaderSamplerProperty("Input", typeof(OpticalEffect), 0, SamplingMode.Bilinear);
         private static readonly DependencyProperty FieldProperty =
@@ -309,10 +348,11 @@ public sealed class TransportOptics : FrameworkElement
             DependencyProperty.Register(name, typeof(Point4D), typeof(OpticalEffect),
                 new UIPropertyMetadata(new Point4D(), PixelShaderConstantCallback(register)));
 
-        private OpticalEffect(PixelShader shader)
+        private OpticalEffect(PixelShader shader, bool navigation)
         {
             PixelShader = shader;
-            SetValue(FieldProperty, Field.Value);
+            _navigationField = navigation;
+            SetValue(FieldProperty, (navigation ? RailField : Field).Value);
             UpdateShaderValue(InputProperty);
             UpdateShaderValue(FieldProperty);
             UpdateShaderValue(GeometryProperty);
@@ -322,9 +362,9 @@ public sealed class TransportOptics : FrameworkElement
             UpdateShaderValue(FrostProperty);
             UpdateShaderValue(GuardProperty);
         }
-        protected override Freezable CreateInstanceCore() => new OpticalEffect(PixelShader);
-        internal static OpticalEffect? Create(bool software) =>
-            (software ? Software : Hardware).Value is { } shader ? new OpticalEffect(shader) : null;
+        protected override Freezable CreateInstanceCore() => new OpticalEffect(PixelShader, _navigationField);
+        internal static OpticalEffect? Create(bool software, bool navigation) =>
+            (software ? Software : Hardware).Value is { } shader ? new OpticalEffect(shader, navigation) : null;
 
         private static PixelShader? Load(ShaderRenderMode mode)
         {
@@ -364,8 +404,13 @@ public sealed class TransportOptics : FrameworkElement
         }
 
         internal void SetOptics(Size size, DpiScale dpi, double radius, Color matte,
-            double contrastRange, Tuning tuning, double strength)
+            double contrastRange, Tuning tuning, double strength, double tintDensity, bool navigation, Color accent)
         {
+            if (_navigationField != navigation)
+            {
+                _navigationField = navigation;
+                SetValue(FieldProperty, (navigation ? RailField : Field).Value);
+            }
             var w = size.Width;
             var h = size.Height;
             var scale = Math.Min(w / SlabField.Width, h / SlabField.Height);
@@ -373,12 +418,33 @@ public sealed class TransportOptics : FrameworkElement
             SetValue(GeometryProperty, new Point4D(w * .5, h * .5, Math.Clamp(radius, .6, Math.Min(w, h) * .5),
                 (dpi.DpiScaleX + dpi.DpiScaleY) * .5));
             SetValue(RayProperty, new Point4D(gain / w, gain / h, 2 / (SlabField.Width * scale), .24));
+            if (navigation)
+            {
+                // A registered crop of a known, bounded rail (not an arbitrary white album
+                // cover). The moving plate includes the real row ink. Resolve it directly:
+                // no low-pass halo, no separated RGB glyph, no dark transport text guard.
+                // Full-strength polychromatic artwork still uses the protected path below.
+                var dye = .025 + .265 * tintDensity;
+                double Dye(byte m, byte a) => ((.30 * m + .70 * a) / 255d) * dye;
+                SetValue(FloorProperty, new Point4D(Dye(matte.R, accent.R), Dye(matte.G, accent.G), Dye(matte.B, accent.B), 1 - dye));
+                SetValue(FinishProperty, new Point4D(0, 0, .40, LightMatte(matte) ? .34 : .86));
+                SetValue(FrostProperty, new Point4D(0, 0, 0, 1));
+                double hx = .75 / (dpi.DpiScaleX * w), hy = .75 / (dpi.DpiScaleY * h);
+                SetValue(GuardProperty, new Point4D(hx, hy, 1 - hx, 1 - hy));
+                return;
+            }
             // One dye density, including the lip. The rolloff only depends on sampled
             // brightness, not where the pixel lies on the lens. Its tail preserves
             // real differences between highlights/shadows instead of clipping to gray.
             bool light = LightMatte(matte);
             double pole = light ? 1 : 0, sign = light ? -1 : 1;
-            double t = contrastRange < 0 ? 0 : tuning.Transmission;
+            const double normal = AppSettings.DefaultGlassTint;
+            // Default exactly preserves the original dock calibration. The same bounded
+            // contrast calculation below applies at both extremes of the density slider.
+            double transmission = tintDensity <= normal
+                ? tuning.Transmission + (.78 - tuning.Transmission) * (1 - tintDensity / normal)
+                : tuning.Transmission + (.12 - tuning.Transmission) * ((tintDensity - normal) / (1 - normal));
+            double t = contrastRange < 0 ? 0 : transmission;
             double Base(byte c) => (c / 255d * (1 - t) - pole) * sign;
             double extreme = light ? 0 : t;
             double r = Base(matte.R) + extreme, g = Base(matte.G) + extreme, b = Base(matte.B) + extreme;
@@ -401,7 +467,7 @@ public sealed class TransportOptics : FrameworkElement
     }
 
     /// <summary>
-    /// Geometry, not artwork. One immutable ~207 KiB map evaluates the approved study's
+    /// Geometry, not artwork. Each immutable ~207 KiB field evaluates the appropriate slab's
     /// continuous ray equations once per process, so both hardware and the WPF test rasterizer
     /// run exactly the same ps_2_0 fragment shader. It is independent of the window, album,
     /// theme, controls, scrolling and time. No window or video pixels ever enter this map.
@@ -410,7 +476,7 @@ public sealed class TransportOptics : FrameworkElement
     {
         internal const int Width = 296, Height = 179, Range = 96;
 
-        internal static ImageBrush Create()
+        internal static ImageBrush Create(bool navigation)
         {
             static double Smooth(double a, double b, double x)
             {
@@ -441,6 +507,16 @@ public sealed class TransportOptics : FrameworkElement
                               - (91 - 26.5 * Smooth(.15, .97, nx)) * b
                               - (py + 22.5) * .52 * Math.Pow(s, .83) * Square(1 - b) * Square(1 - t)
                               - 2.8 * left * Math.Exp(-Square((bottom - 16.5) / 6.2));
+                    if (navigation)
+                    {
+                        // A 35-DIP reading lens cannot inherit a 94-DIP dock's steep
+                        // depth: at a half-row crossing that fold throws entire letters
+                        // out of sight. A thinner, slightly tilted face keeps the stem
+                        // recognizable while the rim shears it across the boundary.
+                        // At 100%, about 4 DIP vertically and ~2.5 DIP of lateral tilt.
+                        dx = .85 * dx + 13 * (Math.Sqrt(t) - Math.Sqrt(b)) * (1 - .45 * s);
+                        dy = .24 * dy - 3.75 * ny * (1 - Math.Max(t, b)) * (1 - .32 * s);
+                    }
                     double bevel = Math.Clamp(Math.Max(t, Math.Max(b, s)) * 1.06, 0, 1);
                     // Keep the original focus transition. Bevel controls footprint
                     // and ray sharpness only; it must not control the body tint.

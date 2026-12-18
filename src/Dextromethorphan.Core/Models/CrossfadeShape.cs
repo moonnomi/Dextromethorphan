@@ -1,11 +1,18 @@
 namespace Dextromethorphan.Core.Models;
 
+// A non-null return mode means Smart Fade is selected. Keeping the previous
+// mode here lets the switch restore it after an application restart as well.
+public enum SmartFadeReturnMode { Gapless, FixedCrossfade, DynamicCrossfade }
+
 public enum CrossfadeCurve { EqualPower, Linear, Smoothstep, Custom }
 
 /// <summary>Immutable envelope settings shared by audio rendering and its preview.</summary>
 public sealed record CrossfadeShape
 {
     public bool DynamicEnabled { get; init; }
+    public SmartFadeReturnMode? BeforeSmartFade { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool SmartFadeEnabled => BeforeSmartFade is { } mode && Enum.IsDefined(mode);
     public bool SkipTrailingSilence { get; init; }
     public CrossfadeCurve Curve { get; init; } = CrossfadeCurve.EqualPower;
     public double IncomingPower { get; init; } = 1;
@@ -13,6 +20,8 @@ public sealed record CrossfadeShape
 
     public CrossfadeShape Normalize() => this with
     {
+        BeforeSmartFade = SmartFadeEnabled ? BeforeSmartFade : null,
+        DynamicEnabled = !SmartFadeEnabled && DynamicEnabled,
         Curve = Enum.IsDefined(Curve) ? Curve : CrossfadeCurve.EqualPower,
         IncomingPower = double.IsFinite(IncomingPower) ? Math.Clamp(IncomingPower, .25, 4) : 1,
         OutgoingPower = double.IsFinite(OutgoingPower) ? Math.Clamp(OutgoingPower, .25, 4) : 1

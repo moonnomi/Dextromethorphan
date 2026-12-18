@@ -45,7 +45,7 @@ internal sealed class BoundaryEnvelopeAnalyzer
         finally { _worker.Release(); }
     }
 
-    public async Task<DynamicCrossfadePlan> AnalyzeAsync(Track outgoing, Track incoming, double maximum, CancellationToken token, bool trimSilence = false, bool adaptive = true)
+    public async Task<DynamicCrossfadePlan> AnalyzeAsync(Track outgoing, Track incoming, double maximum, CancellationToken token, bool trimSilence = false, bool adaptive = true, bool smartFade = false)
     {
         await _worker.WaitAsync(token).ConfigureAwait(false);
         try
@@ -53,6 +53,8 @@ internal sealed class BoundaryEnvelopeAnalyzer
             return await Task.Run(() =>
             {
                 var boundary = Read(outgoing, token);
+                if (smartFade)
+                    return SmartFadePlanner.Plan(boundary, Read(incoming, token), maximum, trimSilence);
                 var trim = trimSilence ? DynamicCrossfadePlanner.TrailingSilenceSeconds(boundary) : 0;
                 if (!adaptive)
                     return new DynamicCrossfadePlan(maximum, "Regular transition with trailing-silence detection", trim);

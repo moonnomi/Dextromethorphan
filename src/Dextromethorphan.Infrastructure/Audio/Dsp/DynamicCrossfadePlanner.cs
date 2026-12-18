@@ -12,7 +12,11 @@ public sealed record DynamicCrossfadePlan(
     double Seconds,
     string Reason,
     double TrimTrailingSeconds = 0,
-    double SkipLeadingSeconds = 0);
+    double SkipLeadingSeconds = 0)
+{
+    // Absent for every regular and legacy Dynamic transition.
+    internal SmartFadeEnvelope? SmartEnvelope { get; init; }
+}
 
 /// <summary>Conservative waveform-boundary heuristic; it does not infer beats or musical phrases.</summary>
 public static class DynamicCrossfadePlanner

@@ -35,6 +35,11 @@ public static class LibraryRailDrag
 
     public static readonly DependencyProperty IsDropTargetProperty = IsDropTargetPropertyKey.DependencyProperty;
 
+    private static readonly DependencyPropertyKey IsLensInFlightPropertyKey = DependencyProperty.RegisterAttachedReadOnly(
+        "IsLensInFlight", typeof(bool), typeof(LibraryRailDrag), new FrameworkPropertyMetadata(false, FrameworkPropertyMetadataOptions.Inherits));
+    public static readonly DependencyProperty IsLensInFlightProperty = IsLensInFlightPropertyKey.DependencyProperty;
+    public static bool GetIsLensInFlight(DependencyObject element) => (bool)element.GetValue(IsLensInFlightProperty);
+
     private static readonly DependencyProperty ControllerProperty = DependencyProperty.RegisterAttached(
         "Controller", typeof(Controller), typeof(LibraryRailDrag), new PropertyMetadata(null));
 
@@ -102,7 +107,8 @@ public static class LibraryRailDrag
 
         internal bool IsDragging => _dragging;
 
-        private bool CanFloat => MotionPolicy.IsEnabled(GetAnimationsEnabled(_rail)) && !SystemParameters.HighContrast;
+        private bool CanFloat => MotionPolicy.IsEnabled(GetAnimationsEnabled(_rail)) && !SystemParameters.HighContrast
+                                 && (GetDragOptics(_lens)?.MayRefract ?? true);
 
         private void OnMouseDown(object sender, MouseButtonEventArgs e)
         {
@@ -298,6 +304,7 @@ public static class LibraryRailDrag
         private void ShowLens(RadioButton source)
         {
             _suppressedSource = source;
+            _rail.SetValue(IsLensInFlightPropertyKey, true);
             source.SetValue(SelectionSuppressedPropertyKey, true);
             _lens.Width = _origin.Width;
             _lens.Height = _origin.Height;
@@ -353,6 +360,7 @@ public static class LibraryRailDrag
             if (_suppressedSource is null && _suppressedDestination is null) return;
             _snapVersion++;
             _lens.Visibility = Visibility.Collapsed;
+            _rail.ClearValue(IsLensInFlightPropertyKey);
             _snapClock?.Controller?.Remove();
             _snapClock = null;
             _suppressedSource?.ClearValue(SelectionSuppressedPropertyKey);

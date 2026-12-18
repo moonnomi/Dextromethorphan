@@ -1,0 +1,96 @@
+<UserControl x:Class="Dextromethorphan.App.UI.Views.BrowserTabStrip"
+             SizeChanged="Strip_SizeChanged"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             Focusable="False" HorizontalContentAlignment="Left" UseLayoutRounding="True"
+             AutomationProperties.Name="Library tabs">
+    <Grid MaxHeight="36" HorizontalAlignment="Left">
+        <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="Auto"/>
+            <ColumnDefinition Width="*"/>
+            <ColumnDefinition Width="Auto"/>
+            <ColumnDefinition Width="Auto"/>
+        </Grid.ColumnDefinitions>
+        <StackPanel Grid.Column="0" Orientation="Horizontal" Margin="0,0,5,0" VerticalAlignment="Center">
+            <Button Style="{DynamicResource IconButton}" Width="27" Height="30" Padding="0" FontSize="12" Content="&#xE72B;"
+                    ToolTip="Back in this tab (Alt+Left)" AutomationProperties.Name="Back in this tab" AutomationProperties.AutomationId="BrowserBackButton"
+                    IsEnabled="{Binding CanGoBackInTab}" Click="Back_Click"/>
+            <Button Style="{DynamicResource IconButton}" Width="27" Height="30" Padding="0" FontSize="12" Content="&#xE72A;"
+                    ToolTip="Forward in this tab (Alt+Right)" AutomationProperties.Name="Forward in this tab" AutomationProperties.AutomationId="BrowserForwardButton"
+                    IsEnabled="{Binding CanGoForwardInTab}" Click="Forward_Click"/>
+        </StackPanel>
+        <ScrollViewer x:Name="StripScroll" Grid.Column="1" HorizontalScrollBarVisibility="Hidden" VerticalScrollBarVisibility="Disabled"
+                      Focusable="False" PreviewMouseWheel="Strip_MouseWheel" PanningMode="HorizontalOnly">
+            <ItemsControl x:Name="Headers" ItemsSource="{Binding BrowserTabs}" Focusable="False" KeyboardNavigation.TabNavigation="Continue">
+                <ItemsControl.ItemsPanel><ItemsPanelTemplate><StackPanel Orientation="Horizontal"/></ItemsPanelTemplate></ItemsControl.ItemsPanel>
+                <ItemsControl.ItemTemplate>
+                    <DataTemplate>
+                        <Border x:Name="TabSurface" Margin="0,0,4,0" Width="{Binding HeaderWidth, RelativeSource={RelativeSource AncestorType=UserControl}}" Height="34" CornerRadius="8"
+                                BorderThickness="1" BorderBrush="Transparent" Background="Transparent"
+                                PreviewMouseDown="Header_PreviewMouseDown">
+                            <Grid>
+                                <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="30"/></Grid.ColumnDefinitions>
+                                <RadioButton x:Name="Header" GroupName="LibraryBrowserHeaders"
+                                    AutomationProperties.Name="{Binding Title, StringFormat=Switch to {0}}"
+                                    AutomationProperties.HelpText="Switch library tab. Control+Tab cycles through open tabs."
+                                    Command="{Binding DataContext.ActivateBrowserTabCommand, RelativeSource={RelativeSource AncestorType=ItemsControl}}"
+                                    CommandParameter="{Binding}" IsChecked="{Binding IsActive, Mode=OneWay}" ToolTip="{Binding Title}"
+                                    Foreground="{DynamicResource TextMutedBrush}" Padding="9,0,3,0">
+                                    <RadioButton.Template>
+                                        <ControlTemplate TargetType="RadioButton">
+                                            <Border Background="Transparent" Padding="{TemplateBinding Padding}" CornerRadius="6">
+                                                <Grid VerticalAlignment="Center">
+                                                    <Grid.ColumnDefinitions><ColumnDefinition Width="19"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                                                    <TextBlock x:Name="ScopeGlyph" FontFamily="Segoe Fluent Icons" Text="{Binding Glyph}" FontSize="13"
+                                                               VerticalAlignment="Center" Foreground="{TemplateBinding Foreground}"/>
+                                                    <TextBlock Grid.Column="1" Text="{Binding Title}" Foreground="{TemplateBinding Foreground}"
+                                                               FontSize="12" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
+                                                </Grid>
+                                            </Border>
+                                            <ControlTemplate.Triggers>
+                                                <Trigger Property="IsChecked" Value="True">
+                                                    <Setter TargetName="ScopeGlyph" Property="Foreground" Value="{DynamicResource AccentBrush}"/>
+                                                    <Setter Property="Foreground" Value="{DynamicResource TextBrush}"/>
+                                                    <Setter Property="FontWeight" Value="SemiBold"/>
+                                                </Trigger>
+                                            </ControlTemplate.Triggers>
+                                        </ControlTemplate>
+                                    </RadioButton.Template>
+                                    <RadioButton.ContextMenu>
+                                        <ContextMenu>
+                                            <MenuItem Header="Duplicate tab" Click="DuplicateTab_Click"/>
+                                            <MenuItem Header="Close tab" Click="CloseTab_Click"/>
+                                        </ContextMenu>
+                                    </RadioButton.ContextMenu>
+                                </RadioButton>
+                                <Button Grid.Column="1" Style="{DynamicResource IconButton}" Width="26" Height="26" Padding="0" FontSize="10"
+                                    HorizontalAlignment="Center" VerticalAlignment="Center" Content="&#xE8BB;" ToolTip="Close tab (Ctrl+W)"
+                                    AutomationProperties.Name="{Binding Title, StringFormat=Close {0} tab}"
+                                    Command="{Binding DataContext.CloseBrowserTabCommand, RelativeSource={RelativeSource AncestorType=ItemsControl}}"
+                                    CommandParameter="{Binding}" Click="CloseHeader_Click"/>
+                            </Grid>
+                        </Border>
+                        <DataTemplate.Triggers>
+                            <Trigger SourceName="TabSurface" Property="IsMouseOver" Value="True">
+                                <Setter TargetName="TabSurface" Property="Background" Value="{DynamicResource SurfaceRaisedBrush}"/>
+                            </Trigger>
+                            <DataTrigger Binding="{Binding IsActive}" Value="True">
+                                <Setter TargetName="TabSurface" Property="Background" Value="{DynamicResource FieldGlassBrush}"/>
+                                <Setter TargetName="TabSurface" Property="BorderBrush" Value="{DynamicResource FieldGlassRimBrush}"/>
+                            </DataTrigger>
+                            <Trigger SourceName="Header" Property="IsKeyboardFocused" Value="True">
+                                <Setter TargetName="TabSurface" Property="BorderBrush" Value="{DynamicResource AccentBrush}"/>
+                            </Trigger>
+                        </DataTemplate.Triggers>
+                    </DataTemplate>
+                </ItemsControl.ItemTemplate>
+            </ItemsControl>
+        </ScrollViewer>
+        <Button x:Name="NewTab" Grid.Column="2" Style="{DynamicResource IconButton}" Width="32" Height="32" Padding="0"
+                Content="&#xE710;" FontSize="14" ToolTip="New library tab (Ctrl+T)" AutomationProperties.Name="New library tab"
+                AutomationProperties.AutomationId="BrowserNewTabButton" AutomationProperties.HelpText="Open a new Albums tab. Control-click or middle-click a library view or collection to open it in a separate tab." Command="{Binding NewBrowserTabCommand}"/>
+        <Button x:Name="AllTabs" Grid.Column="3" Style="{DynamicResource IconButton}" Width="27" Height="32" Padding="0"
+                Content="&#xE70D;" FontSize="11" ToolTip="List open tabs" AutomationProperties.Name="List open tabs"
+                AutomationProperties.AutomationId="BrowserTabListButton" Click="AllTabs_Click"/>
+    </Grid>
+</UserControl>

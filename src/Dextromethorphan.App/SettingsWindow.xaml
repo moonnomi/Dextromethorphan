@@ -177,11 +177,14 @@
                     <Border Style="{StaticResource Card}" Padding="18" Margin="0,0,0,12">
                         <StackPanel>
                             <TextBlock Text="Transitions" FontWeight="SemiBold"/>
-                            <ComboBox ItemsSource="{Binding SettingsWorkspace.TransitionChoices}" SelectedValue="{Binding SettingsWorkspace.SelectedTransition}" SelectedValuePath="Value" DisplayMemberPath="Label" Margin="0,8,0,0" AutomationProperties.Name="Track transition"/>
+                            <CheckBox Content="Smart Fade" IsChecked="{Binding SettingsWorkspace.SmartFadeEnabled}" Margin="0,12,0,0" AutomationProperties.Name="Smart Fade" AutomationProperties.HelpText="Use independent fades for the current ending and next intro. Switch off to restore the regular transition below."/>
+                            <TextBlock Text="Regular transition (when Smart Fade is off)" Foreground="{DynamicResource TextMutedBrush}" FontSize="10" Margin="0,10,0,0"/>
+                            <ComboBox ItemsSource="{Binding SettingsWorkspace.TransitionChoices}" SelectedValue="{Binding SettingsWorkspace.SelectedTransition}" IsEnabled="{Binding SettingsWorkspace.CanChooseRegularTransition}" SelectedValuePath="Value" DisplayMemberPath="Label" Margin="0,8,0,0" AutomationProperties.Name="Track transition"/>
                             <TextBlock Text="{Binding SettingsWorkspace.TransitionSummary}" TextWrapping="Wrap" Foreground="{DynamicResource AccentBrush}" Margin="0,8,0,0"/>
                             <CheckBox Content="Skip trailing silence between tracks" IsChecked="{Binding SettingsWorkspace.SkipTrailingSilence}" Margin="0,10,0,0"/>
-                            <TextBlock Text="Works with Gapless or Crossfade for local PCM files at normal speed. Skips only sustained near-silence at the end, keeping a short safety margin. Files are not changed. Leading silence and the final track in the queue are preserved." TextWrapping="Wrap" Foreground="{DynamicResource TextMutedBrush}" Margin="0,6,0,0"/>
-                            <TextBlock Text="Let the current track end naturally to hear the overlap. Next skips immediately. Dynamic analysis requires local PCM at exactly 1× speed and zero pitch shift. A per-output duration may override the default." TextWrapping="Wrap" Foreground="{DynamicResource TextMutedBrush}" Margin="0,6,0,0"/>
+                            <TextBlock Text="Works with Gapless or Crossfade for local PCM files at normal speed. Skips only sustained near-silence at the end, keeping a short safety margin. Files are not changed. The final track in the queue is preserved." TextWrapping="Wrap" Foreground="{DynamicResource TextMutedBrush}" Margin="0,6,0,0"/>
+                            <TextBlock Text="Let the current track end naturally to hear the overlap. Next skips immediately. Smart Fade keeps consecutive album tracks and repeats gapless; it can cue past confirmed digital silence in an intro. Smart and Dynamic analysis both require local PCM at normal speed and pitch. A per-output duration may override the default." TextWrapping="Wrap" Foreground="{DynamicResource TextMutedBrush}" Margin="0,6,0,0"/>
+                            <TextBlock Text="Fixed / fallback gain curve" Foreground="{DynamicResource TextMutedBrush}" FontSize="10" Margin="0,12,0,0"/>
                             <ComboBox ItemsSource="{Binding SettingsWorkspace.CrossfadeCurves}" SelectedItem="{Binding SettingsWorkspace.CrossfadeCurve}" Margin="0,12,0,0" AutomationProperties.Name="Crossfade curve"/>
                             <ui:CrossfadeGraph Height="205" Margin="0,14,0,0" Shape="{Binding SettingsWorkspace.CrossfadeShape}" Seconds="{Binding SettingsWorkspace.CrossfadeSeconds}" Accent="{DynamicResource AccentBrush}" Foreground="{DynamicResource TextBrush}" AutomationProperties.Name="Crossfade gain preview: solid outgoing, dashed incoming"/>
                             <Grid Margin="0,8,0,0">
@@ -474,6 +477,31 @@
                             <TextBlock Text="Interface font" Foreground="{DynamicResource TextMutedBrush}" FontSize="10" Margin="0,12,0,0"/><ComboBox ItemsSource="{Binding SettingsWorkspace.FontFamilies}" SelectedItem="{Binding SettingsWorkspace.FontFamily}" IsEditable="True" IsTextSearchEnabled="True" MaxDropDownHeight="300" Margin="0,5,0,0" AutomationProperties.Name="Interface font family"/>
                             <TextBlock Text="Interface font size" Foreground="{DynamicResource TextMutedBrush}" FontSize="10" Margin="0,14,0,0"/><Slider Minimum="11" Maximum="20" SmallChange="0.5" LargeChange="2" TickFrequency="0.5" Value="{Binding SettingsWorkspace.InterfaceFontSize}" AutomationProperties.Name="Interface font size" AutomationProperties.ItemStatus="{Binding SettingsWorkspace.InterfaceFontSize, StringFormat={}{0:0.0} points}"/>
                             <TextBlock Text="Window surface opacity" Foreground="{DynamicResource TextMutedBrush}" FontSize="10" Margin="0,14,0,0"/><Slider Minimum="0.72" Maximum="1" SmallChange="0.02" LargeChange="0.1" TickFrequency="0.02" Value="{Binding SettingsWorkspace.BackgroundOpacity}" AutomationProperties.Name="Window surface opacity" AutomationProperties.ItemStatus="{Binding SettingsWorkspace.BackgroundOpacity, StringFormat={}{0:P0}}"/>
+                        </StackPanel>
+                    </Border>
+                    <Border Style="{StaticResource Card}" Padding="18" Margin="0,12,0,0">
+                        <StackPanel>
+                            <DockPanel LastChildFill="True">
+                                <Button DockPanel.Dock="Right" Content="Reset glass" Click="ResetGlass_Click" Padding="10,3"
+                                        AutomationProperties.Name="Reset glass to defaults" AutomationProperties.AutomationId="ResetGlass"/>
+                                <TextBlock Text="Liquid glass" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                            </DockPanel>
+                            <CheckBox Content="Enable glass on navigation and playback controls" IsChecked="{Binding SettingsWorkspace.GlassEnabled}"
+                                      Margin="0,12,0,0" AutomationProperties.AutomationId="GlassEnabled"/>
+                            <TextBlock Foreground="{DynamicResource TextMutedBrush}" TextWrapping="Wrap" Margin="0,4,0,0" FontSize="11"
+                                       Text="Uses Windows transparency effects when available. Turn it off for a solid surface."/>
+                            <StackPanel IsEnabled="{Binding SettingsWorkspace.GlassEnabled}" Margin="0,14,0,0">
+                                <DockPanel><TextBlock DockPanel.Dock="Right" Text="{Binding SettingsWorkspace.GlassRefraction, StringFormat={}{0:P0}}" Foreground="{DynamicResource TextMutedBrush}"/><TextBlock Text="Refraction strength"/></DockPanel>
+                                <Slider Minimum="0" Maximum="2" SmallChange=".05" LargeChange=".25" TickFrequency=".05" IsSnapToTickEnabled="True"
+                                        Value="{Binding SettingsWorkspace.GlassRefraction}" AutomationProperties.AutomationId="GlassRefraction"
+                                        AutomationProperties.Name="Glass refraction strength" AutomationProperties.ItemStatus="{Binding SettingsWorkspace.GlassRefraction, StringFormat={}{0:P0}}"
+                                        AutomationProperties.HelpText="Zero keeps the backdrop in place. Higher values bend it more at the edges."/>
+                                <DockPanel Margin="0,8,0,0"><TextBlock DockPanel.Dock="Right" Text="{Binding SettingsWorkspace.GlassTint, StringFormat={}{0:P0}}" Foreground="{DynamicResource TextMutedBrush}"/><TextBlock Text="Tint density"/></DockPanel>
+                                <Slider Minimum="0" Maximum="1" SmallChange=".05" LargeChange=".2" TickFrequency=".05" IsSnapToTickEnabled="True"
+                                        Value="{Binding SettingsWorkspace.GlassTint}" AutomationProperties.AutomationId="GlassTint"
+                                        AutomationProperties.Name="Glass tint density" AutomationProperties.ItemStatus="{Binding SettingsWorkspace.GlassTint, StringFormat={}{0:P0}}"
+                                        AutomationProperties.HelpText="Lower values reveal more of the surface below. Higher values add more theme tint."/>
+                            </StackPanel>
                         </StackPanel>
                     </Border>
                     <Border Style="{StaticResource Card}" Padding="18" Margin="0,12,0,0">

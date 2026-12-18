@@ -9,6 +9,12 @@ public sealed class AppSettings
     public string FontFamily { get; set; } = "Segoe UI Variable Text";
     public double FontSize { get; set; } = 14;
     public double BackgroundOpacity { get; set; } = 1;
+    // Additive appearance preferences: older profiles keep the original transport tuning.
+    public const double DefaultGlassRefraction = 1;
+    public const double DefaultGlassTint = .45;
+    public bool GlassEnabled { get; set; } = true;
+    public double GlassRefraction { get; set; } = DefaultGlassRefraction;
+    public double GlassTint { get; set; } = DefaultGlassTint;
     public bool AnimationsEnabled { get; set; } = true;
     public bool VisualizerEnabled { get; set; }
     public bool WaveformSeekBarEnabled { get; set; }

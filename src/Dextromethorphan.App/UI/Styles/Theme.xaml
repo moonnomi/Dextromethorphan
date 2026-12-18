@@ -489,13 +489,30 @@
         <Setter Property="Margin" Value="13,12,2,7"/><Setter Property="FontSize" Value="10"/>
         <Setter Property="FontWeight" Value="SemiBold"/><Setter Property="Foreground" Value="{DynamicResource TextMutedBrush}"/>
     </Style>
-    <!-- One shader for the resting and moving plate. Only visible selected/fading
-         plates register a crop; icons, labels, ticks and focus cues stay native. -->
-    <Style x:Key="RailLensOptics" TargetType="{x:Type ui:TransportOptics}">
+    <!-- Dock, compact transport and navigation listen to the same persisted preferences.
+         System transparency/high contrast still own the optical profile; safe mode wins. -->
+    <Style x:Key="UserGlassOptics" TargetType="{x:Type ui:TransportOptics}">
+        <Setter Property="RefractionStrength" Value="{Binding SettingsWorkspace.GlassRefraction, FallbackValue=1}"/>
+        <Setter Property="TintDensity" Value="{Binding SettingsWorkspace.GlassTint, FallbackValue=.45}"/>
+        <Style.Triggers>
+            <DataTrigger Binding="{Binding SettingsWorkspace.GlassEnabled}" Value="False"><Setter Property="IsEnabled" Value="False"/></DataTrigger>
+            <DataTrigger Binding="{Binding IsSafeMode}" Value="True"><Setter Property="IsEnabled" Value="False"/></DataTrigger>
+        </Style.Triggers>
+    </Style>
+    <Style x:Key="RailLensOptics" TargetType="{x:Type ui:TransportOptics}" BasedOn="{StaticResource UserGlassOptics}">
         <Setter Property="Profile" Value="{DynamicResource TransportOpticalProfile}"/>
         <Setter Property="CornerRadius" Value="17"/>
+        <Setter Property="NavigationLens" Value="True"/>
         <Setter Property="BackdropSource" Value="{Binding RelativeSource={RelativeSource Self}, Path=(ui:LibraryRailDrag.BackdropSource)}"/>
+    </Style>
+    <Style x:Key="RailEngraving" TargetType="{x:Type ui:RailInlay}">
+        <Setter Property="Surface" Value="{DynamicResource SurfaceBrush}"/>
+        <Setter Property="GrooveInk" Value="{DynamicResource TextBrush}"/>
+        <Setter Property="AccentInk" Value="{DynamicResource MaterialAccentBrush}"/>
+        <Setter Property="OpticalProfile" Value="{DynamicResource TransportOpticalProfile}"/>
+        <Setter Property="ShowArtwork" Value="{Binding AmbienceEnabled}"/>
         <Style.Triggers>
+            <DataTrigger Binding="{Binding SettingsWorkspace.GlassEnabled}" Value="False"><Setter Property="IsEnabled" Value="False"/></DataTrigger>
             <DataTrigger Binding="{Binding IsSafeMode}" Value="True"><Setter Property="IsEnabled" Value="False"/></DataTrigger>
         </Style.Triggers>
     </Style>
@@ -506,12 +523,14 @@
         <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="RadioButton">
             <Grid Background="Transparent" ClipToBounds="True" SnapsToDevicePixels="True">
                 <Border x:Name="Tile" CornerRadius="17" Background="Transparent"/>
-                <Border x:Name="Indicator" CornerRadius="17" Background="{DynamicResource ActiveNavGlassBrush}"
+                <Border x:Name="Indicator" CornerRadius="17" Background="{DynamicResource SurfaceHoverBrush}"
                         IsHitTestVisible="False" Opacity="0">
                     <ui:TransportOptics x:Name="RailOptics" Style="{StaticResource RailLensOptics}"/>
                 </Border>
-                <Border x:Name="DropCue" Margin="1" CornerRadius="16" BorderThickness="1"
-                        BorderBrush="{DynamicResource QueueSelectionBorderBrush}" IsHitTestVisible="False" Visibility="Hidden"/>
+                <!-- Target hint for reduced motion / matte only, never a second capsule. -->
+                <Border x:Name="DropCue" Width="3" Height="14" Margin="0,0,5,0" CornerRadius="1.5"
+                        HorizontalAlignment="Right" VerticalAlignment="Center"
+                        Background="{DynamicResource MaterialAccentBrush}" IsHitTestVisible="False" Visibility="Hidden"/>
                 <Grid Margin="4,0"><Grid.ColumnDefinitions><ColumnDefinition Width="34"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
                     <TextBlock x:Name="Glyph" Text="{TemplateBinding Tag}" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="16"
                                Foreground="{TemplateBinding Foreground}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
@@ -543,6 +562,13 @@
                 </Trigger>
                 <Trigger Property="ui:LibraryRailDrag.IsDropTarget" Value="True">
                     <Setter TargetName="DropCue" Property="Visibility" Value="Visible"/>
+                    <Setter Property="Foreground" Value="{DynamicResource TextBrush}"/>
+                </Trigger>
+                <Trigger Property="ui:LibraryRailDrag.IsLensInFlight" Value="True">
+                    <Setter TargetName="Tile" Property="Background" Value="Transparent"/>
+                    <Setter TargetName="DropCue" Property="Visibility" Value="Hidden"/>
+                    <Setter TargetName="Indicator" Property="Visibility" Value="Hidden"/>
+                    <Setter TargetName="ActiveTick" Property="Visibility" Value="Hidden"/>
                     <Setter Property="Foreground" Value="{DynamicResource TextBrush}"/>
                 </Trigger>
                 <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="{StaticResource StateDisabledOpacity}"/></Trigger>

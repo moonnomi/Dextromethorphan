@@ -268,6 +268,8 @@ public sealed class JsonSettingsService(AppPaths paths) : ISettingsService
             0.72,
             1,
             1);
+        settings.GlassRefraction = FiniteClamp(settings.GlassRefraction, 0, 2, AppSettings.DefaultGlassRefraction);
+        settings.GlassTint = FiniteClamp(settings.GlassTint, 0, 1, AppSettings.DefaultGlassTint);
         settings.AlbumTileSize = Math.Clamp(settings.AlbumTileSize, 80, 400);
         settings.QueuePanelWidth = Math.Clamp(settings.QueuePanelWidth, 280, 520);
         if (!Enum.IsDefined(settings.QueuePanelDockSide))
@@ -460,6 +462,9 @@ public sealed class JsonSettingsService(AppPaths paths) : ISettingsService
                 target.FontFamily = defaults.FontFamily;
                 target.FontSize = defaults.FontSize;
                 target.BackgroundOpacity = defaults.BackgroundOpacity;
+                target.GlassEnabled = defaults.GlassEnabled;
+                target.GlassRefraction = defaults.GlassRefraction;
+                target.GlassTint = defaults.GlassTint;
                 target.AnimationsEnabled = defaults.AnimationsEnabled;
                 target.VisualizerEnabled = defaults.VisualizerEnabled;
                 target.WaveformSeekBarEnabled = defaults.WaveformSeekBarEnabled;

@@ -23,7 +23,6 @@ public sealed class WasapiAudioEngine : IAudioEngine
     private readonly BoundaryEnvelopeAnalyzer _boundaryAnalyzer = new();
     private CancellationTokenSource? _boundaryCancellation;
     private CancellationToken _boundaryToken;
-    private double? _dynamicOverlap;
     private string _dynamicStatus = "Dynamic crossfade: off";
     private IWavePlayer? _output;
     private readonly Func<IWavePlayer>? _headlessOutput;
@@ -127,7 +126,7 @@ public sealed class WasapiAudioEngine : IAudioEngine
             var gain = _gain;
             return diagnostics with
             {
-                Reason = diagnostics.Reason + $" · Transition: {_options.TransitionMode}, configured {_options.CrossfadeSeconds:0.##}s, effective {transition?.CrossfadeSeconds ?? 0:0.##}s, next {(ActiveNextTrack is null ? "not queued" : "queued")}, last actual overlap {transition?.LastTransitionOverlapSeconds ?? 0:0.##}s" + (_options.CrossfadeShape.DynamicEnabled || _options.CrossfadeShape.SkipTrailingSilence ? " · " + _dynamicStatus : ""),
+                Reason = diagnostics.Reason + $" · Transition: {_options.TransitionMode}, configured {_options.CrossfadeSeconds:0.##}s, effective {transition?.CrossfadeSeconds ?? 0:0.##}s, next {(ActiveNextTrack is null ? "not queued" : "queued")}, last actual overlap {transition?.LastTransitionOverlapSeconds ?? 0:0.##}s" + (_options.CrossfadeShape.DynamicEnabled || _options.CrossfadeShape.SmartFadeEnabled || _options.CrossfadeShape.SkipTrailingSilence ? " · " + _dynamicStatus : ""),
                 RecoveryAttempts = _recoveryAttempts,
                 LastCallbackMilliseconds =
                     timed?.LastReadMilliseconds ?? 0,
@@ -737,7 +736,6 @@ public sealed class WasapiAudioEngine : IAudioEngine
         _boundaryCancellation?.Dispose();
         _boundaryCancellation = null;
         _boundaryToken = default;
-        _dynamicOverlap = null;
     }
 
     private void StartBoundaryAnalysis(Track incoming)
@@ -745,8 +743,15 @@ public sealed class WasapiAudioEngine : IAudioEngine
         CancelBoundaryAnalysis();
         _transition?.RestoreFullEnding(_options.TransitionMode == TransitionMode.Crossfade ? _options.CrossfadeSeconds : 0);
         var trim = _options.CrossfadeShape.SkipTrailingSilence;
-        var adaptive = _options.CrossfadeShape.DynamicEnabled && _options.TransitionMode == TransitionMode.Crossfade && _options.CrossfadeSeconds > 0;
-        if (!adaptive && !trim) { _dynamicStatus = "Boundary analysis: off"; return; }
+        var crossfading = _options.TransitionMode == TransitionMode.Crossfade && _options.CrossfadeSeconds > 0;
+        var smart = crossfading && _options.CrossfadeShape.SmartFadeEnabled;
+        var adaptive = crossfading && !smart && _options.CrossfadeShape.DynamicEnabled;
+        if (smart && _transition?.PreservesBoundary == true)
+        {
+            _dynamicStatus = "Smart Fade: consecutive album, continuous cue or repeat; original gapless boundary";
+            return;
+        }
+        if (!smart && !adaptive && !trim) { _dynamicStatus = "Boundary analysis: off"; return; }
         if (_transition is not { } pipeline
             || !pipeline.TryGetBoundaryPlanContext(out var outgoing, out var queued, out var revision)
             || outgoing is null
@@ -760,16 +765,18 @@ public sealed class WasapiAudioEngine : IAudioEngine
         _boundaryCancellation.CancelAfter(TimeSpan.FromSeconds(5));
         var token = _boundaryCancellation.Token;
         _boundaryToken = token;
-        _dynamicStatus = "Dynamic demo: analyzing boundaries; regular crossfade remains ready";
-        _ = ApplyBoundaryPlanAsync(outgoing, incoming, pipeline, revision, _options.TransitionMode == TransitionMode.Crossfade ? _options.CrossfadeSeconds : 0, token, trim, adaptive);
+        _dynamicStatus = smart ? "Smart Fade: analyzing both boundaries; configured fixed fade ready"
+            : "Dynamic demo: analyzing boundaries; regular crossfade remains ready";
+        _ = ApplyBoundaryPlanAsync(outgoing, incoming, pipeline, revision, _options.TransitionMode == TransitionMode.Crossfade ? _options.CrossfadeSeconds : 0, token, trim, adaptive, smart);
     }
 
-    private async Task ApplyBoundaryPlanAsync(Track outgoing, Track incoming, TransitionSampleProvider pipeline, long revision, double maximum, CancellationToken token, bool trim, bool adaptive)
+    private async Task ApplyBoundaryPlanAsync(Track outgoing, Track incoming, TransitionSampleProvider pipeline, long revision, double maximum, CancellationToken token, bool trim, bool adaptive, bool smart)
     {
+        var label = smart ? "Smart Fade" : "Dynamic demo";
         TransitionSampleProvider.PreparedCue? prepared = null;
         try
         {
-            var plan = await _boundaryAnalyzer.AnalyzeAsync(outgoing, incoming, maximum, token, trim, adaptive).ConfigureAwait(false);
+            var plan = await _boundaryAnalyzer.AnalyzeAsync(outgoing, incoming, maximum, token, trim, adaptive, smart).ConfigureAwait(false);
             if (plan.SkipLeadingSeconds > 0)
                 prepared = await _boundaryAnalyzer.PrepareCueAsync(incoming, pipeline.WaveFormat, plan.SkipLeadingSeconds, token).ConfigureAwait(false);
             await _gate.WaitAsync(token).ConfigureAwait(false);
@@ -782,13 +789,12 @@ public sealed class WasapiAudioEngine : IAudioEngine
                         revision,
                         plan.Seconds,
                         plan.TrimTrailingSeconds,
-                        prepared))
+                        prepared, plan.SmartEnvelope))
                 {
                     prepared = null; // owned by the transition from here
-                    _dynamicOverlap = plan.Seconds;
-                    _dynamicStatus = $"Boundary plan: {plan.Seconds:0.##}s overlap | {plan.TrimTrailingSeconds:0.##}s outgoing tail advanced | {plan.SkipLeadingSeconds:0.##}s incoming silence skipped | {plan.Reason}";
+                    _dynamicStatus = $"{(smart ? "Smart Fade · " : "")}Boundary plan: {plan.Seconds:0.##}s overlap | {plan.TrimTrailingSeconds:0.##}s outgoing tail advanced | {plan.SkipLeadingSeconds:0.##}s incoming silence skipped | {plan.Reason}";
                 }
-                else _dynamicStatus = "Dynamic demo: plan arrived after transition deadline; regular crossfade retained";
+                else _dynamicStatus = $"{label}: plan arrived after transition deadline; regular crossfade retained";
                 LogTransition("boundary-plan", new Dictionary<string, object?> { ["result"] = _dynamicStatus });
             }
             finally { _gate.Release(); }
@@ -800,8 +806,8 @@ public sealed class WasapiAudioEngine : IAudioEngine
             if (ReferenceEquals(_transition, pipeline) && ReferenceEquals(CurrentTrack, outgoing)
                 && ReferenceEquals(ActiveNextTrack, incoming) && _boundaryToken == token)
                 _dynamicStatus = error is OperationCanceledException
-                    ? "Dynamic demo: analysis budget expired; regular crossfade retained"
-                    : $"Dynamic demo: regular crossfade fallback ({error.GetType().Name})";
+                    ? $"{label}: analysis budget expired; regular crossfade retained"
+                    : $"{label}: regular crossfade fallback ({error.GetType().Name})";
             LogTransition("boundary-analysis-ended", new Dictionary<string, object?> { ["errorType"] = error.GetType().Name, ["requestCancelled"] = token.IsCancellationRequested });
         }
         finally { prepared?.Owner?.Dispose(); }
@@ -946,7 +952,7 @@ public sealed class WasapiAudioEngine : IAudioEngine
     {
         if (_transition is not null)
         {
-            _transition.CrossfadeSeconds = _options.TransitionMode == TransitionMode.Crossfade ? (_dynamicOverlap ?? _options.CrossfadeSeconds) : 0;
+            _transition.SetConfiguredDuration(_options.TransitionMode == TransitionMode.Crossfade ? _options.CrossfadeSeconds : 0);
             _transition.Shape = _options.CrossfadeShape;
             _transition.ProtectMixHeadroom = _options.PreventClipping;
         }
@@ -980,6 +986,7 @@ public sealed class WasapiAudioEngine : IAudioEngine
             ["effectiveSeconds"] = _transition?.CrossfadeSeconds ?? 0,
             ["curve"] = _options.CrossfadeShape.Curve.ToString(),
             ["dynamic"] = _options.CrossfadeShape.DynamicEnabled,
+            ["smartFade"] = _options.CrossfadeShape.SmartFadeEnabled,
             ["skipSilence"] = _options.CrossfadeShape.SkipTrailingSilence,
             ["pipeline"] = _transition is not null ? "PCM DSP" : _direct is not null ? "Direct gapless" : "None",
             ["speed"] = _options.Speed
