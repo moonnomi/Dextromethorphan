@@ -610,7 +610,7 @@ public partial class MainWindow : Window
     {
         _startupStartedAt = DateTime.UtcNow;
         StartupOverlay.Visibility = Visibility.Visible;
-        StartupOverlay.Opacity = 1;
+        StartupScrim.Opacity = 1;
         if (!MotionPolicy.IsEnabled(ViewModel.AnimationsEnabled))
             return;
 
@@ -648,7 +648,10 @@ public partial class MainWindow : Window
             StartupOverlay.Visibility = Visibility.Collapsed;
             completion.TrySetResult();
         };
-        StartupOverlay.BeginAnimation(OpacityProperty, fade);
+        // A solid rectangle can fade directly; group opacity on the whole startup
+        // overlay can require a window-sized composition layer for its children.
+        StartupScrim.BeginAnimation(OpacityProperty, fade);
+        StartupBrand.BeginAnimation(OpacityProperty, fade);
         if (StartupBrand.RenderTransform is ScaleTransform scale)
         {
             scale.BeginAnimation(ScaleTransform.ScaleXProperty, new DoubleAnimation(1, 1.035, fade.Duration.TimeSpan));
@@ -659,7 +662,7 @@ public partial class MainWindow : Window
 
     private void StopStartupMotion()
     {
-        StartupOverlay.BeginAnimation(OpacityProperty, null);
+        StartupScrim.BeginAnimation(OpacityProperty, null);
         StartupBrand.BeginAnimation(OpacityProperty, null);
         if (StartupBrand.RenderTransform is ScaleTransform scale)
         {

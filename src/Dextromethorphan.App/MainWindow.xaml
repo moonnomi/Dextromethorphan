@@ -645,12 +645,18 @@
             </Grid>
 
             <!-- Lightweight in-window startup presentation. It covers initialization, then yields in under a second. -->
-            <Grid x:Name="StartupOverlay" Grid.RowSpan="2" Panel.ZIndex="1000" Background="{DynamicResource BackgroundBrush}">
+            <Grid x:Name="StartupOverlay" Grid.RowSpan="2" Panel.ZIndex="1000" Background="Transparent">
+                <Rectangle x:Name="StartupScrim" Fill="{DynamicResource BackgroundBrush}" IsHitTestVisible="False"/>
                 <StackPanel x:Name="StartupBrand" HorizontalAlignment="Center" VerticalAlignment="Center" Opacity="0" RenderTransformOrigin="0.5,0.5">
                     <StackPanel.RenderTransform><ScaleTransform ScaleX="0.9" ScaleY="0.9"/></StackPanel.RenderTransform>
                     <Grid Width="154" Height="154" HorizontalAlignment="Center">
                         <Ellipse x:Name="StartupOrbit" Width="148" Height="148" Stroke="{DynamicResource AccentBrush}" StrokeThickness="1.5" StrokeDashArray="1,8" Opacity="0.42" RenderTransformOrigin="0.5,0.5"><Ellipse.RenderTransform><RotateTransform/></Ellipse.RenderTransform></Ellipse>
-                        <Border Width="126" Height="126" CornerRadius="38" Background="#78181B23" BorderBrush="#2FFFFFFF" BorderThickness="1" Effect="{StaticResource SoftShadow}"><Image Source="Assets/Brand/dextromethorphan-symbol-compact.png" Margin="17" Stretch="Uniform" RenderOptions.BitmapScalingMode="HighQuality"/></Border>
+                        <Border Width="126" Height="126" CornerRadius="38" Background="#78181B23" BorderBrush="#2FFFFFFF" BorderThickness="1" Effect="{StaticResource SoftShadow}"><Image Margin="17" Stretch="Uniform" RenderOptions.BitmapScalingMode="HighQuality">
+                            <Image.Source>
+                                <BitmapImage UriSource="/Dextromethorphan;component/Assets/Brand/dextromethorphan-symbol-compact.png"
+                                             DecodePixelWidth="256" CacheOption="OnLoad" />
+                            </Image.Source>
+                        </Image></Border>
                     </Grid>
                     <TextBlock Text="dextromethorphan" FontSize="22" FontWeight="SemiBold" HorizontalAlignment="Center" Margin="0,20,0,0"/>
                     <TextBlock Text="M U S I C   P L A Y E R" FontSize="9" FontWeight="SemiBold" Foreground="{DynamicResource TextMutedBrush}" HorizontalAlignment="Center" Margin="0,7,0,0"/>

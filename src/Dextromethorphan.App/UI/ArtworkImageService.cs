@@ -15,12 +15,15 @@ public sealed class ArtworkImageService : IDisposable
 {
     private const long DefaultBudgetBytes = 16L * 1024 * 1024;
     private const int DecoderWorkers = 2;
+    internal const int FailureHistoryLimit = 512;
     private readonly object _cacheGate = new();
     private readonly Dictionary<string, CacheEntry> _cache = new(StringComparer.OrdinalIgnoreCase);
     private readonly LinkedList<string> _lru = [];
     private readonly Dictionary<string, long> _invalidatedPaths = new(StringComparer.OrdinalIgnoreCase);
-    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, ArtworkFailureEntry> _failures = new(StringComparer.OrdinalIgnoreCase);
-    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, string> _latestRequestKeys = new(StringComparer.OrdinalIgnoreCase);
+    // Only failed requests need history. Successful artwork already has its own
+    // bounded bitmap cache; don't retain a second path index for every cover browsed.
+    private readonly Dictionary<string, ArtworkFailureEntry> _failures = new(StringComparer.OrdinalIgnoreCase);
+    private readonly LinkedList<string> _failureLru = [];
     private readonly PriorityWorkScheduler<BitmapSource?> _scheduler;
     private readonly DeveloperDiagnostics _diagnostics;
     private readonly ArtworkPropertyUpdateBatcher _artworkUpdates;
@@ -84,7 +87,18 @@ public sealed class ArtworkImageService : IDisposable
         lock (_cacheGate)
         {
             if (GetVersion(fullPath) != version) return null;
-            _latestRequestKeys[requestAlias] = key;
+            if (_failures.TryGetValue(requestAlias, out var failure))
+            {
+                if (!string.Equals(failure.SourceKey, key, StringComparison.OrdinalIgnoreCase))
+                    RemoveFailure(requestAlias);
+                else if (failure.Kind == ArtworkFailureKind.Permanent || failure.RetryAt > DateTimeOffset.UtcNow)
+                {
+                    Interlocked.Increment(ref _cacheMisses);
+                    _failureLru.Remove(failure.Node);
+                    _failureLru.AddFirst(failure.Node);
+                    return null;
+                }
+            }
             if (TryGet(key, out var cached))
             {
                 Interlocked.Increment(ref _cacheHits);
@@ -93,17 +107,14 @@ public sealed class ArtworkImageService : IDisposable
                 return cached;
             }
             Interlocked.Increment(ref _cacheMisses);
-            if (_failures.TryGetValue(key, out var failure)
-                && (failure.Kind == ArtworkFailureKind.Permanent || failure.RetryAt > DateTimeOffset.UtcNow))
-                return null;
             if (!found)
             {
                 Interlocked.Increment(ref _decodeFailures);
-                RecordFailure(key, ArtworkFailureKind.Transient, "SourceMissing");
+                RecordFailure(requestAlias, key, ArtworkFailureKind.Transient, "SourceMissing");
                 return null;
             }
         }
-        return Decode(key, source, version, requestedSize, size, cancellationToken);
+        return Decode(requestAlias, key, source, version, requestedSize, size, cancellationToken);
     }
 
     internal void EnqueuePropertyUpdate(Action update, CancellationToken cancellationToken) =>
@@ -114,19 +125,21 @@ public sealed class ArtworkImageService : IDisposable
         var size = ArtworkThumbnailVariant.ForRequestedWidth(
             Math.Clamp(decodePixelWidth, 32, 1200)).PixelWidth;
         var alias = $"{Path.GetFullPath(path)}|{size}";
-        if (!_latestRequestKeys.TryGetValue(alias, out var key)
-            || !_failures.TryGetValue(key, out var failure))
-            return ArtworkFailureSnapshot.None;
-        return new ArtworkFailureSnapshot(
-            failure.Kind,
-            failure.Reason,
-            failure.Attempts,
-            failure.Kind == ArtworkFailureKind.Permanent
-                ? TimeSpan.Zero
-                : failure.RetryAt - DateTimeOffset.UtcNow);
+        lock (_cacheGate)
+        {
+            if (!_failures.TryGetValue(alias, out var failure)) return ArtworkFailureSnapshot.None;
+            return new ArtworkFailureSnapshot(
+                failure.Kind,
+                failure.Reason,
+                failure.Attempts,
+                failure.Kind == ArtworkFailureKind.Permanent
+                    ? TimeSpan.Zero
+                    : failure.RetryAt - DateTimeOffset.UtcNow);
+        }
     }
 
     private BitmapSource? Decode(
+        string alias,
         string key,
         PersistentArtworkThumbnailStore.ArtworkSource source,
         RequestVersion version,
@@ -145,7 +158,7 @@ public sealed class ArtworkImageService : IDisposable
             if (prepared is { SourceRejected: true })
             {
                 Interlocked.Increment(ref _decodeFailures);
-                RecordCurrentFailure(key, path, version,
+                RecordCurrentFailure(alias, key, path, version,
                     ArtworkFailureKind.Permanent,
                     prepared.Value.Rejection.ToString());
                 return null;
@@ -165,7 +178,7 @@ public sealed class ArtworkImageService : IDisposable
             {
                 if (GetVersion(path) != version) return null;
                 Add(key, image);
-                _failures.TryRemove(key, out _);
+                RemoveFailure(alias);
             }
             return image;
         }
@@ -173,7 +186,7 @@ public sealed class ArtworkImageService : IDisposable
         {
             error = exception;
             Interlocked.Increment(ref _decodeFailures);
-            RecordCurrentFailure(key, path, version,
+            RecordCurrentFailure(alias, key, path, version,
                 ArtworkFailurePolicy.Classify(exception),
                 exception.GetType().Name);
             _diagnostics.Error("artwork", "thumbnail.decode", exception, Data(path, variantSize));
@@ -230,7 +243,7 @@ public sealed class ArtworkImageService : IDisposable
             _cacheGeneration++;
             _invalidatedPaths.Clear();
             _failures.Clear();
-            _latestRequestKeys.Clear();
+            _failureLru.Clear();
         }
         if (_diagnostics.Enabled)
             _diagnostics.Mark("artwork", "thumbnail.memory-cache-cleared");
@@ -276,10 +289,8 @@ public sealed class ArtworkImageService : IDisposable
                 _lru.Remove(removed.Node);
                 _cacheBytes -= removed.Bytes;
             }
-            foreach (var key in _failures.Keys.Where(key => key.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)).ToArray())
-                _failures.TryRemove(key, out _);
-            foreach (var alias in _latestRequestKeys.Keys.Where(key => key.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)).ToArray())
-                _latestRequestKeys.TryRemove(alias, out _);
+            foreach (var alias in _failures.Keys.Where(key => key.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)).ToArray())
+                RemoveFailure(alias);
         }
         SourceInvalidated?.Invoke(fullPath);
         if (_diagnostics.Enabled)
@@ -333,25 +344,33 @@ public sealed class ArtworkImageService : IDisposable
         }
     }
 
-    private void RecordFailure(string key, ArtworkFailureKind kind, string reason)
+    // Call only under _cacheGate, shared with generation checks and invalidation.
+    private void RecordFailure(string alias, string key, ArtworkFailureKind kind, string reason)
     {
-        _failures.AddOrUpdate(
-            key,
-            _ => ArtworkFailureEntry.Create(kind, reason, 1),
-            (_, previous) =>
-            {
-                var attempts = previous.Kind == kind ? previous.Attempts + 1 : 1;
-                return ArtworkFailureEntry.Create(kind, reason, attempts);
-            });
+        var attempts = 1;
+        if (_failures.TryGetValue(alias, out var previous)
+            && previous.Kind == kind
+            && string.Equals(previous.SourceKey, key, StringComparison.OrdinalIgnoreCase))
+            attempts = previous.Attempts + 1;
+        RemoveFailure(alias);
+        _failures.Add(alias, ArtworkFailureEntry.Create(key, kind, reason, attempts, _failureLru.AddFirst(alias)));
+        if (_failures.Count > FailureHistoryLimit && _failureLru.Last is { } last)
+            RemoveFailure(last.Value);
+    }
+
+    private void RemoveFailure(string alias)
+    {
+        if (_failures.Remove(alias, out var entry))
+            _failureLru.Remove(entry.Node);
     }
 
     private RequestVersion GetVersion(string path) => new(_cacheGeneration, _invalidatedPaths.GetValueOrDefault(path));
 
-    private void RecordCurrentFailure(string key, string path, RequestVersion version, ArtworkFailureKind kind, string reason)
+    private void RecordCurrentFailure(string alias, string key, string path, RequestVersion version, ArtworkFailureKind kind, string reason)
     {
         lock (_cacheGate)
         {
-            if (GetVersion(path) == version) RecordFailure(key, kind, reason);
+            if (GetVersion(path) == version) RecordFailure(alias, key, kind, reason);
         }
     }
 
@@ -364,22 +383,28 @@ public sealed class ArtworkImageService : IDisposable
     private sealed record CacheEntry(BitmapSource Value, long Bytes, LinkedListNode<string> Node);
     private readonly record struct RequestVersion(long Cache, long Path);
     private sealed record ArtworkFailureEntry(
+        string SourceKey,
         ArtworkFailureKind Kind,
         string Reason,
         int Attempts,
-        DateTimeOffset RetryAt)
+        DateTimeOffset RetryAt,
+        LinkedListNode<string> Node)
     {
         internal static ArtworkFailureEntry Create(
+            string sourceKey,
             ArtworkFailureKind kind,
             string reason,
-            int attempts) =>
+            int attempts,
+            LinkedListNode<string> node) =>
             new(
+                sourceKey,
                 kind,
                 reason,
                 attempts,
                 kind == ArtworkFailureKind.Permanent
                     ? DateTimeOffset.MaxValue
-                    : DateTimeOffset.UtcNow + ArtworkFailurePolicy.RetryDelay(attempts));
+                    : DateTimeOffset.UtcNow + ArtworkFailurePolicy.RetryDelay(attempts),
+                node);
     }
 }
 
