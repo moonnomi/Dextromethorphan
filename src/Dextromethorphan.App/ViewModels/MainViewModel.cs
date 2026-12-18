@@ -397,7 +397,13 @@ public sealed partial class MainViewModel : ObservableObject
         });
         PlayNextCommand = new RelayCommand(p =>
         {
-            if (p is Track track) AddTracksToQueue([track], playNext: true);
+            if (p is Track track)
+            {
+                if (_queue.ScheduleTracksNext([track]) > 0)
+                    ShowNotice($"{track.Title} will play next", ToastSeverity.Success);
+                else if (string.Equals(_queue.Current?.Path, track.Path, StringComparison.OrdinalIgnoreCase))
+                    ShowNotice($"{track.Title} is already current", ToastSeverity.Information);
+            }
         });
         ToggleQueueCommand = new RelayCommand(_ => ToggleQueueVisibility());
         ToggleQueueCompactCommand = new RelayCommand(_ =>
@@ -2439,15 +2445,10 @@ public sealed partial class MainViewModel : ObservableObject
         _queue.Add(tracks);
     }
 
-    private int AddTracksToQueue(
-        IEnumerable<Track> tracks,
-        bool playNext = false)
+    private void AddTracksToQueue(IEnumerable<Track> tracks)
     {
         var additions = FilterTracksAlreadyQueued(tracks);
-        if (additions.Length == 0) return 0;
-        if (playNext) _queue.PlayNext(additions);
-        else _queue.Add(additions);
-        return additions.Length;
+        if (additions.Length > 0) _queue.Add(additions);
     }
 
     /// <summary>
@@ -4611,13 +4612,12 @@ public sealed partial class MainViewModel : ObservableObject
     {
         if (card is null || card.TrackCount == 0) return;
         var tracks = await GetCardTracksAsync(card);
-        var additions = FilterTracksAlreadyQueued(tracks);
-        if (additions.Length == 0) return;
-        _queue.PlayNext(additions);
+        var scheduled = _queue.ScheduleTracksNext(tracks);
+        if (scheduled == 0) return;
         ShowNotice(
-            additions.Length == 1
-                ? $"{additions[0].Title} will play next"
-                : $"{additions.Length:N0} tracks will play next",
+            scheduled == 1
+                ? $"{_queue.PeekNextEntry()?.Track.Title ?? _queue.Current?.Title} will play next"
+                : $"{scheduled:N0} tracks will play next",
             ToastSeverity.Success);
     }
 
@@ -5374,8 +5374,8 @@ public sealed partial class MainViewModel : ObservableObject
 
     private void MoveQueueEntryNext(QueueEntryViewModel? entry)
     {
-        if (entry is null || !entry.CanReorder || _queue.PlaybackCount < 2) return;
-        _queue.MoveInPlaybackOrder([entry.Entry.Id], 1);
+        if (entry is null) return;
+        _queue.MoveToPlayNext(entry.Entry.Id);
     }
 
     public void MoveQueueEntry(Guid sourceId, Guid targetId)

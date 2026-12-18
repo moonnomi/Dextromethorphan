@@ -12,7 +12,11 @@ public sealed partial class PlaybackLifecycleAndCoordinatorTests
     {
         h.Queue.Replace(tracks);
         h.ViewModel.PlayQueueEntryCommand.Execute(h.ViewModel.Queue.First());
-        await h.WaitUntilAsync(() => h.Audio.PlayedTracks.Count > 0);
+        // A fake decoder records PlayAsync just before it publishes StateChanged.
+        // Wait for the view-model, not just the decoder's history, before invoking UI commands.
+        await h.WaitUntilAsync(() =>
+            h.Audio.Snapshot.State == PlaybackState.Playing &&
+            h.ViewModel.CurrentTrack?.Path == tracks[0].Path);
     }
 
     private static void Promote(MainViewModelHarness h, Track file)
@@ -78,6 +82,99 @@ public sealed partial class PlaybackLifecycleAndCoordinatorTests
         h.Queue.Shuffle = false;
         await h.WaitUntilAsync(() => h.Audio.LastQueuedNext?.Path == b.Path);
         Assert.Single(h.Audio.LoadedTracks);
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task LibraryPlayNextUpdatesShuffledRowsAndActualSuccessor(bool alreadyQueued, bool manual)
+    {
+        await using var h = new MainViewModelHarness();
+        var a = FixtureSong(1); var previousNext = FixtureSong(2);
+        var wanted = FixtureSong(3); var tail = FixtureSong(4);
+        h.Queue.Shuffle = true;
+        if (alreadyQueued) await PlayFixture(h, a, previousNext, wanted, tail);
+        else await PlayFixture(h, a, previousNext, tail);
+        h.Queue.RestoreShuffleUpcomingIndices(alreadyQueued ? [1, 2, 3] : [1, 2]);
+        await h.WaitUntilAsync(() => h.Audio.LastQueuedNext?.Id == previousNext.Id);
+
+        var existing = h.Queue.Items.SingleOrDefault(item => item.Track.Id == wanted.Id);
+        var originalQueueCount = h.Queue.Items.Count;
+        h.ViewModel.PlayNextCommand.Execute(wanted);
+
+        var target = h.Queue.PeekNextEntry()!;
+        Assert.Equal(wanted.Id, target.Track.Id);
+        if (alreadyQueued) Assert.Equal(existing!.Id, target.Id);
+        Assert.Equal(alreadyQueued ? originalQueueCount : originalQueueCount + 1, h.Queue.Items.Count);
+        Assert.Equal(new[] { wanted.Id, previousNext.Id, tail.Id }, h.Queue.PlaybackOrder.Skip(1).Select(entry => entry.Track.Id));
+        var visibleRows = h.ViewModel.Queue.ToArray();
+        var currentRow = Array.FindIndex(visibleRows, row => row.Entry.Id == h.Queue.CurrentEntryId);
+        Assert.Equal(target.Id, visibleRows[currentRow + 1].Entry.Id);
+        Assert.True(visibleRows[currentRow + 1].IsNext);
+        await h.WaitUntilAsync(() => h.Audio.LastQueuedNext?.Id == wanted.Id);
+        if (manual)
+            h.ViewModel.NextCommand.Execute(null);
+        else
+            Promote(h, h.Audio.LastQueuedNext!);
+        await h.WaitUntilAsync(() => h.Queue.CurrentEntryId == target.Id && h.Audio.LastQueuedNext?.Id == previousNext.Id);
+        Assert.Equal(wanted.Id, h.Audio.Snapshot.Track!.Id);
+        Assert.Equal(manual ? 2 : 1, h.Audio.LoadedTracks.Count);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void SchedulingMixedPlayedUpcomingAndNewSongsIsOneReversibleEdit(bool shuffle)
+    {
+        var a = FixtureSong(1); var b = FixtureSong(2);
+        var c = FixtureSong(3); var d = FixtureSong(4); var e = FixtureSong(5);
+        var queue = new Dextromethorphan.Core.Playback.PlaybackQueue { Shuffle = shuffle };
+        queue.Replace([a, b, c, d, d]);
+        var original = queue.Items.ToArray();
+        if (shuffle) queue.RestoreShuffleUpcomingIndices([1, 2, 3, 4]);
+        Assert.Equal(b.Id, queue.Advance()!.Id);
+        Assert.Equal(3, queue.ScheduleTracksNext([d, e, a, d, b]));
+        Assert.Equal(original[1].Id, queue.CurrentEntryId);
+        Assert.Equal(new[] { d.Id, e.Id, a.Id, c.Id, d.Id }, queue.PlaybackOrder.Skip(1).Select(item => item.Track.Id));
+        Assert.Equal(original[3].Id, queue.PlaybackOrder[1].Id);
+        Assert.Equal(original[0].Id, queue.PlaybackOrder[3].Id);
+        Assert.Equal(original[4].Id, queue.PlaybackOrder[5].Id);
+        Assert.True(queue.Undo());
+        Assert.Equal(original.Select(item => item.Id), queue.Items.Select(item => item.Id));
+        Assert.Equal(original[2].Id, queue.PeekNextEntry()!.Id);
+        Assert.True(queue.Redo());
+        Assert.Equal(original[3].Id, queue.PeekNextEntry()!.Id);
+        queue.RepeatMode = RepeatMode.One;
+        Assert.Equal(original[1].Id, queue.PeekSuccessor()!.Id);
+        Assert.Equal(original[3].Id, queue.PeekSuccessor(manual: true)!.Id);
+        Assert.Equal(d.Id, queue.Advance(manual: true)!.Id);
+        Assert.Equal(b.Id, queue.Previous()!.Id);
+    }
+
+    [Fact]
+    public async Task QueuePlayNextReusesAnExactAlreadyPlayedOccurrenceUnderShuffle()
+    {
+        await using var h = new MainViewModelHarness();
+        var a = FixtureSong(1); var b = FixtureSong(2); var c = FixtureSong(3);
+        h.Queue.Shuffle = true;
+        await PlayFixture(h, a, b, c);
+        h.Queue.RestoreShuffleUpcomingIndices([1, 2]);
+        await h.WaitUntilAsync(() => h.Audio.LastQueuedNext?.Id == b.Id);
+        Promote(h, h.Audio.LastQueuedNext!);
+        await h.WaitUntilAsync(() => h.Audio.LastQueuedNext?.Id == c.Id);
+        var past = h.ViewModel.Queue.Single(row => row.Track.Id == a.Id);
+        Assert.True(past.IsPast);
+        h.ViewModel.PlayQueueEntryNextCommand.Execute(past);
+        await h.WaitUntilAsync(() => h.Audio.LastQueuedNext?.Id == a.Id);
+
+        Assert.Equal(past.Entry.Id, h.Queue.PeekNextEntry()!.Id);
+        Assert.Equal(3, h.Queue.Items.Count);
+        Assert.Equal(new[] { b.Id, a.Id, c.Id }, h.ViewModel.Queue.Select(row => row.Track.Id));
+        Promote(h, h.Audio.LastQueuedNext!);
+        await h.WaitUntilAsync(() => h.Queue.CurrentEntryId == past.Entry.Id && h.Audio.LastQueuedNext?.Id == c.Id);
+        Assert.Equal(a.Id, h.Audio.Snapshot.Track!.Id);
     }
 
     [Fact]

@@ -254,6 +254,8 @@ public interface IPlaybackQueue
     void Add(IEnumerable<Track> tracks);
     void InsertAtPlaybackIndex(IEnumerable<Track> tracks, int playbackIndex);
     void PlayNext(IEnumerable<Track> tracks);
+    int ScheduleTracksNext(IEnumerable<Track> tracks);
+    void MoveToPlayNext(Guid id);
     void Move(int fromIndex, int toIndex);
     void MoveMany(IReadOnlyCollection<Guid> ids, int toIndex);
     void MoveInPlaybackOrder(IReadOnlyCollection<Guid> ids, int toIndex);

@@ -292,6 +292,73 @@ public sealed class PlaybackQueue : IPlaybackQueue
         OnChanged(QueueChangeKind.Insert, normalizeShuffle: false, previousId, CurrentId(), additions.Select(item => item.Id).ToArray());
     }
 
+    public int ScheduleTracksNext(IEnumerable<Track> tracks)
+    {
+        // Reuse the earliest matching future occurrence before considering played rows.
+        // Duplicate paths can intentionally exist in a loaded playlist; don't collapse those.
+        var current = CurrentId();
+        var byPath = new Dictionary<string, QueueEntry>(StringComparer.OrdinalIgnoreCase);
+        foreach (var entry in PlaybackOrder)
+            if (entry.Id != current) byPath.TryAdd(entry.Track.Path, entry);
+        foreach (var entry in _items)
+            if (entry.Id != current) byPath.TryAdd(entry.Track.Path, entry);
+
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var requested = new List<QueueEntry>();
+        foreach (var track in tracks)
+        {
+            if (!seen.Add(track.Path)) continue;
+            if (byPath.TryGetValue(track.Path, out var existing))
+                requested.Add(existing);
+            else if (!string.Equals(Current?.Path, track.Path, StringComparison.OrdinalIgnoreCase))
+                requested.Add(CreateEntry(track));
+        }
+
+        PlaceNext(requested);
+        return requested.Count;
+    }
+
+    public void MoveToPlayNext(Guid id)
+    {
+        if (id == CurrentId() || !TryGetEntry(id, out var entry)) return;
+        PlaceNext([entry]);
+    }
+
+    private void PlaceNext(IReadOnlyList<QueueEntry> requested)
+    {
+        if (requested.Count == 0) return;
+        var current = CurrentId();
+        var upcoming = PlaybackOrder;
+        var start = current is null ? 0 : 1;
+        if (upcoming.Count >= start + requested.Count &&
+            requested.Select((item, i) => item.Id == upcoming[start + i].Id).All(matches => matches))
+            return;
+
+        SaveUndo();
+        var ids = requested.Select(item => item.Id).ToHashSet();
+        if (Shuffle)
+        {
+            // Keep raw library/playlist order unchanged for existing rows. Insert genuinely
+            // new rows after the cursor so turning off shuffle retains the expected placement.
+            var added = requested.Where(entry => !_indexById.ContainsKey(entry.Id));
+            _items.InsertRange(Math.Max(0, _currentIndex + 1), added);
+            _shuffleDeck.RemoveAll(ids.Contains);
+            _shuffleDeck.InsertRange(0, requested.Skip(current is null ? 1 : 0).Select(item => item.Id));
+        }
+        else
+        {
+            _items.RemoveAll(entry => ids.Contains(entry.Id));
+            var currentIndex = current is { } id ? _items.FindIndex(item => item.Id == id) : -1;
+            _items.InsertRange(currentIndex + 1, requested);
+        }
+
+        RebuildIndexById();
+        RestoreCurrent(current);
+        // Mixed existing/new requests can both insert and move rows. Use the full
+        // timeline reconciliation rather than the insert-only presentation fast path.
+        OnChanged(QueueChangeKind.Move, normalizeShuffle: false, current, CurrentId(), requested.Select(item => item.Id).ToArray());
+    }
+
     public void Move(int fromIndex, int toIndex)
     {
         if (fromIndex < 0 || fromIndex >= _items.Count || toIndex < 0 || toIndex >= _items.Count || fromIndex == toIndex) return;
