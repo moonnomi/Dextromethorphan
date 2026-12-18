@@ -6,6 +6,7 @@ using System.Text.Json;
 using System.Threading.Channels;
 using Dextromethorphan.App.WindowsIntegration;
 using Dextromethorphan.Core.Models;
+using Dextromethorphan.Infrastructure.Library;
 
 namespace Dextromethorphan.Tests;
 
@@ -134,6 +135,13 @@ public sealed class DiscordPresenceTests
         Assert.Equal(120L,fields.GetProperty("timestamps").GetProperty("end").GetInt64());
         Assert.Equal(new[]{"details","state","timestamps","type"},fields.EnumerateObject().Select(p=>p.Name).Order().ToArray());
         await Send(1,new{cmd="SET_ACTIVITY",nonce=set.Json.GetProperty("nonce").GetString()}); await active;
+        var cover=PublicAlbumCover.FromArchiveRedirect(new Uri(DiscordAlbumCoverTests.FixtureUrl))!;
+        var withCover=ipc.SetAsync(new PresenceActivity("Track","Artist",10,120) { Cover=cover },ct);
+        var image=(await Read()).Json;
+        var assets=image.GetProperty("args").GetProperty("activity").GetProperty("assets");
+        Assert.Equal(DiscordAlbumCoverTests.FixtureUrl, assets.GetProperty("large_image").GetString());
+        Assert.Equal(new[]{"large_image","large_text"},assets.EnumerateObject().Select(p=>p.Name).Order().ToArray());
+        await Send(1,new{cmd="SET_ACTIVITY",nonce=image.GetProperty("nonce").GetString()}); await withCover;
         var clearing=ipc.SetAsync(null,ct); var clear=await Read();
         Assert.Equal(JsonValueKind.Null,clear.Json.GetProperty("args").GetProperty("activity").ValueKind);
         await Send(1,new{cmd="SET_ACTIVITY",nonce=clear.Json.GetProperty("nonce").GetString()}); await clearing;

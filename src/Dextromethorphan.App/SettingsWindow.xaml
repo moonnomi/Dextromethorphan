@@ -292,10 +292,17 @@
                                     <CheckBox Content="Track title" IsChecked="{Binding DiscordShareTitle}" Margin="0,2,16,2" AutomationProperties.AutomationId="DiscordShareTitle"/>
                                     <CheckBox Content="Artist" IsChecked="{Binding DiscordShareArtist}" Margin="0,2,16,2" AutomationProperties.AutomationId="DiscordShareArtist"/>
                                     <CheckBox Content="Album" IsChecked="{Binding DiscordShareAlbum}" Margin="0,2,16,2" AutomationProperties.AutomationId="DiscordShareAlbum"/>
-                                    <CheckBox Content="Playback time" IsChecked="{Binding DiscordShareTime}" Margin="0,2,0,2" AutomationProperties.AutomationId="DiscordShareTime"/>
+                                    <CheckBox Content="Show track progress" IsChecked="{Binding DiscordShareTime}" Margin="0,2,0,2"
+                                              ToolTip="Sends the track position and duration. Discord decides how to display them."
+                                              AutomationProperties.AutomationId="DiscordShareTime"
+                                              AutomationProperties.HelpText="Sends the track position and duration. Discord decides how to display them."/>
                                 </WrapPanel>
-                                <TextBlock Text="With all four off, only “Listening to music” is shown. No artwork, file paths, or audio are sent."
-                                           Foreground="{DynamicResource TextMutedBrush}" FontSize="11" TextWrapping="Wrap" Margin="0,6,0,0"/>
+                                <CheckBox Content="Show public album covers" IsChecked="{Binding DiscordShareArtwork}"
+                                          IsEnabled="{Binding DiscordPresenceEnabled}" Margin="0,8,0,2"
+                                          AutomationProperties.AutomationId="DiscordShareArtwork"
+                                          AutomationProperties.HelpText="Sends your album and artist names to MusicBrainz to find a matching public cover. Never uploads your artwork or music."/>
+                                <TextBlock Text="Looks up album and artist names on MusicBrainz and shows matching public covers from the Cover Art Archive. Your own artwork and files are never uploaded. A cover can reveal the album even when the Album text is hidden."
+                                           Foreground="{DynamicResource TextMutedBrush}" FontSize="11" TextWrapping="Wrap" Margin="0,4,0,0"/>
                                 <TextBlock Text="{Binding DiscordPresenceStatus}" Foreground="{DynamicResource AccentBrush}" TextWrapping="Wrap"
                                            Margin="0,8,0,0" FontSize="11" AutomationProperties.AutomationId="DiscordPresenceStatus" AutomationProperties.LiveSetting="Polite"/>
                             </StackPanel>

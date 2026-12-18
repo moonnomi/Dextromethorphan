@@ -1,5 +1,6 @@
 using Dextromethorphan.App.WindowsIntegration;
 using Dextromethorphan.Core.Models;
+using Dextromethorphan.Infrastructure.Library;
 
 namespace Dextromethorphan.App.ViewModels;
 
@@ -24,6 +25,7 @@ public sealed partial class MainViewModel
     public bool DiscordShareArtist { get => _discordOptions.ShareArtist; set => ConfigureDiscord(_discordOptions with { ShareArtist = value }); }
     public bool DiscordShareAlbum { get => _discordOptions.ShareAlbum; set => ConfigureDiscord(_discordOptions with { ShareAlbum = value }); }
     public bool DiscordShareTime { get => _discordOptions.ShareTime; set => ConfigureDiscord(_discordOptions with { ShareTime = value }); }
+    public bool DiscordShareArtwork { get => _discordOptions.ShareArtwork; set => ConfigureDiscord(_discordOptions with { ShareArtwork = value }); }
 
     public string DiscordPresenceStatus => IsSafeMode ? "Unavailable in Safe Mode. Nothing is shared."
         : !_discordOptions.Enabled ? "Off. Nothing is shared."
@@ -50,7 +52,7 @@ public sealed partial class MainViewModel
     private void RaiseDiscordOptions()
     {
         Raise(nameof(DiscordPresenceEnabled)); Raise(nameof(DiscordApplicationId)); Raise(nameof(DiscordShareTitle));
-        Raise(nameof(DiscordShareArtist)); Raise(nameof(DiscordShareAlbum)); Raise(nameof(DiscordShareTime));
+        Raise(nameof(DiscordShareArtist)); Raise(nameof(DiscordShareAlbum)); Raise(nameof(DiscordShareTime)); Raise(nameof(DiscordShareArtwork));
         Raise(nameof(DiscordPresenceStatus));
     }
 
@@ -80,8 +82,9 @@ public sealed partial class MainViewModel
             _discordConnectionStatus = text;
             Raise(nameof(DiscordPresenceStatus));
         }));
+        var coverKey = _discordOptions.ShareArtwork ? PublicAlbumKey.FromTags(track.Album, track.AlbumArtist, track.Artist) : null;
         _discordPublisher.Set(_discordOptions.ApplicationId, PresenceActivity.Create(_discordOptions, track,
-            snapshot.Position, snapshot.Duration, rate, now), configurationChanged);
+            snapshot.Position, snapshot.Duration, rate, now), configurationChanged, coverKey);
     }
 
     private void StopDiscord()

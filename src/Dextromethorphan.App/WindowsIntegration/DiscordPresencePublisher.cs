@@ -1,12 +1,16 @@
 using System.Diagnostics;
+using System.Net.Http;
 using System.Text;
 using Dextromethorphan.Core.Models;
+using Dextromethorphan.Infrastructure.Library;
 
 namespace Dextromethorphan.App.WindowsIntegration;
 
 // The transport only sees these allow-listed, sanitized values, never Track or a playback path.
 internal sealed record PresenceActivity(string Details, string? State, long? Start, long? End)
 {
+    public PublicAlbumCover? Cover { get; init; }
+
     public static PresenceActivity Create(DiscordPresenceOptions options, Track track, TimeSpan position, TimeSpan duration, double speed, DateTimeOffset now)
     {
         var title = options.ShareTitle ? SafeText(track.Title) : null;
@@ -69,6 +73,14 @@ internal sealed class DiscordPresencePublisher
     private bool _stopping;
     private int _privacyGeneration;
     private long _version;
+    private PublicAlbumKey? _coverKey;
+    private PublicAlbumCover? _cover;
+    private bool _coverAttempted;
+    private CoverWork? _coverWork;
+    private PublicAlbumCoverLookup? _coverLookup;
+
+    // Test injection; normal releases use the bounded public catalog matcher.
+    internal Func<PublicAlbumKey, CancellationToken, Task<PublicAlbumCover?>>? ResolveCoverAsync { get; init; }
 
     // Created lazily on the first valid, explicitly enabled, playing snapshot.
     internal DiscordPresencePublisher(Action<string> status, Func<string, CancellationToken, Task<IPresenceSession>>? connect = null,
@@ -81,12 +93,20 @@ internal sealed class DiscordPresencePublisher
         _worker = Task.Run(RunAsync);
     }
 
-    public void Set(string? id, PresenceActivity? activity, bool privacyChanged = false)
+    public void Set(string? id, PresenceActivity? activity, bool privacyChanged = false, PublicAlbumKey? coverKey = null)
     {
         lock (_gate)
         {
-            if (_stopping || (!privacyChanged && _id == id && Equals(_desired, activity))) return;
+            if (activity is null || id is null) coverKey = null;
+            if (_stopping || (!privacyChanged && _id == id && Equals(_desired, activity) && _coverKey == coverKey)) return;
             if (privacyChanged || _id != id || activity is null) ++_privacyGeneration;
+            if (privacyChanged || _id != id || _coverKey != coverKey)
+            {
+                CancelCoverLocked();
+                _coverKey = coverKey;
+                _cover = null;
+                _coverAttempted = false;
+            }
             _id = id;
             _desired = activity;
             ++_version;
@@ -99,6 +119,9 @@ internal sealed class DiscordPresencePublisher
         lock (_gate)
         {
             _stopping = true; _desired = null; ++_privacyGeneration; ++_version;
+            CancelCoverLocked();
+            _coverKey = null;
+            _cover = null;
             SignalLocked();
             return _worker;
         }
@@ -121,13 +144,18 @@ internal sealed class DiscordPresencePublisher
         {
             await _signal.WaitAsync(wait).ConfigureAwait(false);
             string? id; PresenceActivity? desired; bool stopping; int epoch; long version;
-            lock (_gate) (id, desired, stopping, epoch, version) = (_id, _desired, _stopping, _privacyGeneration, _version);
+            PublicAlbumCover? cover;
+            lock (_gate) (id, desired, stopping, epoch, version, cover) = (_id, _desired, _stopping, _privacyGeneration, _version, _cover);
             wait = Timeout.InfiniteTimeSpan;
             try
             {
                 if (session is not null && (stopping || desired is null || activeId != id || seenPrivacy != epoch || session.Ended.IsCompleted))
                 {
-                    if (!session.Ended.IsCompleted)
+                    if (session.Ended.IsCompleted)
+                    {
+                        lock (_gate) CancelCoverLocked();
+                    }
+                    else
                     {
                         using var clear = new CancellationTokenSource(TimeSpan.FromMilliseconds(650));
                         try { await session.SetAsync(null, clear.Token).ConfigureAwait(false); }
@@ -154,12 +182,28 @@ internal sealed class DiscordPresencePublisher
                 if (lastWrite != 0 && _spacing - Stopwatch.GetElapsedTime(lastWrite) is var cool && cool > TimeSpan.Zero)
                 { wait = cool; continue; }
                 using var write = new CancellationTokenSource(TimeSpan.FromMilliseconds(1600));
-                await session.SetAsync(desired, write.Token).ConfigureAwait(false);
+                try { await session.SetAsync(cover is not null ? desired with { Cover = cover } : desired, write.Token).ConfigureAwait(false); }
+                catch (DiscordRejectedException) when (cover is not null)
+                {
+                    // Some clients may refuse external assets. Keep the previously working text and timing.
+                    lastWrite = Stopwatch.GetTimestamp();
+                    lock (_gate)
+                    {
+                        if (_privacyGeneration == epoch && ReferenceEquals(_cover, cover))
+                        {
+                            _cover = null; ++_version;
+                            SignalLocked();
+                        }
+                    }
+                    continue;
+                }
                 sent = version; lastWrite = Stopwatch.GetTimestamp();
                 _status("Activity accepted by Discord desktop.");
+                TryStartCoverLookup(version);
             }
             catch (Exception e) when (IsExpected(e))
             {
+                lock (_gate) CancelCoverLocked();
                 if (session is not null) await session.DisposeAsync().ConfigureAwait(false);
                 session = null; activeId = null; sent = -1; lastWrite = 0; failedId = id; lastFailure = Stopwatch.GetTimestamp();
                 if (stopping) return;
@@ -167,6 +211,71 @@ internal sealed class DiscordPresencePublisher
                 wait = _retry;
             }
         }
+    }
+
+    private void TryStartCoverLookup(long acceptedVersion)
+    {
+        lock (_gate)
+        {
+            // Do not look up anything if Discord hasn't accepted our current activity.
+            if (_stopping || acceptedVersion != _version || _coverAttempted || _coverKey is null) return;
+            _coverAttempted = true;
+            var work = new CoverWork(_coverKey);
+            _coverWork = work;
+            _ = Task.Run(() => ResolveCoverAsyncCore(work));
+        }
+    }
+
+    private async Task ResolveCoverAsyncCore(CoverWork work)
+    {
+        PublicAlbumCover? cover = null;
+        Task? canceled;
+        try
+        {
+            var token = work.Cancellation.Token;
+            token.ThrowIfCancellationRequested();
+            var resolve = ResolveCoverAsync;
+            if (resolve is null)
+            {
+                lock (_gate) resolve = (_coverLookup ??= new PublicAlbumCoverLookup()).FindAsync;
+            }
+            cover = await resolve(work.Key, token).ConfigureAwait(false);
+        }
+        catch (Exception error) when (error is HttpRequestException || IsExpected(error)) { }
+        finally
+        {
+            lock (_gate)
+            {
+                canceled = work.Canceling;
+                // A disabled setting, changed album, or disconnected client retires the pending operation.
+                if (ReferenceEquals(_coverWork, work))
+                {
+                    _coverWork = null;
+                    if (cover is not null)
+                    {
+                        _cover = cover; ++_version;
+                        SignalLocked();
+                    }
+                }
+            }
+            try { if (canceled is not null) await canceled.ConfigureAwait(false); }
+            finally { work.Cancellation.Dispose(); }
+        }
+    }
+
+    private void CancelCoverLocked()
+    {
+        if (_coverWork is not { } work) return;
+        _coverWork = null;
+        _coverAttempted = false;
+        work.Canceling = work.Cancellation.CancelAsync();
+    }
+
+    private sealed class CoverWork(PublicAlbumKey key)
+    {
+        public PublicAlbumKey Key { get; } = key;
+        public CancellationTokenSource Cancellation { get; } = new();
+        public Task? Canceling { get; set; }
     }
 
     internal static bool IsExpected(Exception error) => error is System.IO.IOException or System.IO.InvalidDataException or
