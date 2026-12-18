@@ -1,15 +1,11 @@
-using System.Runtime.InteropServices;
 using Dextromethorphan.Core.Abstractions;
 using Dextromethorphan.Core.Models;
 using Windows.Media;
-using WinRT;
 
 namespace Dextromethorphan.App.WindowsIntegration;
 
 public sealed class SystemMediaTransportService : ISystemMediaTransportService
 {
-    private static readonly Guid InteropId = new("DDB0472D-C911-4A1F-86D9-DC3D71A95F5A");
-    private static readonly Guid ControlsId = new("99FA3FF4-1742-42A6-902E-087D41F965EC");
     private static readonly TimeSpan TimelineThrottleInterval = TimeSpan.FromMilliseconds(500);
     private static readonly TimeSpan TimelineSeekJumpTolerance = TimeSpan.FromSeconds(1.5);
 
@@ -61,19 +57,10 @@ public sealed class SystemMediaTransportService : ISystemMediaTransportService
             ObjectDisposedException.ThrowIf(_disposed, this);
             if (_controls is not null) return;
             if (windowHandle == 0) throw new ArgumentException("A valid window handle is required.", nameof(windowHandle));
-            nint className = 0;
-            nint factoryPointer = 0;
-            nint controlsPointer = 0;
             try
             {
-                Marshal.ThrowExceptionForHR(WindowsCreateString("Windows.Media.SystemMediaTransportControls", 37, out className));
-                var interopId = InteropId;
-                Marshal.ThrowExceptionForHR(RoGetActivationFactory(className, ref interopId, out factoryPointer));
-                var factory = (ISystemMediaTransportControlsInterop)Marshal.GetObjectForIUnknown(factoryPointer);
-                var controlsId = ControlsId;
-                Marshal.ThrowExceptionForHR(factory.GetForWindow(windowHandle, ref controlsId, out controlsPointer));
-                var winrtControls = MarshalInterface<SystemMediaTransportControls>.FromAbi(controlsPointer);
-                _controls = new WinRtControlsAdapter(winrtControls);
+                // The SDK projection owns the runtime-class string, vtable and COM references.
+                _controls = new WinRtControlsAdapter(SystemMediaTransportControlsInterop.GetForWindow(windowHandle));
                 ResetCachedPresentationState();
                 ConfigureControls(_controls);
                 Error = null;
@@ -89,12 +76,6 @@ public sealed class SystemMediaTransportService : ISystemMediaTransportService
                 Error = "System media controls are unavailable: " + exception.Message;
                 _controls = null;
                 ResetCachedPresentationState();
-            }
-            finally
-            {
-                if (controlsPointer != 0) MarshalInterface<SystemMediaTransportControls>.DisposeAbi(controlsPointer);
-                if (factoryPointer != 0) Marshal.Release(factoryPointer);
-                if (className != 0) WindowsDeleteString(className);
             }
         }
 
@@ -344,22 +325,4 @@ public sealed class SystemMediaTransportService : ISystemMediaTransportService
         private void ControlsOnPlaybackPositionChangeRequested(SystemMediaTransportControls sender, PlaybackPositionChangeRequestedEventArgs args) =>
             CommandRequested?.Invoke(this, new MediaTransportCommandEventArgs(MediaTransportCommand.Seek, args.RequestedPlaybackPosition));
     }
-
-    [ComImport]
-    [Guid("DDB0472D-C911-4A1F-86D9-DC3D71A95F5A")]
-    [InterfaceType(ComInterfaceType.InterfaceIsIInspectable)]
-    private interface ISystemMediaTransportControlsInterop
-    {
-        [PreserveSig]
-        int GetForWindow(nint appWindow, ref Guid interfaceId, out nint mediaTransportControl);
-    }
-
-    [DllImport("combase.dll", ExactSpelling = true)]
-    private static extern int RoGetActivationFactory(nint activatableClassId, ref Guid interfaceId, out nint factory);
-
-    [DllImport("combase.dll", ExactSpelling = true, CharSet = CharSet.Unicode)]
-    private static extern int WindowsCreateString(string sourceString, int length, out nint value);
-
-    [DllImport("combase.dll", ExactSpelling = true)]
-    private static extern int WindowsDeleteString(nint value);
 }
