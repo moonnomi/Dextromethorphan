@@ -27,6 +27,8 @@ public sealed record LyricsDocument(
 
 public sealed class LyricsDocumentService(ISettingsService settings)
 {
+    private static readonly UTF8Encoding SidecarEncoding = new(false);
+
     public async Task<IReadOnlyList<LyricsDocument>> DiscoverAsync(Track track, CancellationToken cancellationToken = default)
     {
         var documents = new List<LyricsDocument>();
@@ -79,7 +81,9 @@ public sealed class LyricsDocumentService(ISettingsService settings)
 
     public async Task<LyricsDocument> SaveAsync(Track track, string content, LyricsDocument? current, CancellationToken cancellationToken = default)
     {
-        if (content.Length > LrcParser.MaximumContentLength) throw new InvalidDataException("Lyrics exceed the 2 MB safety limit.");
+        if (content.Length > LrcParser.MaximumContentLength
+            || SidecarEncoding.GetByteCount(content) > LrcParser.MaximumContentLength)
+            throw new InvalidDataException("Lyrics exceed the 2 MB safety limit.");
         var path = current is { Kind: LyricsSourceKind.LocalFile, FilePath: { } existing }
             ? existing
             : Path.ChangeExtension(track.EffectiveMediaPath, ".lrc");
@@ -87,7 +91,7 @@ public sealed class LyricsDocumentService(ISettingsService settings)
         var temporary = fullPath + ".tmp-" + Guid.NewGuid().ToString("N");
         try
         {
-            await File.WriteAllTextAsync(temporary, content, new UTF8Encoding(false), cancellationToken);
+            await File.WriteAllTextAsync(temporary, content, SidecarEncoding, cancellationToken);
             File.Move(temporary, fullPath, true);
         }
         finally

@@ -170,7 +170,8 @@ public sealed class LrclibLyricsProvider
             // Keep valid positive caches and new negative results; recheck only old empty entries.
             if (cache?.Results is null || (cache.Version == 0 && cache.Results.Count == 0)
                 || DateTimeOffset.UtcNow - cache.CachedAt > TimeSpan.FromDays(30)) return null;
-            return cache.Results.Where(HasUsableLyrics).Select(ToDocument).ToArray();
+            var usable = cache.Results.Where(HasUsableLyrics).Select(ToDocument).ToArray();
+            return usable.Length == 0 && cache.Results.Count > 0 ? null : usable;
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException)
         {
@@ -236,9 +237,9 @@ public sealed class LrclibLyricsProvider
     }
 
     private static bool HasUsableLyrics(LrclibRecord record) =>
-        record.Instrumental
-        || !string.IsNullOrWhiteSpace(record.SyncedLyrics)
-        || !string.IsNullOrWhiteSpace(record.PlainLyrics);
+        record is { Id: > 0 } &&
+        (record.Instrumental || !string.IsNullOrWhiteSpace(record.SyncedLyrics)
+        || !string.IsNullOrWhiteSpace(record.PlainLyrics));
 
     private static LyricsDocument ToDocument(LrclibRecord record)
     {

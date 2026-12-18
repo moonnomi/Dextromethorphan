@@ -113,6 +113,24 @@ public sealed class LrclibLyricsProviderTests : IDisposable
         Assert.Equal(2, handler.RequestCount);
     }
 
+    [Fact]
+    public async Task MalformedExactAndSearchRecordsCannotHideASelectableMatch()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        const string missingId = """{"trackName":"unselectable","plainLyrics":"some text"}""";
+        var (provider, handler, _) = await CreateProviderAsync(true, ct, req =>
+            JsonResponse(HttpStatusCode.OK, req.RequestUri!.AbsolutePath == "/api/get"
+                ? missingId
+                : "[null," + missingId + "," + ResultJson + "]"));
+        var track = TrackAt();
+
+        var found = Assert.Single(await provider.SearchAsync(track, ct));
+        Assert.Equal(3396226, found.SourceId);
+        await provider.RememberSelectionAsync(track, found, ct);
+        Assert.Equal(found, await provider.LoadSelectedAsync(track, ct));
+        Assert.Equal(2, handler.RequestCount);
+    }
+
     private async Task<(LrclibLyricsProvider Provider, RecordingHandler Handler, JsonSettingsService Settings)> CreateProviderAsync(
         bool enabled,
         CancellationToken cancellationToken,

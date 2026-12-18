@@ -1,5 +1,6 @@
 using System.Text;
 using Dextromethorphan.App.Lyrics;
+using Dextromethorphan.Core.Lyrics;
 using Dextromethorphan.Core.Models;
 using Dextromethorphan.Infrastructure.Settings;
 using Dextromethorphan.Infrastructure.Storage;
@@ -62,6 +63,27 @@ public sealed class LyricsDocumentServiceTests : IDisposable
         await service.RemoveAsync(track, document, cancellationToken);
         Assert.False(File.Exists(document.FilePath));
         Assert.Equal([1, 2, 3], await File.ReadAllBytesAsync(media, cancellationToken));
+    }
+
+    [Fact]
+    public async Task Utf8SidecarAtLimitRoundTripsAndOversizedEditLeavesItUntouched()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        Directory.CreateDirectory(_root);
+        var media = Path.Combine(_root, "song.flac");
+        var track = TrackAt(media);
+        var service = await CreateServiceAsync(ct);
+        var limit = LrcParser.MaximumContentLength;
+        var atLimit = new string('\u65E5', limit / 3) + new string('x', limit % 3);
+        var saved = await service.SaveAsync(track, atLimit, null, ct);
+
+        await Assert.ThrowsAsync<InvalidDataException>(() => service.SaveAsync(track, atLimit + "x", saved, ct));
+
+        var selected = await service.LoadPreferredAsync(track, ct);
+        Assert.NotNull(selected);
+        Assert.Equal(saved.FilePath, selected.FilePath);
+        Assert.Equal(atLimit, selected.Content);
+        Assert.Equal(limit, new FileInfo(saved.FilePath!).Length);
     }
 
     [Theory]
