@@ -299,9 +299,29 @@
                                 </WrapPanel>
                                 <CheckBox Content="Show the current synced lyric" IsChecked="{Binding DiscordShareSyncedLyric}"
                                           AutomationProperties.AutomationId="DiscordShareSyncedLyric" Margin="0,6,0,0"
-                                          AutomationProperties.HelpText="Shares one short current lyric line to your Discord profile instead of artist and album. Off by default. Uses already-loaded timed lyrics only; some fast lines are skipped."/>
-                                <TextBlock Text="Uses the timed lyrics already loaded in the player. Only the current line is shared, and Discord updates every few seconds."
+                                          AutomationProperties.HelpText="Shares timed lyrics instead of artist and album. Shares one current line by default, or consecutive lines when Lyric blocks is on. Off by default."/>
+                                <TextBlock Text="Uses timed lyrics already loaded in the player. By default it shares the current line; Lyric blocks can include upcoming lines in the same window."
                                            Foreground="{DynamicResource TextMutedBrush}" FontSize="11" TextWrapping="Wrap" Margin="0,2,0,4"/>
+                                <StackPanel IsEnabled="{Binding DiscordShareSyncedLyric}" Margin="0,5,0,3">
+                                    <CheckBox Content="Lyric blocks" IsChecked="{Binding DiscordLyricBlocksEnabled}"
+                                              AutomationProperties.AutomationId="DiscordLyricBlocksEnabled"
+                                              AutomationProperties.HelpText="Share consecutive timed lyric lines in a short window rather than one current line. Off by default."/>
+                                    <StackPanel IsEnabled="{Binding DiscordLyricBlocksEnabled}" Margin="24,4,0,0">
+                                        <Grid Width="236" HorizontalAlignment="Left">
+                                            <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                            <Label Content="Lyric block duration" Padding="0" Target="{Binding ElementName=DiscordLyricBlockSlider}"/>
+                                            <TextBlock Grid.Column="1" Text="{Binding DiscordLyricBlockSeconds, StringFormat={}{0} s}" Foreground="{DynamicResource AccentBrush}"/>
+                                        </Grid>
+                                        <Slider x:Name="DiscordLyricBlockSlider" Width="236" HorizontalAlignment="Left" Minimum="5" Maximum="10"
+                                                TickFrequency="1" IsSnapToTickEnabled="True" SmallChange="1" LargeChange="2"
+                                                Value="{Binding DiscordLyricBlockSeconds, Mode=TwoWay}"
+                                                AutomationProperties.AutomationId="DiscordLyricBlockSeconds" AutomationProperties.Name="Lyric block duration"
+                                                AutomationProperties.ItemStatus="{Binding DiscordLyricBlockSeconds, StringFormat={}{0} seconds}"
+                                                AutomationProperties.HelpText="Duration in seconds of the track, not the Discord update interval. Arrow keys adjust in one-second steps."/>
+                                        <TextBlock Text="Uses track time, separate from Update delay. Discord may skip a block or show less text; the full lyrics stay in the player."
+                                                   Foreground="{DynamicResource TextMutedBrush}" FontSize="11" TextWrapping="Wrap" Margin="0,3,0,0"/>
+                                    </StackPanel>
+                                </StackPanel>
                                 <CheckBox Content="Show public album covers" IsChecked="{Binding DiscordShareArtwork}"
                                           IsEnabled="{Binding DiscordPresenceEnabled}" Margin="0,8,0,2"
                                           AutomationProperties.AutomationId="DiscordShareArtwork"

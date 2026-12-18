@@ -2,7 +2,7 @@ using Dextromethorphan.Core.Models;
 
 namespace Dextromethorphan.App.ViewModels;
 
-internal sealed class LyricPlaybackTimeline
+internal sealed partial class LyricPlaybackTimeline
 {
     private readonly IReadOnlyList<LyricLineViewModel> _lines;
     private readonly TimestampGroup[] _groups;
@@ -67,7 +67,11 @@ internal sealed class LyricPlaybackTimeline
     internal LyricLine? PrimaryAt(TimeSpan position)
     {
         var target = FindGroup(position);
-        if (target < 0) return null;
+        return target < 0 ? null : ActivePrimary(target, position);
+    }
+
+    private LyricLine? ActivePrimary(int target, TimeSpan position)
+    {
         var group = _groups[target];
         for (var i = group.First; i < group.End; i++)
         {

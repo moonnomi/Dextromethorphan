@@ -144,6 +144,29 @@ public sealed class SettingsMilestoneTests : IDisposable
     }
 
     [Fact]
+    public async Task LyricBlockSettingsPersistSeparatelyFromPacingAndResetToSingleLine()
+    {
+        var token = TestContext.Current.CancellationToken;
+        var paths = new AppPaths(_root);
+        var initial = new JsonSettingsService(paths);
+        await initial.InitializeAsync(token);
+        Assert.False(initial.Current.DiscordPresence.LyricBlocksEnabled);
+        Assert.Equal(5, initial.Current.DiscordPresence.LyricBlockSeconds);
+        var options = new DiscordPresenceOptions { LyricBlocksEnabled = true, LyricBlockSeconds = 8, ShareSyncedLyric = true, UpdateDelaySeconds = .5 };
+        await initial.UpdateAsync(settings => settings.DiscordPresence = options, token);
+
+        var restored = new JsonSettingsService(paths);
+        await restored.InitializeAsync(token);
+        Assert.Equal(options, restored.Current.DiscordPresence);
+        await restored.ResetAsync(SettingsResetScope.Playback, token);
+        Assert.False(restored.Current.DiscordPresence.LyricBlocksEnabled);
+        Assert.Equal(5, restored.Current.DiscordPresence.LyricBlockSeconds);
+        Assert.Equal(1, restored.Current.DiscordPresence.UpdateDelaySeconds);
+        Assert.Equal(5, (options with { LyricBlockSeconds = -1 }).Normalize().LyricBlockSeconds);
+        Assert.Equal(10, (options with { LyricBlockSeconds = 99 }).Normalize().LyricBlockSeconds);
+    }
+
+    [Fact]
     public async Task NewFieldsRoundTripThroughJsonPersistence()
     {
         var cancellationToken = TestContext.Current.CancellationToken;

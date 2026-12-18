@@ -8,6 +8,9 @@ public sealed record DiscordPresenceOptions
     public const double MinimumUpdateDelaySeconds = .5;
     public const double MaximumUpdateDelaySeconds = 10;
     public const double DefaultUpdateDelaySeconds = 1;
+    public const int MinimumLyricBlockSeconds = 5;
+    public const int MaximumLyricBlockSeconds = 10;
+    public const int DefaultLyricBlockSeconds = 5;
 
     public bool Enabled { get; init; }
     public string ApplicationId { get; init; } = "";
@@ -18,6 +21,8 @@ public sealed record DiscordPresenceOptions
     public bool ShareArtwork { get; init; }
     public bool ShowArtworkFallback { get; init; }
     public bool ShareSyncedLyric { get; init; }
+    public bool LyricBlocksEnabled { get; init; }
+    public int LyricBlockSeconds { get; init; } = DefaultLyricBlockSeconds;
     public bool ShowGitHubButton { get; init; }
     public double UpdateDelaySeconds { get; init; } = DefaultUpdateDelaySeconds;
 
@@ -34,10 +39,15 @@ public sealed record DiscordPresenceOptions
             ? Math.Round(Math.Clamp(seconds, MinimumUpdateDelaySeconds, MaximumUpdateDelaySeconds) * 2, MidpointRounding.AwayFromZero) / 2
             : DefaultUpdateDelaySeconds;
 
+    public static int NormalizeLyricBlockSeconds(int seconds) =>
+        Math.Clamp(seconds, MinimumLyricBlockSeconds, MaximumLyricBlockSeconds);
+
     public DiscordPresenceOptions Normalize()
     {
         var id = PublicId(ApplicationId);
         var delay = NormalizeUpdateDelay(UpdateDelaySeconds);
-        return id == ApplicationId && delay == UpdateDelaySeconds ? this : this with { ApplicationId = id, UpdateDelaySeconds = delay };
+        var blockSeconds = NormalizeLyricBlockSeconds(LyricBlockSeconds);
+        return id == ApplicationId && delay == UpdateDelaySeconds && blockSeconds == LyricBlockSeconds
+            ? this : this with { ApplicationId = id, UpdateDelaySeconds = delay, LyricBlockSeconds = blockSeconds };
     }
 }

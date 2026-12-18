@@ -11,26 +11,29 @@ internal sealed record PresenceActivity(string Details, string? State, long? Sta
 {
     public PublicAlbumCover? Cover { get; init; }
     public bool IsSyncedLyric { get; init; }
+    public bool IsLyricBlock { get; init; }
     public bool UseFallbackTile { get; init; }
     public bool ShowGitHubButton { get; init; }
 
-    public static PresenceActivity Create(DiscordPresenceOptions options, Track track, TimeSpan position, TimeSpan duration, double speed, DateTimeOffset now, string? currentLyric = null)
+    public static PresenceActivity Create(DiscordPresenceOptions options, Track track, TimeSpan position, TimeSpan duration,
+        double speed, DateTimeOffset now, string? currentLyric = null, string? currentBlock = null)
     {
         var title = options.ShareTitle ? SafeText(track.Title) : null;
         var artist = options.ShareArtist ? SafeText(track.Artist) : null;
         var album = options.ShareAlbum ? SafeText(track.Album) : null;
         var byline = artist is null ? album : album is null ? artist : Trim(artist + " · " + album);
         var details = title ?? "Listening to music";
-        var lyric = options.ShareSyncedLyric ? FormatLyric(currentLyric) : null;
+        var blockMode = options.ShareSyncedLyric && options.LyricBlocksEnabled;
+        var lyric = options.ShareSyncedLyric ? (blockMode ? currentBlock : FormatLyric(currentLyric)) : null;
         if (lyric is not null) byline = lyric;
         if (!options.ShareTime || duration <= TimeSpan.Zero)
-            return new(details, byline, null, null) { IsSyncedLyric = lyric is not null, ShowGitHubButton = options.ShowGitHubButton };
+            return new(details, byline, null, null) { IsSyncedLyric = lyric is not null, IsLyricBlock = blockMode && lyric is not null, ShowGitHubButton = options.ShowGitHubButton };
         speed = double.IsFinite(speed) ? Math.Clamp(speed, .25, 4) : 1;
         var length = Math.Clamp(duration.TotalSeconds, 0, 366 * 86400);
         var progress = Math.Clamp(position.TotalSeconds, 0, length);
         var current = now.ToUnixTimeSeconds();
         return new(details, byline, current - (long)Math.Round(progress / speed), current + (long)Math.Round((length - progress) / speed))
-            { IsSyncedLyric = lyric is not null, ShowGitHubButton = options.ShowGitHubButton };
+            { IsSyncedLyric = lyric is not null, IsLyricBlock = blockMode && lyric is not null, ShowGitHubButton = options.ShowGitHubButton };
     }
 
     internal static string? FormatLyric(string? text)
@@ -107,6 +110,7 @@ internal sealed class DiscordPresencePublisher
     private bool _stopping;
     private int _privacyGeneration;
     private long _version;
+    private long? _lyricBlockUntil; // Monotonic local deadline; never serialized.
     private TimeSpan _updateDelay = TimeSpan.FromSeconds(DiscordPresenceOptions.DefaultUpdateDelaySeconds);
     private PublicAlbumKey? _coverKey;
     private PublicAlbumCover? _cover;
@@ -131,13 +135,20 @@ internal sealed class DiscordPresencePublisher
     }
 
     public void Set(string? id, PresenceActivity? activity, bool privacyChanged = false,
-        PublicAlbumKey? coverKey = null, bool useFallbackTile = false)
+        PublicAlbumKey? coverKey = null, bool useFallbackTile = false, long? lyricBlockUntil = null)
     {
         lock (_gate)
         {
+            if (_stopping) return;
             if (activity is null || id is null) { coverKey = null; useFallbackTile = false; }
-            if (_stopping || (!privacyChanged && _id == id && Equals(_desired, activity)
-                && _coverKey == coverKey && _fallbackEnabled == useFallbackTile)) return;
+            if (activity is not { IsLyricBlock: true } || id is null) lyricBlockUntil = null;
+            if (!privacyChanged && _id == id && Equals(_desired, activity)
+                && _coverKey == coverKey && _fallbackEnabled == useFallbackTile)
+            {
+                if (lyricBlockUntil is { } until) RefreshBlockDeadlineLocked(until);
+                return;
+            }
+            _lyricBlockUntil = lyricBlockUntil;
             if (privacyChanged || _id != id || activity is null) ++_privacyGeneration;
             if (privacyChanged || _id != id || _coverKey != coverKey || _fallbackEnabled != useFallbackTile)
             {
@@ -155,6 +166,22 @@ internal sealed class DiscordPresencePublisher
         }
     }
 
+    public void RefreshBlockDeadline(long until)
+    {
+        lock (_gate)
+        {
+            if (!_stopping && _desired is { IsLyricBlock: true })
+                RefreshBlockDeadlineLocked(until);
+        }
+    }
+
+    private void RefreshBlockDeadlineLocked(long until)
+    {
+        if (_lyricBlockUntil is { } previous && previous <= Stopwatch.GetTimestamp() && until > previous)
+            SignalLocked(); // A fresh same-text window may now replace an expired unsent one.
+        _lyricBlockUntil = until;
+    }
+
     public void SetUpdateDelay(double seconds)
     {
         var delay = TimeSpan.FromSeconds(DiscordPresenceOptions.NormalizeUpdateDelay(seconds));
@@ -170,7 +197,7 @@ internal sealed class DiscordPresencePublisher
     {
         lock (_gate)
         {
-            _stopping = true; _desired = null; ++_privacyGeneration; ++_version;
+            _stopping = true; _desired = null; _lyricBlockUntil = null; ++_privacyGeneration; ++_version;
             CancelCoverLocked();
             _coverKey = null;
             _cover = null;
@@ -237,7 +264,7 @@ internal sealed class DiscordPresencePublisher
                 lock (_gate) if (version != _version || _stopping) { SignalLocked(); continue; }
                 if (sent == version) continue;
                 var now = Stopwatch.GetElapsedTime(clockStart);
-                var changedLyric = desired.IsSyncedLyric &&
+                var changedLyric = desired.IsSyncedLyric && !desired.IsLyricBlock &&
                     !string.Equals(lastContent?.State, desired.State, StringComparison.Ordinal);
                 var cool = _spacing is { } legacy
                     ? (lastWrite == 0 ? TimeSpan.Zero : legacy - Stopwatch.GetElapsedTime(lastWrite))
@@ -245,7 +272,13 @@ internal sealed class DiscordPresencePublisher
                 if (cool > TimeSpan.Zero) { wait = cool; continue; }
                 // Re-check just before writing: paced work must never resurrect an
                 // old line after the user disables sharing or changes tracks.
-                lock (_gate) if (version != _version || _stopping || updateDelay != _updateDelay) { SignalLocked(); continue; }
+                lock (_gate)
+                {
+                    if (version != _version || _stopping || updateDelay != _updateDelay) { SignalLocked(); continue; }
+                    // The rate gate may outlast a source-clock window. Drop that
+                    // pending block, not a newer snapshot or an immediate clear.
+                    if (_lyricBlockUntil is { } until && Stopwatch.GetTimestamp() >= until) continue;
+                }
                 _cadence.Record(now);
                 using var write = new CancellationTokenSource(TimeSpan.FromMilliseconds(1600));
                 var activity = cover is not null ? desired with { Cover = cover }
