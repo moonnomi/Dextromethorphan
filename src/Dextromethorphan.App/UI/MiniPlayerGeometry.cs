@@ -65,21 +65,49 @@ internal static class MiniPlayerGeometry
         // resting edge, this means a fully pulled square needs no residual settle clock.
         if (p <= 0) return start;
         if (p >= 1) return new(SquareAt(stage, new(origin.X + origin.Width / 2 + d.X, origin.Y - lift)), 1);
-        // First the wide bar necks in, then its bottom edge lifts clear of the shelf.
-        var width = Lerp(origin.Width, side, p * (1.65 - .65 * p));
-        var height = Lerp(origin.Height, side, p);
+        // Keep the grip under the finger. Only the outline bends, not the contents.
+        var size = MaterialSize(stage, start, new(new Rect(0, 0, side, side), 1), p);
         var center = origin.X + origin.Width / 2 + d.X * p;
-        return new(Inside(new Rect(center - width / 2, origin.Y - lift, width, height), stage),
+        return new(Inside(new Rect(new Point(center - size.Width / 2, origin.Y - lift), size), stage),
             Lerp(start.Mix, 1, p));
     }
 
-    internal static Rect Drag(Size stage, Rect start, Vector d, Vector step, bool motion)
+    internal static TransportPose Drag(Size stage, TransportPose start, Point point, Vector d, Vector step, bool motion)
     {
-        var side = Side(stage);
-        var tension = motion ? Math.Clamp((Math.Abs(step.X) - Math.Abs(step.Y)) * .09, -3.5, 3.5) : 0;
-        var width = side + tension;
-        return Inside(new Rect(start.X + start.Width / 2 + d.X - width / 2, start.Y + d.Y,
-            width, side - tension), stage);
+        if (d.LengthSquared == 0) return start;
+        var cx = start.Frame.X + start.Frame.Width / 2 + d.X;
+        var top = start.Frame.Y + d.Y;
+        var square = new TransportPose(SquareAt(stage, new(cx, top)), 1);
+        if (!motion) return square;
+
+        var dock = Dock(stage);
+        var pad = Padding(stage);
+        var travel = Math.Max(56, Side(stage) - dock.Height + 28);
+        // The square moves freely until its bottom meets the shelf. Further downward
+        // travel progressively spreads it into the actual bar, and pulling back undoes
+        // the same shape. A horizontal edge fade keeps passing the dock mouth continuous.
+        var edge = Math.Min(point.X - (dock.Left - 8), dock.Right + 8 - point.X);
+        var inLane = Math.Clamp(edge / 24, 0, 1);
+        var roomBelow = Math.Max(0, stage.Height - pad - start.Frame.Bottom);
+        var pressureTravel = Math.Max(0, d.Y - roomBelow) * inLane;
+        var pressure = Math.Clamp(pressureTravel / Math.Max(32, travel * start.Mix), 0, 1);
+        if (pressure >= 1) return new(dock, 0);
+
+        // A grip caught mid-settle starts with the outline actually on screen, even if
+        // its committed mode is already "square". Ordinary free moves stay square.
+        var freeTravel = new Vector(d.X, d.Y - pressureTravel).Length;
+        var unwind = Math.Clamp(freeTravel / Math.Max(48, travel * (1 - start.Mix)), 0, 1);
+        var freeSize = MaterialSize(stage, start, square, unwind);
+        var freeMix = Lerp(start.Mix, 1, unwind);
+        var tension = Math.Clamp((Math.Abs(step.X) - Math.Abs(step.Y)) * .09, -3.5, 3.5)
+            * Math.Min(1, freeTravel / 12) * freeMix;
+        var free = new TransportPose(new Rect(0, 0, Math.Max(0, freeSize.Width + tension),
+            Math.Max(0, freeSize.Height - tension)), freeMix);
+        var size = MaterialSize(stage, free, new(dock, 0), pressure);
+        var lockIn = pressure * pressure * (3 - 2 * pressure);
+        cx = Lerp(cx, dock.X + dock.Width / 2, lockIn);
+        top = Math.Min(top, stage.Height - size.Height - Lerp(pad, stage.Height - dock.Bottom, pressure));
+        return new(Inside(new Rect(new Point(cx - size.Width / 2, top), size), stage), freeMix * (1 - pressure));
     }
 
     internal static bool ShouldDock(Size stage, Rect start, Point point, Vector d)
@@ -93,22 +121,39 @@ internal static class MiniPlayerGeometry
 
     private static double Lerp(double a, double b, double p) => a + (b - a) * p;
 
-    internal static TransportPose Settle(TransportPose a, TransportPose b, double t, Size stage)
+    // The original held pull necks in earlier than its height grows:
+    // width(p) = lerp(dock, square, p + .65*p*(1-p)). Subdividing that same
+    // quadratic between any two poses scales its bend by (endMix-startMix)^2.
+    // Thus a partial release/reversal follows precisely the remaining contour;
+    // any small residual free-drag stretch in the actual endpoints decays with it.
+    private static Size MaterialSize(Size stage, TransportPose a, TransportPose b, double p)
+    {
+        var dm = b.Mix - a.Mix;
+        var neck = .65 * (Dock(stage).Width - Side(stage)) * dm * dm * p * (1 - p);
+        return new(Math.Max(0, Lerp(a.Frame.Width, b.Frame.Width, p) - neck),
+            Lerp(a.Frame.Height, b.Frame.Height, p));
+    }
+
+    internal static TransportPose Settle(TransportPose a, TransportPose b, double t, Size stage, double tangent = 0)
     {
         if (t <= 0) return a;
         if (t >= 1) return b;
-        // Position is critically quiet. Only the material's dimensions overshoot;
-        // cap that excursion in DIPs, not a percentage of a potentially 940-DIP bar.
-        var spring = 1 - Math.Exp(-8.7 * t) * (Math.Cos(10.8 * t) + 8.7 / 10.8 * Math.Sin(10.8 * t));
-        static double SizeAt(double start, double end, double p) => p <= 1
-            ? Lerp(start, end, p)
-            : end + Math.Clamp(end - start, -160, 160) * (p - 1);
-        var f = a.Frame; var dest = b.Frame;
-        var p = 1 - Math.Pow(1 - t, 3);
-        var w = Math.Max(0, SizeAt(f.Width, dest.Width, spring));
-        var h = Math.Max(0, SizeAt(f.Height, dest.Height, spring));
-        var cx = Lerp(f.X + f.Width / 2, dest.X + dest.Width / 2, p);
-        var cy = Lerp(f.Y + f.Height / 2, dest.Y + dest.Height / 2, p);
-        return new(Inside(new(cx - w / 2, cy - h / 2, w, h), stage), Lerp(a.Mix, b.Mix, Math.Clamp(spring, 0, 1)));
+        // Most of this finite clock is spent visibly reshaping the player, rather than
+        // arriving in the first few frames and spending the rest at its destination.
+        // Zero launch speed for activation, a bounded forward tangent for a moving grip.
+        var rest = 1 - t;
+        var load = t * t * rest;
+        var drive = t * t * (3 - 2 * t) + 8 * load * load + tangent * t * rest * rest * rest * rest;
+        var p = Math.Min(1, drive);
+        var size = MaterialSize(stage, a, b, p);
+        var from = a.Frame;
+        var to = b.Frame;
+        // A few DIPs of material rebound, never a scaled/frozen picture of the UI.
+        var rebound = Math.Max(0, drive - 1);
+        var w = Math.Max(0, size.Width + Math.Clamp(to.Width - from.Width, -160, 160) * rebound);
+        var h = Math.Max(0, size.Height + Math.Clamp(to.Height - from.Height, -160, 160) * rebound);
+        var cx = Lerp(from.X + from.Width / 2, to.X + to.Width / 2, p);
+        var cy = Lerp(from.Y + from.Height / 2, to.Y + to.Height / 2, p);
+        return new(Inside(new(cx - w / 2, cy - h / 2, w, h), stage), Lerp(a.Mix, b.Mix, p));
     }
 }

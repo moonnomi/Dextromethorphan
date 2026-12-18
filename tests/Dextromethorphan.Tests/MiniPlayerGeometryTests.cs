@@ -54,7 +54,7 @@ public sealed class MiniPlayerGeometryTests
         var detached = MiniPlayerGeometry.Pull(size, origin, new(4, -48), false);
         Assert.Equal(1, detached.Mix);
         Assert.Equal(detached.Frame.Width, detached.Frame.Height);
-        var moved = MiniPlayerGeometry.Drag(size, detached.Frame, new(15, -40), new(15, -40), false);
+        var moved = MiniPlayerGeometry.Drag(size, detached, new(415, 232), new(15, -40), new(15, -40), false).Frame;
         Assert.Equal(moved.Width, moved.Height);
     }
 
@@ -69,7 +69,7 @@ public sealed class MiniPlayerGeometryTests
         Assert.True(new Rect(stage).Contains(a));
         Assert.True(a.Left >= 12 && a.Right <= w - 12 && a.Top >= 12 && a.Bottom <= h - 12);
         Assert.Equal(a.Width, a.Height);
-        var b = MiniPlayerGeometry.Drag(stage, a, new(-x, -y), new(80, 0), true);
+        var b = MiniPlayerGeometry.Drag(stage, new(a, 1), new(a.X - x, a.Top - y), new(-x, -y), new(80, 0), true).Frame;
         Assert.True(new Rect(stage).Contains(b));
     }
 
@@ -100,6 +100,116 @@ public sealed class MiniPlayerGeometryTests
             Assert.InRange(f.Frame.Width, b.Frame.Width - 14, a.Frame.Width);
             Assert.InRange(f.Frame.Height, a.Frame.Height, b.Frame.Height + 14);
         });
+    }
+
+    [Theory]
+    [InlineData(.22)]
+    [InlineData(.51)]
+    [InlineData(.82)]
+    public void ReleasingPartWayAndUsingTheDockButtonFollowTheHeldContour(double initialMix)
+    {
+        var stage = new Size(1000, 700);
+        var dock = new TransportPose(MiniPlayerGeometry.Dock(stage), 0);
+        var mini = new TransportPose(MiniPlayerGeometry.DefaultSquare(stage), 1);
+        var travel = mini.Frame.Height - dock.Frame.Height + 28;
+        TransportPose Held(double mix) => MiniPlayerGeometry.Pull(stage, dock, new(0, -mix * travel), true);
+        var held = Held(initialMix);
+        foreach (var (from, to) in new[] { (held, mini), (held, dock), (dock, mini), (mini, dock) })
+        {
+            Assert.Equal(from, MiniPlayerGeometry.Settle(from, to, 0, stage));
+            foreach (var t in new[] { .035, .15, .32, .53, .68 })
+            {
+                var coast = MiniPlayerGeometry.Settle(from, to, t, stage);
+                var manuallyHeld = Held(coast.Mix);
+                Assert.Equal(manuallyHeld.Frame.Width, coast.Frame.Width, 7);
+                Assert.Equal(manuallyHeld.Frame.Height, coast.Frame.Height, 7);
+            }
+            Assert.Equal(to, MiniPlayerGeometry.Settle(from, to, 1, stage));
+        }
+    }
+
+    [Fact]
+    public void DownwardPressureSpreadsTheActualSquareAndCanBeScrubbedBack()
+    {
+        var stage = new Size(980, 660);
+        var grip = new Point(stage.Width / 2, stage.Height - 12 - MiniPlayerGeometry.Side(stage));
+        var square = new TransportPose(MiniPlayerGeometry.SquareAt(stage, grip), 1);
+        var dock = new TransportPose(MiniPlayerGeometry.Dock(stage), 0);
+        var travel = square.Frame.Height - dock.Frame.Height + 28;
+        TransportPose Push(double distance, bool motion = true) => MiniPlayerGeometry.Drag(stage, square,
+            grip + new Vector(0, distance), new(0, distance), new(0, 8), motion);
+        var shallow = Push(30);
+        var halfway = Push(travel / 2);
+        Assert.True(MiniPlayerGeometry.ShouldDock(stage, square.Frame, grip + new Vector(0, 30), new(0, 30)));
+        Assert.InRange(halfway.Mix, .4999, .5001);
+        Assert.True(shallow.Frame.Width > square.Frame.Width && shallow.Frame.Height < square.Frame.Height);
+        Assert.True(halfway.Frame.Width > shallow.Frame.Width && halfway.Frame.Height < shallow.Frame.Height);
+        var heldUp = MiniPlayerGeometry.Pull(stage, dock, new(0, -travel / 2), true);
+        Assert.Equal(heldUp.Frame.Width, halfway.Frame.Width, 7);
+        Assert.Equal(heldUp.Frame.Height, halfway.Frame.Height, 7);
+        Assert.Equal(dock, Push(travel + 1));
+        Assert.Equal(shallow, Push(30)); // reverse the same contact, no latched "hot" shape
+        Assert.Equal(square, Push(0));
+        Assert.Equal(square.Frame.Size, Push(travel, motion: false).Frame.Size);
+    }
+
+    [Fact]
+    public void SidewaysAndOutsideTheDockMouthRemainFreeMoves()
+    {
+        var stage = new Size(1480, 720);
+        var grip = new Point(740, stage.Height - 12 - MiniPlayerGeometry.Side(stage));
+        var start = new TransportPose(MiniPlayerGeometry.SquareAt(stage, grip), 1);
+        foreach (var delta in new[] { new Vector(127, 0), new Vector(-660, 95), new Vector(660, 95) })
+        {
+            var point = grip + delta;
+            Assert.False(MiniPlayerGeometry.ShouldDock(stage, start.Frame, point, delta));
+            Assert.Equal(1, MiniPlayerGeometry.Drag(stage, start, point, delta, default, true).Mix);
+        }
+    }
+
+    [Fact]
+    public void AGrabDuringSettleKeepsTheDisplayedGeometryInsteadOfSnappingToCommittedSquare()
+    {
+        var stage = new Size(964, 698);
+        var dock = new TransportPose(MiniPlayerGeometry.Dock(stage), 0);
+        var mini = new TransportPose(MiniPlayerGeometry.DefaultSquare(stage), 1);
+        foreach (var t in new[] { .12, .36, .57, .84 })
+        {
+            var current = MiniPlayerGeometry.Settle(dock, mini, t, stage);
+            var grip = new Point(current.Frame.X + current.Frame.Width / 2, current.Frame.Top + 8);
+            Assert.Equal(current, MiniPlayerGeometry.Drag(stage, current, grip, default, default, true));
+            var delta = new Vector(.01, -.01);
+            var next = MiniPlayerGeometry.Drag(stage, current, grip + delta, delta, delta, true);
+            Assert.InRange(Math.Abs(current.Frame.Width - next.Frame.Width), 0, .12);
+            Assert.InRange(Math.Abs(current.Frame.Height - next.Frame.Height), 0, .12);
+            Assert.InRange((current.Frame.Location - next.Frame.Location).Length, 0, .12);
+            Assert.Equal(current, MiniPlayerGeometry.Settle(current, dock, 0, stage)); // escape/reversal
+        }
+    }
+
+    [Fact]
+    public void ActivationShowsTheMiddleAndMovingReleaseCanCarryItsForwardVelocity()
+    {
+        var stage = new Size(980, 700);
+        var dock = new TransportPose(MiniPlayerGeometry.Dock(stage), 0);
+        var mini = new TransportPose(MiniPlayerGeometry.DefaultSquare(stage), 1);
+        Assert.InRange(MiniPlayerGeometry.Settle(dock, mini, .5, stage).Mix, .4, .72);
+        const double dt = .0001;
+        Assert.InRange(MiniPlayerGeometry.Settle(dock, mini, dt, stage, 1.4).Mix / dt, 1.39, 1.41);
+        Assert.InRange(MiniPlayerGeometry.Settle(dock, mini, dt, stage).Mix / dt, 0, .001);
+        Assert.Equal(mini, MiniPlayerGeometry.Settle(dock, mini, 1, stage, 1.4));
+    }
+
+    [Fact]
+    public void DockFeedbackIsThePlayerNotAnOverlayAndTheExplicitButtonStaysAccessible()
+    {
+        var doc = AccessibilityXamlContractTests.Load("src/Dextromethorphan.App/MainWindow.xaml");
+        XNamespace x = "http://schemas.microsoft.com/winfx/2006/xaml";
+        var stage = Assert.Single(doc.Descendants(), n => (string?)n.Attribute(x + "Name") == "TransportStage");
+        Assert.Equal("FloatingTransport", (string?)Assert.Single(stage.Elements()).Attribute(x + "Name"));
+        var button = Assert.Single(stage.Descendants(), n => (string?)n.Attribute(x + "Name") == "MiniDockButton");
+        Assert.Equal("Dock mini-player", (string?)button.Attribute("AutomationProperties.Name"));
+        Assert.Equal("Dock to playback bar", (string?)button.Attribute("ToolTip"));
     }
 
     [Fact]

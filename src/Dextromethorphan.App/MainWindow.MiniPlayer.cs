@@ -17,6 +17,8 @@ public partial class MainWindow
         internal TransportPose Start { get; } = start;
         internal bool WasMini { get; } = mini;
         internal bool Moved { get; set; }
+        internal long SampleTime { get; set; } = Environment.TickCount64;
+        internal double MixPerMs { get; set; }
     }
 
     private TransportGrab? _transportGrab;
@@ -24,7 +26,7 @@ public partial class MainWindow
     private Point? _miniAnchor;
     private bool _miniDetached;
     private bool _squareFace;
-    private bool? _dockHintHot;
+    private double _settleTangent;
     private AnimationClock? _transportSettle;
     private TransportPose _settleFrom;
     private TransportPose _settleTo;
@@ -61,13 +63,6 @@ public partial class MainWindow
             TransportStage.ActualHeight < 1) return;
         StopTransportClock();
         ClearTransportGrab();
-        var size = TransportStage.RenderSize;
-        var width = Math.Min(212, Math.Max(0, size.Width - 32));
-        MiniDockHint.Width = width;
-        MiniDockHint.Height = 28;
-        Canvas.SetLeft(MiniDockHint, (size.Width - width) / 2);
-        Canvas.SetTop(MiniDockHint, Math.Max(0, size.Height - 40));
-        Panel.SetZIndex(MiniDockHint, 2);
         SetTransportPose(CommittedTransportPose());
     }
 
@@ -120,20 +115,19 @@ public partial class MainWindow
     internal bool MoveTransportGrip(Point point)
     {
         if (_transportGrab is not { } g) return false;
+        if (point == g.Last) return g.Moved;
         var delta = point - g.Press;
         if (!g.Moved && !MiniPlayerGeometry.PassedDragThreshold(delta)) return false;
         if (!g.Moved) TransportGrip.Cursor = g.WasMini ? Cursors.SizeAll : Cursors.SizeNS;
         g.Moved = true;
         var stage = TransportStage.RenderSize;
-        if (g.WasMini)
-        {
-            SetDockHint(true, MiniPlayerGeometry.ShouldDock(stage, g.Start.Frame, point, delta));
-            SetTransportPose(new(MiniPlayerGeometry.Drag(stage, g.Start.Frame, delta, point - g.Last, AnimateMiniPlayer), 1));
-        }
-        else
-        {
-            SetTransportPose(MiniPlayerGeometry.Pull(stage, g.Start, delta, AnimateMiniPlayer));
-        }
+        var pose = g.WasMini
+            ? MiniPlayerGeometry.Drag(stage, g.Start, point, delta, point - g.Last, AnimateMiniPlayer)
+            : MiniPlayerGeometry.Pull(stage, g.Start, delta, AnimateMiniPlayer);
+        var now = Environment.TickCount64;
+        g.MixPerMs = (pose.Mix - _transportPose.Mix) / Math.Max(8, now - g.SampleTime);
+        g.SampleTime = now;
+        SetTransportPose(pose);
         g.Last = point;
         return true;
     }
@@ -144,7 +138,6 @@ public partial class MainWindow
         if (g.Last != point) MoveTransportGrip(point);
         _transportGrab = null;
         TransportGrip.Cursor = Cursors.Hand;
-        SetDockHint(false);
         if (!g.Moved)
         {
             // A paused mid-spring press can end just outside the native button without a click.
@@ -156,26 +149,17 @@ public partial class MainWindow
         var detached = g.WasMini ? !MiniPlayerGeometry.ShouldDock(stage, g.Start.Frame, point, delta)
             : MiniPlayerGeometry.ShouldDetach(delta);
         if (detached) _miniAnchor = new(g.Start.Frame.X + g.Start.Frame.Width / 2 + delta.X, g.Start.Frame.Y + delta.Y);
-        CommitMiniPlayer(detached);
+        // A held-still release eases out; a moving finger hands its remaining speed to
+        // the contour. No second preview or transform is removed on mouse-up.
+        var freshness = Math.Clamp(1 - (Environment.TickCount64 - g.SampleTime) / 100d, 0, 1);
+        CommitMiniPlayer(detached, freshness * g.MixPerMs);
         return true;
-    }
-
-    private void SetDockHint(bool visible, bool hot = false)
-    {
-        bool? state = visible ? hot : null;
-        if (_dockHintHot == state) return;
-        _dockHintHot = state;
-        MiniDockHint.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
-        if (!visible) return;
-        MiniDockHintText.Text = hot ? "Release to dock" : "Pull down to dock";
-        MiniDockHint.SetResourceReference(Border.BorderBrushProperty, hot ? "MaterialAccentBrush" : "BorderBrush");
     }
 
     private void ClearTransportGrab()
     {
         _transportGrab = null;
         if (TransportGrip is not null) TransportGrip.Cursor = Cursors.Hand;
-        if (MiniDockHint is not null) SetDockHint(false);
         if (TransportGrip?.IsMouseCaptured == true) TransportGrip.ReleaseMouseCapture();
     }
 
@@ -190,7 +174,7 @@ public partial class MainWindow
     private void TransportGrip_Click(object sender, RoutedEventArgs e) => CommitMiniPlayer(!_miniDetached);
     private void MiniDockButton_Click(object sender, RoutedEventArgs e) => CommitMiniPlayer(false);
 
-    private void CommitMiniPlayer(bool detached)
+    private void CommitMiniPlayer(bool detached, double mixPerMs = 0)
     {
         if (TransportStage.ActualWidth < 1) return;
         if (MiniDockButton.IsKeyboardFocusWithin || MiniOptionsButton.IsKeyboardFocusWithin ||
@@ -209,7 +193,7 @@ public partial class MainWindow
             ? "Drag to move; pull down to dock. Arrow keys move the player. Enter or Escape docks."
             : "Pull up, click, or press Enter to open the mini-player.");
         TransportGrip.ToolTip = detached ? "Drag to move · click to dock" : "Pull up or click for mini-player";
-        SettleTransport();
+        SettleTransport(mixPerMs);
     }
 
     // Called before the shell's normal fullscreen/Space shortcuts. Those shortcuts still
@@ -252,7 +236,7 @@ public partial class MainWindow
     // One finite WPF clock; no CompositionTarget.Rendering subscription, polling or idle timer.
     // Each tick changes actual layout, not a texture transform. The rounded clip, live sibling
     // crop and crisp controls therefore get the same arranged rectangle in the same layout pass.
-    private void SettleTransport()
+    private void SettleTransport(double mixPerMs = 0)
     {
         StopTransportClock();
         var target = CommittedTransportPose();
@@ -263,7 +247,9 @@ public partial class MainWindow
         }
         _settleFrom = _transportPose;
         _settleTo = target;
-        var time = Math.Abs(_settleFrom.Mix - target.Mix) > .03 ? 320 : 195;
+        var remaining = target.Mix - _settleFrom.Mix;
+        var time = Math.Round(170 + 150 * Math.Sqrt(Math.Abs(remaining)));
+        _settleTangent = Math.Abs(remaining) > .001 ? Math.Clamp(mixPerMs * time / remaining, 0, 1.6) : 0;
         var animation = new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(time)) { FillBehavior = FillBehavior.Stop };
         _transportSettle = (AnimationClock)animation.CreateClock(hasControllableRoot: true);
         _transportSettle.CurrentTimeInvalidated += TransportClock_Tick;
@@ -275,7 +261,7 @@ public partial class MainWindow
     {
         if (!ReferenceEquals(sender, _transportSettle) || _transportSettle?.CurrentProgress is not { } t) return;
         if (!AnimateMiniPlayer) { TransportClock_Completed(sender, e); return; }
-        SetTransportPose(MiniPlayerGeometry.Settle(_settleFrom, _settleTo, t, TransportStage.RenderSize));
+        SetTransportPose(MiniPlayerGeometry.Settle(_settleFrom, _settleTo, t, TransportStage.RenderSize, _settleTangent));
     }
 
     private void TransportClock_Completed(object? sender, EventArgs e)

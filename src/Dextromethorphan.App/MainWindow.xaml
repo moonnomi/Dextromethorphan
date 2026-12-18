@@ -383,11 +383,6 @@
                      the very same lens, native transport controls, seek binding and playback session. -->
                 <Canvas x:Name="TransportStage" Grid.Column="1" Panel.ZIndex="12" ClipToBounds="True"
                         Loaded="TransportStage_Loaded" Unloaded="TransportStage_Unloaded" SizeChanged="TransportStage_SizeChanged">
-                    <Border x:Name="MiniDockHint" Visibility="Collapsed" IsHitTestVisible="False" CornerRadius="16"
-                            BorderThickness="1" Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource BorderBrush}">
-                        <TextBlock x:Name="MiniDockHintText" Text="Pull down to dock" FontSize="11" FontWeight="SemiBold"
-                                   HorizontalAlignment="Center" VerticalAlignment="Center" Foreground="{DynamicResource TextBrush}"/>
-                    </Border>
                 <Grid x:Name="FloatingTransport" Width="0" Height="94"
                       SizeChanged="FloatingTransport_SizeChanged" PreviewMouseWheel="FloatingTransport_PreviewMouseWheel"
                       AutomationProperties.Name="Floating playback controls">
@@ -486,9 +481,16 @@
                                     AutomationProperties.Name="Mini-player playback options"/>
                             <Button x:Name="MiniDockButton" Style="{StaticResource IconButton}" Visibility="Collapsed"
                                     HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,4,10,0" Height="26" Width="32"
-                                    Click="MiniDockButton_Click" ToolTip="Dock player" AutomationProperties.Name="Dock mini-player" AutomationProperties.AutomationId="MiniDockButton">
-                                <Path Width="14" Height="14" Data="M7,1 L7,9 M3.7,5.8 L7,9.2 L10.3,5.8 M1.5,10.5 L1.5,12.5 L12.5,12.5 L12.5,10.5"
-                                      Stroke="{DynamicResource TextBrush}" StrokeThickness="1.45" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"/>
+                                    Click="MiniDockButton_Click" ToolTip="Dock to playback bar" AutomationProperties.Name="Dock mini-player" AutomationProperties.AutomationId="MiniDockButton">
+                                <!-- The square's two sides meet the solid playback bar. No directional
+                                     arrow: this action changes the player's shape, not its contents. -->
+                                <Grid Width="18" Height="16" IsHitTestVisible="False">
+                                    <Path Data="M7.25,11.5 V3.75 Q7.25,1.75 9.25,1.75 H13.75 Q15.75,1.75 15.75,3.75 V11.5 M10,4.75 H13"
+                                          Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
+                                          StrokeThickness="1.5" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"/>
+                                    <Border Height="4" Margin="0.75,0,0.75,1" VerticalAlignment="Bottom" CornerRadius="2"
+                                            Background="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"/>
+                                </Grid>
                             </Button>
                             <!-- Only this grip starts a drag. Artwork, buttons, timeline and waveforms
                                  stay native and interactive throughout the rest of the surface. -->
