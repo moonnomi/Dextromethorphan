@@ -261,7 +261,9 @@ internal sealed class DiscordPresencePublisher
                         if (_privacyGeneration == epoch && ReferenceEquals(_cover, cover) && _fallbackReady == fallback)
                         {
                             _cover = null;
-                            _fallbackReady = false;
+                            // Try the opted-in tile once after a rejected public image.
+                            // If the tile itself is rejected, continue with text only.
+                            _fallbackReady = cover is not null && _fallbackEnabled;
                             ++_version;
                             SignalLocked();
                         }

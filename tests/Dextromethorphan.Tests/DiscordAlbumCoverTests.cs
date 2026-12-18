@@ -304,6 +304,45 @@ public sealed class DiscordAlbumCoverTests
         finally { await publisher.StopAsync().WaitAsync(ct); }
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task DiscordRejectionOfPublicImageTriesOptedInTileBeforeDroppingAssets(bool rejectTile)
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        deadline.CancelAfter(TimeSpan.FromSeconds(5));
+        var ct = deadline.Token;
+        var session = new FakeDiscord { RejectCovers = true, RejectFallback = rejectTile };
+        var cover = PublicAlbumCover.FromArchiveRedirect(new Uri(FixtureUrl))!;
+        var resolveCount = 0;
+        var publisher = new DiscordPresencePublisher(_ => { }, (_, _) => Task.FromResult<IPresenceSession>(session), spacing: TimeSpan.Zero)
+        {
+            ResolveCoverAsync = (_, _) =>
+            {
+                Interlocked.Increment(ref resolveCount);
+                return Task.FromResult<PublicAlbumCover?>(cover);
+            }
+        };
+        var plain = new PresenceActivity("Fixture title", "Fixture timed line", 1000, 1080)
+        {
+            IsSyncedLyric = true,
+            ShowGitHubButton = true
+        };
+
+        try
+        {
+            publisher.Set("123456789012345678", plain, coverKey: Album, useFallbackTile: true);
+            Assert.Equal(plain, await session.Next(ct));
+            Assert.Equal(plain with { Cover = cover }, await session.Next(ct));
+            Assert.Equal(plain with { UseFallbackTile = true }, await session.Next(ct));
+            if (rejectTile) Assert.Equal(plain, await session.Next(ct));
+            Assert.Equal(1, resolveCount);
+            publisher.Set(null, null);
+            Assert.Null(await session.Next(ct));
+        }
+        finally { await publisher.StopAsync().WaitAsync(ct); }
+    }
+
     [Fact]
     public async Task DiscordRejectionOfImageFallsBackToTheSameTextActivity()
     {
@@ -579,12 +618,14 @@ public sealed class DiscordAlbumCoverTests
         private readonly TaskCompletionSource _ended = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private readonly Channel<PresenceActivity?> _writes = Channel.CreateUnbounded<PresenceActivity?>();
         public bool RejectCovers { get; init; }
+        public bool RejectFallback { get; init; }
         public Task Ended => _ended.Task;
 
         public async Task SetAsync(PresenceActivity? activity, CancellationToken cancellation)
         {
             await _writes.Writer.WriteAsync(activity, cancellation);
-            if (RejectCovers && activity?.Cover is not null) throw new DiscordRejectedException();
+            if ((RejectCovers && activity?.Cover is not null) || (RejectFallback && activity?.UseFallbackTile == true))
+                throw new DiscordRejectedException();
         }
 
         public ValueTask DisposeAsync() { _ended.TrySetResult(); return ValueTask.CompletedTask; }
