@@ -28,6 +28,7 @@ public sealed class AppPaths
         ArtworkCache = Path.Combine(Root, "artwork");
         LyricsCache = Path.Combine(Root, "lyrics");
         WaveformCache = Path.Combine(Root, "waveform-cache");
+        DiscordCoverCacheFile = Path.Combine(Root, "discord-cover-cache-v1.json");
         Logs = Path.Combine(Root, "logs");
     }
 
@@ -42,6 +43,7 @@ public sealed class AppPaths
     public string ArtworkCache { get; }
     public string LyricsCache { get; }
     public string WaveformCache { get; }
+    public string DiscordCoverCacheFile { get; }
     public string Logs { get; }
 
     internal static (string Root, bool Portable) ResolveRoot(

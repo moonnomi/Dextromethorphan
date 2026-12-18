@@ -312,6 +312,23 @@
                                           AutomationProperties.HelpText="First upload the no_cover_found artwork to your Discord application. The tile appears only if public cover sharing is on and no matching image was found."/>
                                 <TextBlock Text="Looks up album and artist names on MusicBrainz and shows matching public covers from the Cover Art Archive. Your own artwork and files are never uploaded. A cover can reveal the album even when the Album text is hidden."
                                            Foreground="{DynamicResource TextMutedBrush}" FontSize="11" TextWrapping="Wrap" Margin="0,4,0,0"/>
+                                <CheckBox Content="Show GitHub button" IsChecked="{Binding DiscordShowGitHubButton}" Margin="0,10,0,2"
+                                          AutomationProperties.AutomationId="DiscordShowGitHubButton"
+                                          AutomationProperties.HelpText="Adds a View on GitHub link to your activity for other people. Discord hides the button in your own profile view."/>
+                                <StackPanel Width="256" HorizontalAlignment="Left" Margin="0,10,0,0">
+                                    <Grid>
+                                        <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                        <Label Content="Update delay" Padding="0" Target="{Binding ElementName=DiscordDelaySlider}"/>
+                                        <TextBlock Grid.Column="1" Text="{Binding DiscordUpdateDelaySeconds, StringFormat={}{0:0.0} s}" Foreground="{DynamicResource AccentBrush}"/>
+                                    </Grid>
+                                    <Slider x:Name="DiscordDelaySlider" Minimum="0.5" Maximum="10" TickFrequency="0.5" IsSnapToTickEnabled="True"
+                                            SmallChange="0.5" LargeChange="1" Value="{Binding DiscordUpdateDelaySeconds, Mode=TwoWay}" Margin="0,3,0,0"
+                                            AutomationProperties.AutomationId="DiscordUpdateDelay" AutomationProperties.Name="Discord update delay"
+                                            AutomationProperties.ItemStatus="{Binding DiscordUpdateDelaySeconds, StringFormat={}{0:0.0} seconds}"
+                                            AutomationProperties.HelpText="Minimum delay between activity changes. Arrow keys adjust by half a second. Discord's update budget may make it wait longer."/>
+                                </StackPanel>
+                                <TextBlock Text="Minimum time between updates. Discord's update limit can make it wait longer; fast lyric lines may be skipped."
+                                           Foreground="{DynamicResource TextMutedBrush}" FontSize="11" TextWrapping="Wrap" Margin="0,4,0,0"/>
                                 <TextBlock Text="{Binding DiscordPresenceStatus}" Foreground="{DynamicResource AccentBrush}" TextWrapping="Wrap"
                                            Margin="0,8,0,0" FontSize="11" AutomationProperties.AutomationId="DiscordPresenceStatus" AutomationProperties.LiveSetting="Polite"/>
                             </StackPanel>

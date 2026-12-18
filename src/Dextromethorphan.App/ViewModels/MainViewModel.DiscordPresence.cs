@@ -31,6 +31,13 @@ public sealed partial class MainViewModel
     public bool DiscordShowArtworkFallback { get => _discordOptions.ShowArtworkFallback; set => ConfigureDiscord(_discordOptions with { ShowArtworkFallback = value }); }
     public bool DiscordShareSyncedLyric { get => _discordOptions.ShareSyncedLyric; set => ConfigureDiscord(_discordOptions with { ShareSyncedLyric = value }); }
 
+    public bool DiscordShowGitHubButton { get => _discordOptions.ShowGitHubButton; set => ConfigureDiscord(_discordOptions with { ShowGitHubButton = value }); }
+    public double DiscordUpdateDelaySeconds
+    {
+        get => _discordOptions.UpdateDelaySeconds;
+        set => ConfigureDiscord(_discordOptions with { UpdateDelaySeconds = DiscordPresenceOptions.NormalizeUpdateDelay(value) });
+    }
+
     public string DiscordPresenceStatus => IsSafeMode ? "Unavailable in Safe Mode. Nothing is shared."
         : !_discordOptions.Enabled ? "Off. Nothing is shared."
         : _discordOptions.ApplicationId.Length == 0 ? "Enter a valid numeric Application ID (17–20 digits). Nothing is shared."
@@ -40,16 +47,26 @@ public sealed partial class MainViewModel
     private void ConfigureDiscord(DiscordPresenceOptions options)
     {
         if (Equals(_discordOptions, options)) return;
-        _discordOptions = options;
-        RefreshDiscord(true); // revoke the old disclosure immediately, independently of settings persistence
-        RaiseDiscordOptions();
+        ApplyDiscordOptions(options);
         PersistSettings(s => s.DiscordPresence = options, nameof(DiscordPresenceEnabled));
     }
 
-    private void LoadDiscordOptions()
+    private void LoadDiscordOptions() => ApplyDiscordOptions((_settings.Current.DiscordPresence ?? new()).Normalize());
+
+    private void ApplyDiscordOptions(DiscordPresenceOptions options)
     {
-        _discordOptions = (_settings.Current.DiscordPresence ?? new()).Normalize();
-        RefreshDiscord(true);
+        var previous = _discordOptions;
+        _discordOptions = options;
+        var disclosureChanged = previous != (options with
+        {
+            ShowGitHubButton = previous.ShowGitHubButton,
+            UpdateDelaySeconds = previous.UpdateDelaySeconds
+        });
+        var buttonChanged = previous.ShowGitHubButton != options.ShowGitHubButton;
+        _discordPublisher?.SetUpdateDelay(options.UpdateDelaySeconds);
+        // Removing a shared field still clears immediately. A link edit only
+        // changes the payload; a delay edit doesn't publish anything by itself.
+        if (disclosureChanged || buttonChanged) RefreshDiscord(disclosureChanged, forceRefresh: buttonChanged);
         RaiseDiscordOptions();
     }
 
@@ -59,10 +76,11 @@ public sealed partial class MainViewModel
         Raise(nameof(DiscordShareArtist)); Raise(nameof(DiscordShareAlbum)); Raise(nameof(DiscordShareTime)); Raise(nameof(DiscordShareArtwork));
         Raise(nameof(DiscordShareSyncedLyric));
         Raise(nameof(DiscordShowArtworkFallback));
+        Raise(nameof(DiscordShowGitHubButton)); Raise(nameof(DiscordUpdateDelaySeconds));
         Raise(nameof(DiscordPresenceStatus));
     }
 
-    private void RefreshDiscord(bool configurationChanged = false, PlaybackSnapshot? presented = null)
+    private void RefreshDiscord(bool configurationChanged = false, PlaybackSnapshot? presented = null, bool forceRefresh = false)
     {
         if (IsSafeMode || _isShuttingDown || !_discordOptions.Enabled || _discordOptions.ApplicationId.Length == 0)
         { StopDiscord(); return; }
@@ -79,7 +97,7 @@ public sealed partial class MainViewModel
         var rate = double.IsFinite(snapshot.Speed) ? Math.Clamp(snapshot.Speed, .25, 4) : 1;
         var timingUnchanged = !_discordOptions.ShareTime || (_discordSpeed.Equals(rate) && _discordDuration == snapshot.Duration &&
             Math.Abs((snapshot.Position - _discordPosition).TotalSeconds - (now - _discordAnchor).TotalSeconds * rate) < 2);
-        if (!configurationChanged && ReferenceEquals(track, _discordTrack) && timingUnchanged &&
+        if (!configurationChanged && !forceRefresh && ReferenceEquals(track, _discordTrack) && timingUnchanged &&
             ReferenceEquals(_discordLyricLine, lyric)) return;
         var wasIdle = _discordTrack is null;
         _discordLyricLine = lyric;
@@ -90,12 +108,16 @@ public sealed partial class MainViewModel
             _discordConnectionStatus = "Connecting to Discord desktop…";
             Raise(nameof(DiscordPresenceStatus));
         }
-        _discordPublisher ??= new DiscordPresencePublisher(text => RunOnUi(() =>
+        if (_discordPublisher is null)
         {
-            if (_isShuttingDown || _discordConnectionStatus == text) return;
-            _discordConnectionStatus = text;
-            Raise(nameof(DiscordPresenceStatus));
-        }));
+            _discordPublisher = new DiscordPresencePublisher(text => RunOnUi(() =>
+            {
+                if (_isShuttingDown || _discordConnectionStatus == text) return;
+                _discordConnectionStatus = text;
+                Raise(nameof(DiscordPresenceStatus));
+            }));
+            _discordPublisher.SetUpdateDelay(_discordOptions.UpdateDelaySeconds);
+        }
         var coverKey = _discordOptions.ShareArtwork ? PublicAlbumKey.FromTags(track.Album, track.AlbumArtist, track.Artist) : null;
         _discordPublisher.Set(_discordOptions.ApplicationId, PresenceActivity.Create(_discordOptions, track,
             snapshot.Position, snapshot.Duration, rate, now, lyric?.Text), configurationChanged || dropOldLyric, coverKey,

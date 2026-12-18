@@ -12,6 +12,7 @@ internal sealed record PresenceActivity(string Details, string? State, long? Sta
     public PublicAlbumCover? Cover { get; init; }
     public bool IsSyncedLyric { get; init; }
     public bool UseFallbackTile { get; init; }
+    public bool ShowGitHubButton { get; init; }
 
     public static PresenceActivity Create(DiscordPresenceOptions options, Track track, TimeSpan position, TimeSpan duration, double speed, DateTimeOffset now, string? currentLyric = null)
     {
@@ -23,13 +24,13 @@ internal sealed record PresenceActivity(string Details, string? State, long? Sta
         var lyric = options.ShareSyncedLyric ? FormatLyric(currentLyric) : null;
         if (lyric is not null) byline = lyric;
         if (!options.ShareTime || duration <= TimeSpan.Zero)
-            return new(details, byline, null, null) { IsSyncedLyric = lyric is not null };
+            return new(details, byline, null, null) { IsSyncedLyric = lyric is not null, ShowGitHubButton = options.ShowGitHubButton };
         speed = double.IsFinite(speed) ? Math.Clamp(speed, .25, 4) : 1;
         var length = Math.Clamp(duration.TotalSeconds, 0, 366 * 86400);
         var progress = Math.Clamp(position.TotalSeconds, 0, length);
         var current = now.ToUnixTimeSeconds();
         return new(details, byline, current - (long)Math.Round(progress / speed), current + (long)Math.Round((length - progress) / speed))
-            { IsSyncedLyric = lyric is not null };
+            { IsSyncedLyric = lyric is not null, ShowGitHubButton = options.ShowGitHubButton };
     }
 
     internal static string? FormatLyric(string? text)
@@ -106,6 +107,7 @@ internal sealed class DiscordPresencePublisher
     private bool _stopping;
     private int _privacyGeneration;
     private long _version;
+    private TimeSpan _updateDelay = TimeSpan.FromSeconds(DiscordPresenceOptions.DefaultUpdateDelaySeconds);
     private PublicAlbumKey? _coverKey;
     private PublicAlbumCover? _cover;
     private bool _coverAttempted;
@@ -153,6 +155,17 @@ internal sealed class DiscordPresencePublisher
         }
     }
 
+    public void SetUpdateDelay(double seconds)
+    {
+        var delay = TimeSpan.FromSeconds(DiscordPresenceOptions.NormalizeUpdateDelay(seconds));
+        lock (_gate)
+        {
+            if (_stopping || _updateDelay == delay) return;
+            _updateDelay = delay;
+            SignalLocked(); // Re-time pending work, without creating a new activity or reconnecting.
+        }
+    }
+
     public Task StopAsync()
     {
         lock (_gate)
@@ -187,8 +200,9 @@ internal sealed class DiscordPresencePublisher
             string? id; PresenceActivity? desired; bool stopping; int epoch; long version;
             PublicAlbumCover? cover;
             bool fallback;
-            lock (_gate) (id, desired, stopping, epoch, version, cover, fallback) =
-                (_id, _desired, _stopping, _privacyGeneration, _version, _cover, _fallbackReady);
+            TimeSpan updateDelay;
+            lock (_gate) (id, desired, stopping, epoch, version, cover, fallback, updateDelay) =
+                (_id, _desired, _stopping, _privacyGeneration, _version, _cover, _fallbackReady, _updateDelay);
             wait = Timeout.InfiniteTimeSpan;
             try
             {
@@ -227,11 +241,11 @@ internal sealed class DiscordPresencePublisher
                     !string.Equals(lastContent?.State, desired.State, StringComparison.Ordinal);
                 var cool = _spacing is { } legacy
                     ? (lastWrite == 0 ? TimeSpan.Zero : legacy - Stopwatch.GetElapsedTime(lastWrite))
-                    : _cadence.Delay(now, changedLyric);
+                    : _cadence.Delay(now, changedLyric, updateDelay, firstOnConnection: sent < 0);
                 if (cool > TimeSpan.Zero) { wait = cool; continue; }
                 // Re-check just before writing: paced work must never resurrect an
                 // old line after the user disables sharing or changes tracks.
-                lock (_gate) if (version != _version || _stopping) { SignalLocked(); continue; }
+                lock (_gate) if (version != _version || _stopping || updateDelay != _updateDelay) { SignalLocked(); continue; }
                 _cadence.Record(now);
                 using var write = new CancellationTokenSource(TimeSpan.FromMilliseconds(1600));
                 var activity = cover is not null ? desired with { Cover = cover }

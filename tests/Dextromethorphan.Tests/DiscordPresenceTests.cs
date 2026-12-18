@@ -43,6 +43,49 @@ public sealed class DiscordPresenceTests
     }
 
     [Fact]
+    public void PreferredDelayUsesSpareTimeButCannotExceedRollingBudgetOnReconnect()
+    {
+        var cadence = new DiscordActivityCadence();
+        var fast = TimeSpan.FromMilliseconds(500);
+        var slow = TimeSpan.FromSeconds(10);
+        cadence.Record(TimeSpan.Zero);
+        Assert.Equal(fast, cadence.Delay(TimeSpan.Zero, changedLyric: true, updateDelay: fast));
+        Assert.Equal(slow, cadence.Delay(TimeSpan.Zero, changedLyric: true, updateDelay: slow));
+        Assert.Equal(TimeSpan.FromMilliseconds(4100), cadence.Delay(TimeSpan.Zero, changedLyric: false, updateDelay: fast));
+
+        for (var i = 1; i < 5; i++)
+        {
+            var now = TimeSpan.FromSeconds(i);
+            Assert.Equal(TimeSpan.Zero, cadence.Delay(now, changedLyric: false, updateDelay: slow, firstOnConnection: true));
+            cadence.Record(now);
+        }
+        Assert.Equal(TimeSpan.FromMilliseconds(16_100), cadence.Delay(TimeSpan.FromSeconds(4),
+            changedLyric: true, updateDelay: fast, firstOnConnection: true));
+    }
+
+    [Theory]
+    [InlineData(-5, .5)]
+    [InlineData(.5, .5)]
+    [InlineData(.76, 1)]
+    [InlineData(28, 10)]
+    [InlineData(double.NaN, 1)]
+    [InlineData(double.PositiveInfinity, 1)]
+    public void ValidatesDelayEvenForImportedSettings(double supplied, double expected) =>
+        Assert.Equal(expected, new DiscordPresenceOptions { UpdateDelaySeconds = supplied }.Normalize().UpdateDelaySeconds);
+
+    [Fact]
+    public void OnlyAnExplicitOptInAddsTheFixedGitHubButton()
+    {
+        var options = new AppSettings().DiscordPresence;
+        Assert.Equal(1, options.UpdateDelaySeconds);
+        Assert.False(options.ShowGitHubButton);
+        var normal = PresenceActivity.Create(options, Song, default, default, 1, DateTimeOffset.UnixEpoch);
+        var withLink = PresenceActivity.Create(options with { ShowGitHubButton = true }, Song, default, default, 1, DateTimeOffset.UnixEpoch);
+        Assert.False(normal.ShowGitHubButton);
+        Assert.Equal(normal with { ShowGitHubButton = true }, withLink);
+    }
+
+    [Fact]
     public void SharesOneShortTimedLyricOnlyWithItsOwnOptIn()
     {
         var at = DateTimeOffset.FromUnixTimeSeconds(1000);
@@ -208,6 +251,20 @@ public sealed class DiscordPresenceTests
         Assert.Equal(DiscordAlbumCoverTests.FixtureUrl, assets.GetProperty("large_image").GetString());
         Assert.Equal("large_image", Assert.Single(assets.EnumerateObject()).Name);
         await Send(1,new{cmd="SET_ACTIVITY",nonce=image.GetProperty("nonce").GetString()}); await withCover;
+        var linked = new PresenceActivity("Track", "Artist", 10, 120) { Cover = cover, ShowGitHubButton = true };
+        var addButton = ipc.SetAsync(linked, ct);
+        var showing = (await Read()).Json;
+        var activity = showing.GetProperty("args").GetProperty("activity");
+        var button = Assert.Single(activity.GetProperty("buttons").EnumerateArray());
+        Assert.Equal("View on GitHub", button.GetProperty("label").GetString());
+        Assert.Equal("https://github.com/moonnomi/Dextromethorphan", button.GetProperty("url").GetString());
+        await Send(1, new { cmd = "SET_ACTIVITY", nonce = showing.GetProperty("nonce").GetString() }); await addButton;
+        var removeButton = ipc.SetAsync(linked with { ShowGitHubButton = false }, ct);
+        var hiding = (await Read()).Json;
+        var noButton = hiding.GetProperty("args").GetProperty("activity");
+        Assert.False(noButton.TryGetProperty("buttons", out _));
+        Assert.Equal(DiscordAlbumCoverTests.FixtureUrl, noButton.GetProperty("assets").GetProperty("large_image").GetString());
+        await Send(1, new { cmd = "SET_ACTIVITY", nonce = hiding.GetProperty("nonce").GetString() }); await removeButton;
         var clearing=ipc.SetAsync(null,ct); var clear=await Read();
         Assert.Equal(JsonValueKind.Null,clear.Json.GetProperty("args").GetProperty("activity").ValueKind);
         await Send(1,new{cmd="SET_ACTIVITY",nonce=clear.Json.GetProperty("nonce").GetString()}); await clearing;

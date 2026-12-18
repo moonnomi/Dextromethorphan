@@ -1,6 +1,7 @@
 using System.Net;
 using System.Text;
 using System.Text.Json;
+using Dextromethorphan.Infrastructure.Storage;
 
 namespace Dextromethorphan.Infrastructure.Library;
 
@@ -66,12 +67,14 @@ public sealed record PublicAlbumCover
     }
 }
 
-/// <summary>Optional read-only public cover matching. Holds at most 128 short-lived entries in memory only.</summary>
+/// <summary>Optional read-only public cover matching with a bounded persistent result cache.</summary>
 public sealed class PublicAlbumCoverLookup
 {
     private const int MatchLimit = 20;
     private const int JsonLimit = 256 * 1024;
-    private const int CacheLimit = 128;
+    private const int TransientLimit = 128;
+    private static readonly TimeSpan TryAgainSoon = TimeSpan.FromMinutes(1);
+    private static readonly TimeSpan InconclusiveTtl = TimeSpan.FromHours(2);
     private static readonly Lazy<HttpClient> Client = new(() => new(new SocketsHttpHandler
     {
         AllowAutoRedirect = false,
@@ -80,17 +83,21 @@ public sealed class PublicAlbumCoverLookup
         MaxResponseHeadersLength = 16
     }));
     private readonly SemaphoreSlim _gate = new(1, 1);
-    private readonly Dictionary<PublicAlbumKey, CacheEntry> _cache = [];
+    private readonly Dictionary<string, DateTimeOffset> _transient = new(StringComparer.Ordinal);
+    private readonly PublicAlbumCoverCache _cache;
     private readonly HttpClient? _testClient;
     private readonly TimeProvider _clock;
     private readonly Func<HttpClient, HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> _send;
     private DateTimeOffset _cooldownUntil;
 
-    public PublicAlbumCoverLookup() : this(null, TimeProvider.System, MetadataMatchService.SendPacedAsync) { }
+    public PublicAlbumCoverLookup() : this(null, TimeProvider.System, MetadataMatchService.SendPacedAsync, new AppPaths()) { }
 
     internal PublicAlbumCoverLookup(HttpClient? client, TimeProvider clock,
-        Func<HttpClient, HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> send) =>
+        Func<HttpClient, HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> send, AppPaths? paths = null)
+    {
         (_testClient, _clock, _send) = (client, clock, send);
+        _cache = new PublicAlbumCoverCache(paths, clock);
+    }
 
     public async Task<PublicAlbumCover?> FindAsync(PublicAlbumKey key, CancellationToken cancellation)
     {
@@ -98,56 +105,68 @@ public sealed class PublicAlbumCoverLookup
         try
         {
             cancellation.ThrowIfCancellationRequested();
+            var digest = PublicAlbumCoverCache.KeyFor(key);
+            var cached = await _cache.ReadAsync(digest, cancellation).ConfigureAwait(false);
+            if (cached.Hit) return cached.Cover;
+
             var now = _clock.GetUtcNow();
-            if (_cache.TryGetValue(key, out var entry) && entry.Expires > now) return entry.Cover;
-            if (_cooldownUntil > now) return null;
+            if ((_transient.TryGetValue(digest, out var expires) && expires > now) || _cooldownUntil > now)
+                return null;
 
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
             timeout.CancelAfter(TimeSpan.FromSeconds(8));
-            (PublicAlbumCover? Cover, TimeSpan Ttl) result;
+            LookupResult result;
             try { result = await FindCoreAsync(key, timeout.Token).ConfigureAwait(false); }
             catch (Exception e) when (e is HttpRequestException or IOException or JsonException or OperationCanceledException)
             {
                 cancellation.ThrowIfCancellationRequested();
-                result = (null, TimeSpan.FromSeconds(60));
+                result = LookupResult.Transient(TryAgainSoon);
             }
             cancellation.ThrowIfCancellationRequested();
-            if (_cache.Count >= CacheLimit && !_cache.ContainsKey(key))
-                _cache.Remove(_cache.MinBy(item => item.Value.Expires).Key);
-            _cache[key] = new(result.Cover, _clock.GetUtcNow() + result.Ttl);
+            if (result.Cover is not null || result.ConfirmedMiss)
+            {
+                _transient.Remove(digest);
+                await _cache.RememberAsync(digest, result.Cover, cancellation).ConfigureAwait(false);
+            }
+            else
+            {
+                _transient[digest] = _clock.GetUtcNow() + result.RetryDelay;
+                if (_transient.Count > TransientLimit)
+                    _transient.Remove(_transient.MinBy(item => item.Value).Key);
+            }
             return result.Cover;
         }
         finally { _gate.Release(); }
     }
 
-    private async Task<(PublicAlbumCover? Cover, TimeSpan Ttl)> FindCoreAsync(PublicAlbumKey key, CancellationToken cancellation)
+    private async Task<LookupResult> FindCoreAsync(PublicAlbumKey key, CancellationToken cancellation)
     {
-        Guid? group, exactEdition;
-        bool canTryGroup;
+        CatalogMatch match;
         // Prefer the title on an official edition. The release group may have a
         // different title from the one printed on a localized edition.
         using (var data = await SearchAsync("release", "release", key, cancellation).ConfigureAwait(false))
         {
-            if (!data.IsSuccessStatusCode) return Miss(data);
+            if (data.StatusCode != HttpStatusCode.OK) return Miss(data);
             using var json = await ReadSearchAsync(data, cancellation).ConfigureAwait(false);
-            (group, exactEdition, canTryGroup) = MatchOfficialRelease(json.RootElement, key);
+            match = MatchCatalog(json.RootElement, key, officialRelease: true);
         }
-        if (group is null && canTryGroup)
+        if (match.State == CatalogState.NoMatch)
         {
             using var data = await SearchAsync("release-group", "releasegroup", key, cancellation).ConfigureAwait(false);
-            if (!data.IsSuccessStatusCode) return Miss(data);
+            if (data.StatusCode != HttpStatusCode.OK) return Miss(data);
             using var json = await ReadSearchAsync(data, cancellation).ConfigureAwait(false);
-            group = MatchReleaseGroup(json.RootElement, key);
+            match = MatchCatalog(json.RootElement, key, officialRelease: false);
         }
 
-        if (group is null) return (null, TimeSpan.FromHours(2));
-        if (exactEdition is { } edition)
+        if (match.State == CatalogState.NoMatch) return LookupResult.NotFound;
+        if (match.Group is not { } group) return LookupResult.Transient(InconclusiveTtl);
+
+        if (match.Edition is { } edition)
         {
             var direct = await CheckFrontAsync("release", edition, cancellation).ConfigureAwait(false);
-            if (direct.Cover is not null || !direct.NotFound) return (direct.Cover, direct.Ttl);
+            if (!direct.ConfirmedMiss) return direct;
         }
-        var grouped = await CheckFrontAsync("release-group", group.Value, cancellation).ConfigureAwait(false);
-        return (grouped.Cover, grouped.Ttl);
+        return await CheckFrontAsync("release-group", group, cancellation).ConfigureAwait(false);
     }
 
     private async Task<HttpResponseMessage> SearchAsync(string endpoint, string field, PublicAlbumKey key, CancellationToken cancellation)
@@ -172,7 +191,7 @@ public sealed class PublicAlbumCoverLookup
         return await JsonDocument.ParseAsync(stream, new() { MaxDepth = 20 }, cancellation).ConfigureAwait(false);
     }
 
-    private async Task<(PublicAlbumCover? Cover, TimeSpan Ttl, bool NotFound)> CheckFrontAsync(string kind, Guid id, CancellationToken cancellation)
+    private async Task<LookupResult> CheckFrontAsync(string kind, Guid id, CancellationToken cancellation)
     {
         cancellation.ThrowIfCancellationRequested();
         // HEAD verifies an expected redirect without downloading image bytes.
@@ -180,12 +199,11 @@ public sealed class PublicAlbumCoverLookup
         using var response = await _send(_testClient ?? Client.Value, verify, cancellation).ConfigureAwait(false);
         var cover = response.StatusCode == HttpStatusCode.TemporaryRedirect
             ? PublicAlbumCover.FromArchiveRedirect(response.Headers.Location) : null;
-        if (cover is not null) return (cover, TimeSpan.FromHours(24), false);
-        var miss = Miss(response);
-        return (miss.Cover, miss.Ttl, response.StatusCode == HttpStatusCode.NotFound);
+        if (cover is not null) return new(cover, false, TimeSpan.Zero);
+        return response.StatusCode == HttpStatusCode.NotFound ? LookupResult.NotFound : Miss(response);
     }
 
-    private (PublicAlbumCover? Cover, TimeSpan Ttl) Miss(HttpResponseMessage response)
+    private LookupResult Miss(HttpResponseMessage response)
     {
         if (response.StatusCode is HttpStatusCode.TooManyRequests or HttpStatusCode.ServiceUnavailable)
         {
@@ -195,7 +213,7 @@ public sealed class PublicAlbumCoverLookup
             // Honor provider Retry-After rather than retry during the current track.
             _cooldownUntil = now + TimeSpan.FromSeconds(Math.Clamp(seconds, 10, 86_400));
         }
-        return (null, response.StatusCode == HttpStatusCode.NotFound ? TimeSpan.FromHours(2) : TimeSpan.FromSeconds(60));
+        return LookupResult.Transient(response.StatusCode == HttpStatusCode.NotFound ? InconclusiveTtl : TryAgainSoon);
     }
 
     private static HttpRequestMessage Request(HttpMethod method, string url)
@@ -205,42 +223,41 @@ public sealed class PublicAlbumCoverLookup
         return request;
     }
 
-    private static Guid? MatchReleaseGroup(JsonElement data, PublicAlbumKey key)
+    private static CatalogMatch MatchCatalog(JsonElement data, PublicAlbumKey key, bool officialRelease)
     {
-        if (!TryCompleteResults(data, "release-groups", out var groups))
-            return null;
-        Guid? match = null;
-        foreach (var group in groups.EnumerateArray())
-        {
-            if (!MatchesTitleAndCredit(group, key)) continue;
-            if (Id(group) is not { } id || (match is not null && match != id))
-                return null;
-            match = id;
-        }
-        return match;
-    }
+        if (!TryCompleteResults(data, officialRelease ? "releases" : "release-groups", out var results))
+            return new(CatalogState.Invalid);
 
-    private static (Guid? Group, Guid? ExactEdition, bool CanTryGroup) MatchOfficialRelease(JsonElement data, PublicAlbumKey key)
-    {
-        if (!TryCompleteResults(data, "releases", out var releases))
-            return (null, null, false);
         Guid? group = null, edition = null;
         var multipleEditions = false;
-        foreach (var release in releases.EnumerateArray())
+        var ambiguous = false;
+        foreach (var item in results.EnumerateArray())
         {
-            // Ignore pseudo-releases. They often represent alternate tracklists and
-            // are not evidence that an exact, official publication exists.
-            if (!string.Equals(Text(release, "status"), "Official", StringComparison.OrdinalIgnoreCase) ||
-                !MatchesTitleAndCredit(release, key)) continue;
-            if (Id(release) is not { } releaseId ||
-                !release.TryGetProperty("release-group", out var groupItem) ||
-                Id(groupItem) is not { } groupId || (group is not null && group != groupId))
-                return (null, null, false);
+            if (Id(item) is not { } id || !TryMatchFields(item, key, out var exact))
+                return new(CatalogState.Invalid);
+            if (!exact) continue;
+
+            var groupId = id;
+            if (officialRelease)
+            {
+                var status = Text(item, "status");
+                if (string.IsNullOrWhiteSpace(status)) return new(CatalogState.Invalid);
+                // Pseudo-releases are not evidence of a matching official edition.
+                if (!status.Equals("Official", StringComparison.OrdinalIgnoreCase)) continue;
+                if (!item.TryGetProperty("release-group", out var groupItem) || Id(groupItem) is not { } officialGroup)
+                    return new(CatalogState.Invalid);
+                groupId = officialGroup;
+                multipleEditions |= edition is not null && edition != id;
+                edition = id;
+            }
+            ambiguous |= group is not null && group != groupId;
             group = groupId;
-            multipleEditions |= edition is not null && edition != releaseId;
-            edition = releaseId;
         }
-        return (group, multipleEditions ? null : edition, group is null);
+
+        if (ambiguous) return new(CatalogState.Ambiguous);
+        return group is null
+            ? new(CatalogState.NoMatch)
+            : new(CatalogState.Match, group, multipleEditions ? null : edition);
     }
 
     private static bool TryCompleteResults(JsonElement data, string field, out JsonElement results)
@@ -249,26 +266,38 @@ public sealed class PublicAlbumCoverLookup
         return data.ValueKind == JsonValueKind.Object &&
             data.TryGetProperty(field, out results) && results.ValueKind == JsonValueKind.Array &&
             data.TryGetProperty("count", out var total) && total.ValueKind == JsonValueKind.Number &&
-            total.TryGetInt32(out var count) && count == results.GetArrayLength() && count <= MatchLimit;
+            total.TryGetInt32(out var count) && count == results.GetArrayLength() && count <= MatchLimit &&
+            (!data.TryGetProperty("offset", out var offset) ||
+                (offset.ValueKind == JsonValueKind.Number && offset.TryGetInt32(out var start) && start == 0));
     }
 
     private static Guid? Id(JsonElement data) =>
         Guid.TryParseExact(Text(data, "id"), "D", out var id) && id != Guid.Empty ? id : null;
 
-    private static bool MatchesTitleAndCredit(JsonElement item, PublicAlbumKey key)
+    private static bool TryMatchFields(JsonElement item, PublicAlbumKey key, out bool exact)
     {
-        if (!Exact(Text(item, "title"), key.Album) ||
-            !item.TryGetProperty("artist-credit", out var credits) || credits.ValueKind != JsonValueKind.Array)
+        exact = false;
+        var title = Text(item, "title");
+        if (string.IsNullOrWhiteSpace(title) ||
+            !item.TryGetProperty("artist-credit", out var credits) || credits.ValueKind != JsonValueKind.Array ||
+            credits.GetArrayLength() == 0)
             return false;
         var credited = new StringBuilder();
+        var oversized = false;
         foreach (var person in credits.EnumerateArray())
         {
             var name = Text(person, "name");
             if (string.IsNullOrWhiteSpace(name)) return false;
-            credited.Append(name).Append(Text(person, "joinphrase"));
-            if (credited.Length > 160) return false;
+            if (person.TryGetProperty("joinphrase", out var join) && join.ValueKind != JsonValueKind.String)
+                return false;
+            var phrase = Text(person, "joinphrase");
+            // The input tag limit is shorter than some valid catalog credits.
+            // Such a row cannot be exact, but it must not hide a separate valid match.
+            oversized |= name.Length + (phrase?.Length ?? 0) > 160 - credited.Length;
+            if (!oversized) credited.Append(name).Append(phrase);
         }
-        return Exact(credited.ToString(), key.Artist);
+        exact = !oversized && Exact(title, key.Album) && Exact(credited.ToString(), key.Artist);
+        return true;
     }
 
     private static bool Exact(string? left, string right) =>
@@ -278,5 +307,11 @@ public sealed class PublicAlbumCoverLookup
         item.ValueKind == JsonValueKind.Object && item.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String
             ? value.GetString() : null;
 
-    private readonly record struct CacheEntry(PublicAlbumCover? Cover, DateTimeOffset Expires);
+    private enum CatalogState { Invalid, NoMatch, Ambiguous, Match }
+    private readonly record struct CatalogMatch(CatalogState State, Guid? Group = null, Guid? Edition = null);
+    private readonly record struct LookupResult(PublicAlbumCover? Cover, bool ConfirmedMiss, TimeSpan RetryDelay)
+    {
+        internal static LookupResult NotFound => new(null, true, TimeSpan.Zero);
+        internal static LookupResult Transient(TimeSpan delay) => new(null, false, delay);
+    }
 }

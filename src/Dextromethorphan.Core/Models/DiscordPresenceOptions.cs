@@ -5,6 +5,10 @@ namespace Dextromethorphan.Core.Models;
 /// <summary>Public metadata filters only. An application ID is public and isn't a Discord credential.</summary>
 public sealed record DiscordPresenceOptions
 {
+    public const double MinimumUpdateDelaySeconds = .5;
+    public const double MaximumUpdateDelaySeconds = 10;
+    public const double DefaultUpdateDelaySeconds = 1;
+
     public bool Enabled { get; init; }
     public string ApplicationId { get; init; } = "";
     public bool ShareTitle { get; init; } = true;
@@ -13,7 +17,9 @@ public sealed record DiscordPresenceOptions
     public bool ShareTime { get; init; }
     public bool ShareArtwork { get; init; }
     public bool ShowArtworkFallback { get; init; }
-    public bool ShareSyncedLyric { get; init; } // Separate opt-in for public catalog lookups.
+    public bool ShareSyncedLyric { get; init; }
+    public bool ShowGitHubButton { get; init; }
+    public double UpdateDelaySeconds { get; init; } = DefaultUpdateDelaySeconds;
 
     public static string PublicId(string? input)
     {
@@ -23,9 +29,15 @@ public sealed record DiscordPresenceOptions
             ? text : "";
     }
 
+    public static double NormalizeUpdateDelay(double seconds) =>
+        double.IsFinite(seconds)
+            ? Math.Round(Math.Clamp(seconds, MinimumUpdateDelaySeconds, MaximumUpdateDelaySeconds) * 2, MidpointRounding.AwayFromZero) / 2
+            : DefaultUpdateDelaySeconds;
+
     public DiscordPresenceOptions Normalize()
     {
         var id = PublicId(ApplicationId);
-        return id == ApplicationId ? this : this with { ApplicationId = id };
+        var delay = NormalizeUpdateDelay(UpdateDelaySeconds);
+        return id == ApplicationId && delay == UpdateDelaySeconds ? this : this with { ApplicationId = id, UpdateDelaySeconds = delay };
     }
 }

@@ -130,7 +130,7 @@ public sealed class SettingsMilestoneTests : IDisposable
         var paths = new AppPaths(_root);
         var service = new JsonSettingsService(paths);
         await service.InitializeAsync(token);
-        var options = new DiscordPresenceOptions { Enabled = true, ApplicationId = "123456789012345678", ShareTitle = false, ShareAlbum = true, ShareArtwork = true };
+        var options = new DiscordPresenceOptions { Enabled = true, ApplicationId = "123456789012345678", ShareTitle = false, ShareAlbum = true, ShareArtwork = true, ShowGitHubButton = true, UpdateDelaySeconds = .5 };
         await service.UpdateAsync(settings => settings.DiscordPresence = options, token);
         var reloaded = new JsonSettingsService(paths);
         await reloaded.InitializeAsync(token);
@@ -139,6 +139,8 @@ public sealed class SettingsMilestoneTests : IDisposable
         await reloaded.ExportAsync(file, token);
         await reloaded.ImportAsync(file, token);
         Assert.Equal(options with { Enabled = false, ShareArtwork = false }, reloaded.Current.DiscordPresence);
+        await reloaded.ResetAsync(SettingsResetScope.Playback, token);
+        Assert.Equal(new DiscordPresenceOptions(), reloaded.Current.DiscordPresence);
     }
 
     [Fact]

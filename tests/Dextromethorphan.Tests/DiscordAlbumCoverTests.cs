@@ -6,6 +6,7 @@ using System.Threading.Channels;
 using Dextromethorphan.App.WindowsIntegration;
 using Dextromethorphan.Core.Models;
 using Dextromethorphan.Infrastructure.Library;
+using Dextromethorphan.Infrastructure.Storage;
 
 namespace Dextromethorphan.Tests;
 
@@ -115,7 +116,8 @@ public sealed class DiscordAlbumCoverTests
                 var query = Uri.UnescapeDataString(request.RequestUri.Query);
                 Assert.Contains("releasegroup:\"Fixture \\\"Album\\\"\" AND artist:\"Artist A & Artist B\"", query, StringComparison.Ordinal);
                 Assert.DoesNotContain("Not in the query", query, StringComparison.Ordinal);
-                return Search((Release, Album.Album, "Artist A", " & ", "Unrelated"), (Group, Album.Album, "Artist A", " & ", "Artist B"));
+                return Search((Release, Album.Album, "Artist A", " & ", new string('X', 170)),
+                    (Group, Album.Album, "Artist A", " & ", "Artist B"));
             }
             Assert.Equal(HttpMethod.Head, request.Method);
             Assert.Equal($"https://coverartarchive.org/release-group/{Group}/front-500", request.RequestUri!.AbsoluteUri);
@@ -233,14 +235,13 @@ public sealed class DiscordAlbumCoverTests
     }
 
     [Fact]
-    public async Task MemoryCacheCannotGrowBeyondItsBound()
+    public async Task TransientCacheCannotGrowBeyondItsBound()
     {
         var count = 0;
-        using var client = new HttpClient(new Handler((request, _) =>
+        using var client = new HttpClient(new Handler((_, _) =>
         {
             count++;
-            return request.RequestUri!.AbsolutePath == "/ws/2/release/"
-                ? Json(new { count = 0, releases = Array.Empty<object>() }) : Search();
+            return new(HttpStatusCode.InternalServerError);
         }));
         var clock = new FakeClock();
         var lookup = NewLookup(client, clock);
@@ -248,13 +249,13 @@ public sealed class DiscordAlbumCoverTests
         for (var i = 0; i < 129; i++)
         {
             await lookup.FindAsync(PublicAlbumKey.FromTags("Synthetic Release " + i, "Artist", null)!, ct);
-            clock.UtcNow += TimeSpan.FromSeconds(1);
+            clock.UtcNow += TimeSpan.FromMilliseconds(100);
         }
-        Assert.Equal(258, count);
+        Assert.Equal(129, count);
         await lookup.FindAsync(PublicAlbumKey.FromTags("Synthetic Release 128", "Artist", null)!, ct);
-        Assert.Equal(258, count);
+        Assert.Equal(129, count);
         await lookup.FindAsync(PublicAlbumKey.FromTags("Synthetic Release 0", "Artist", null)!, ct);
-        Assert.Equal(260, count);
+        Assert.Equal(130, count);
     }
 
     [Fact]
@@ -326,9 +327,214 @@ public sealed class DiscordAlbumCoverTests
         finally { await publisher.StopAsync().WaitAsync(ct); }
     }
 
-    private static PublicAlbumCoverLookup NewLookup(HttpClient stub, TimeProvider? clock = null) =>
+    [Fact]
+    public async Task SuccessfulLookupSurvivesRestartAndTheOldInMemoryExpiration()
+    {
+        using var profile = new TemporaryCoverProfile();
+        var calls = 0;
+        using var client = new HttpClient(new Handler((request, _) =>
+        {
+            calls++;
+            return request.Method == HttpMethod.Get ? ExactEdition(Album) : Redirect(FixtureUrl);
+        }));
+        var clock = new FakeClock();
+        var ct = TestContext.Current.CancellationToken;
+        var first = NewLookup(client, clock, profile.Paths);
+        Assert.Equal(FixtureUrl, (await first.FindAsync(Album, ct))?.ImageUrl.AbsoluteUri);
+        Assert.Equal(2, calls);
+        var file = await File.ReadAllTextAsync(profile.Paths.DiscordCoverCacheFile, ct);
+        Assert.DoesNotContain(Album.Artist, file, StringComparison.Ordinal);
+        Assert.DoesNotContain(Album.Album, file, StringComparison.Ordinal);
+        using var document = JsonDocument.Parse(file);
+        var entry = Assert.Single(document.RootElement.EnumerateObject());
+        Assert.Equal(PublicAlbumCoverCache.KeyFor(Album), entry.Name);
+        Assert.Equal(FixtureUrl, entry.Value.GetString());
+
+        clock.UtcNow += TimeSpan.FromDays(31);
+        var sameAlbum = PublicAlbumKey.FromTags(Album.Album.ToLowerInvariant(), Album.Artist.ToUpperInvariant(), null)!;
+        Assert.Equal(FixtureUrl, (await NewLookup(client, clock, profile.Paths).FindAsync(sameAlbum, ct))?.ImageUrl.AbsoluteUri);
+        Assert.Equal(2, calls);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task DefinitiveMissesPersistButExpire(bool missingFromArchive)
+    {
+        using var profile = new TemporaryCoverProfile();
+        var calls = 0;
+        using var client = new HttpClient(new Handler((request, _) =>
+        {
+            calls++;
+            if (request.Method == HttpMethod.Head) return new(HttpStatusCode.NotFound);
+            if (missingFromArchive) return ExactEdition(Album);
+            return request.RequestUri!.AbsolutePath == "/ws/2/release/"
+                ? Json(new { count = 0, releases = Array.Empty<object>() }) : Search();
+        }));
+        var clock = new FakeClock();
+        var ct = TestContext.Current.CancellationToken;
+        Assert.Null(await NewLookup(client, clock, profile.Paths).FindAsync(Album, ct));
+        var initial = missingFromArchive ? 3 : 2;
+        Assert.Equal(initial, calls);
+        using var doc = JsonDocument.Parse(await File.ReadAllTextAsync(profile.Paths.DiscordCoverCacheFile, ct));
+        var miss = Assert.Single(doc.RootElement.EnumerateObject());
+        Assert.Equal(PublicAlbumCoverCache.KeyFor(Album), miss.Name);
+        Assert.Equal(clock.UtcNow.AddDays(7).ToUnixTimeSeconds(), miss.Value.GetInt64());
+
+        clock.UtcNow += TimeSpan.FromDays(6);
+        Assert.Null(await NewLookup(client, clock, profile.Paths).FindAsync(Album, ct));
+        Assert.Equal(initial, calls);
+        clock.UtcNow += TimeSpan.FromDays(1);
+        Assert.Null(await NewLookup(client, clock, profile.Paths).FindAsync(Album, ct));
+        Assert.Equal(initial * 2, calls);
+    }
+
+    [Theory]
+    [InlineData("unavailable")]
+    [InlineData("timeout")]
+    [InlineData("throttled")]
+    [InlineData("invalid payload")]
+    [InlineData("incomplete")]
+    [InlineData("missing id")]
+    [InlineData("ambiguous")]
+    [InlineData("untrusted thumbnail")]
+    public async Task InconclusiveOrFailedResultsNeverBecomeDurableMisses(string scenario)
+    {
+        using var profile = new TemporaryCoverProfile();
+        var calls = 0;
+        using var client = new HttpClient(new Handler((request, _) =>
+        {
+            calls++;
+            if (scenario == "untrusted thumbnail")
+                return request.Method == HttpMethod.Get ? ExactEdition(Album) : Redirect("https://example.invalid/file.jpg");
+            return scenario switch
+            {
+                "unavailable" => new(HttpStatusCode.ServiceUnavailable),
+                "timeout" => throw new OperationCanceledException("Simulated provider timeout"),
+                "throttled" => new(HttpStatusCode.TooManyRequests),
+                "invalid payload" => new(HttpStatusCode.OK) { Content = new StringContent("not JSON") },
+                "incomplete" => Json(new { count = 21, releases = Array.Empty<object>() }),
+                "missing id" => ExactEdition(Album, "bad id"),
+                "ambiguous" => Json(new { count = 2, releases = new[]
+                    { Edition(Album, Release, Group), Edition(Album, Group, Release) } }),
+                _ => throw new InvalidOperationException()
+            };
+        }));
+        var ct = TestContext.Current.CancellationToken;
+        var expected = scenario == "untrusted thumbnail" ? 2 : 1;
+        Assert.Null(await NewLookup(client, paths: profile.Paths).FindAsync(Album, ct));
+        Assert.False(File.Exists(profile.Paths.DiscordCoverCacheFile));
+        Assert.Equal(expected, calls);
+        Assert.Null(await NewLookup(client, paths: profile.Paths).FindAsync(Album, ct));
+        Assert.Equal(expected * 2, calls);
+    }
+
+    [Fact]
+    public async Task ACacheFileCannotInjectAnUntrustedUrl()
+    {
+        using var profile = new TemporaryCoverProfile();
+        var ct = TestContext.Current.CancellationToken;
+        var key = PublicAlbumCoverCache.KeyFor(Album);
+        await File.WriteAllTextAsync(profile.Paths.DiscordCoverCacheFile,
+            JsonSerializer.Serialize(new Dictionary<string, string> { [key] = FixtureUrl + "?unexpected=data" }), ct);
+        var calls = 0;
+        using var client = new HttpClient(new Handler((request, _) =>
+        {
+            calls++;
+            return request.Method == HttpMethod.Get ? ExactEdition(Album) : Redirect(FixtureUrl);
+        }));
+        Assert.Equal(FixtureUrl, (await NewLookup(client, paths: profile.Paths).FindAsync(Album, ct))?.ImageUrl.AbsoluteUri);
+        Assert.Equal(2, calls);
+    }
+
+    [Fact]
+    public async Task BoundedMissesDoNotEvictSavedCovers()
+    {
+        using var profile = new TemporaryCoverProfile();
+        var ct = TestContext.Current.CancellationToken;
+        var clock = new FakeClock();
+        var digest = PublicAlbumCoverCache.KeyFor(Album);
+        var entries = new Dictionary<string, object> { [digest] = FixtureUrl };
+        for (var i = 0; i <= PublicAlbumCoverCache.MissLimit; i++)
+            entries[i.ToString("X64")] = clock.UtcNow.AddDays(7).ToUnixTimeSeconds();
+        await File.WriteAllTextAsync(profile.Paths.DiscordCoverCacheFile, JsonSerializer.Serialize(entries), ct);
+
+        var cache = new PublicAlbumCoverCache(profile.Paths, clock);
+        Assert.Equal(FixtureUrl, (await cache.ReadAsync(digest, ct)).Cover?.ImageUrl.AbsoluteUri);
+        var other = PublicAlbumCoverCache.KeyFor(PublicAlbumKey.FromTags("Fixture record B", "Fixture artist", null)!);
+        await cache.RememberAsync(other, null, ct);
+        using var doc = JsonDocument.Parse(await File.ReadAllTextAsync(profile.Paths.DiscordCoverCacheFile, ct));
+        Assert.Equal(PublicAlbumCoverCache.MissLimit + 1, doc.RootElement.EnumerateObject().Count());
+        Assert.Equal(FixtureUrl, doc.RootElement.GetProperty(digest).GetString());
+    }
+
+    [Fact]
+    public async Task DelayAndGitHubEditsKeepTheSameCoverWithoutReconnectOrLookup()
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        deadline.CancelAfter(TimeSpan.FromSeconds(5));
+        var ct = deadline.Token;
+        var session = new FakeDiscord();
+        var calls = 0;
+        var connects = 0;
+        var cover = PublicAlbumCover.FromArchiveRedirect(new Uri(FixtureUrl))!;
+        var publisher = new DiscordPresencePublisher(_ => { }, (_, _) =>
+        {
+            Interlocked.Increment(ref connects);
+            return Task.FromResult<IPresenceSession>(session);
+        }, spacing: TimeSpan.Zero)
+        {
+            ResolveCoverAsync = (_, _) =>
+            {
+                Interlocked.Increment(ref calls);
+                return Task.FromResult<PublicAlbumCover?>(cover);
+            }
+        };
+        var plain = new PresenceActivity("Fixture title", "Fixture credit", 1000, 1080);
+        try
+        {
+            publisher.Set("123456789012345678", plain, coverKey: Album);
+            Assert.Equal(plain, await session.Next(ct));
+            Assert.Equal(plain with { Cover = cover }, await session.Next(ct));
+            publisher.SetUpdateDelay(.5);
+            publisher.Set("123456789012345678", plain with { ShowGitHubButton = true }, coverKey: Album);
+            Assert.Equal(plain with { Cover = cover, ShowGitHubButton = true }, await session.Next(ct));
+            publisher.SetUpdateDelay(10);
+            publisher.Set("123456789012345678", plain, coverKey: Album);
+            Assert.Equal(plain with { Cover = cover }, await session.Next(ct));
+            Assert.Equal(1, calls);
+            Assert.Equal(1, connects);
+        }
+        finally { await publisher.StopAsync().WaitAsync(ct); }
+    }
+
+    private static object Edition(PublicAlbumKey album, string id = Release, string group = Group) =>
+        new Dictionary<string, object>
+        {
+            ["id"] = id, ["title"] = album.Album, ["status"] = "Official", ["release-group"] = new { id = group },
+            ["artist-credit"] = new[] { new { name = album.Artist } }
+        };
+
+    private static HttpResponseMessage ExactEdition(PublicAlbumKey album, string id = Release) =>
+        Json(new { count = 1, releases = new[] { Edition(album, id) } });
+
+    private sealed class TemporaryCoverProfile : IDisposable
+    {
+        public AppPaths Paths { get; } = new(Path.Combine(Path.GetTempPath(), "dextro-cover-" + Guid.NewGuid().ToString("N")));
+
+        public TemporaryCoverProfile() => Directory.CreateDirectory(Paths.Root);
+
+        public void Dispose()
+        {
+            File.Delete(Paths.DiscordCoverCacheFile);
+            File.Delete(Paths.DiscordCoverCacheFile + ".tmp");
+            Directory.Delete(Paths.Root);
+        }
+    }
+
+    private static PublicAlbumCoverLookup NewLookup(HttpClient stub, TimeProvider? clock = null, AppPaths? paths = null) =>
         new(stub, clock ?? TimeProvider.System, (client, request, cancellation) =>
-            client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellation));
+            client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellation), paths);
 
     private static HttpResponseMessage Redirect(string url) =>
         new(HttpStatusCode.TemporaryRedirect) { Headers = { Location = new Uri(url) } };

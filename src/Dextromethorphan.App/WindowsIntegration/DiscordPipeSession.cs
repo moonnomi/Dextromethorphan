@@ -74,6 +74,8 @@ internal sealed class DiscordPipeSession : IPresenceSession
                 fields["assets"] = new { large_image = cover.ImageUrl.AbsoluteUri };
             else if (activity.UseFallbackTile)
                 fields["assets"] = new { large_image = "no_cover_found" };
+            if (activity.ShowGitHubButton)
+                fields["buttons"] = new[] { new { label = "View on GitHub", url = "https://github.com/moonnomi/Dextromethorphan" } };
             shared = fields;
         }
         var message = JsonSerializer.SerializeToUtf8Bytes(new { cmd = "SET_ACTIVITY", args = new { pid = Environment.ProcessId, activity = shared }, nonce });
