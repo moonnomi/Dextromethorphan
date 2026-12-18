@@ -682,7 +682,12 @@ public sealed class LyricProvenanceAndMemoryTests : IDisposable
             StateChanged?.Invoke(this, _snapshot);
             return Task.CompletedTask;
         }
-        public Task SeekAsync(TimeSpan position, CancellationToken cancellationToken = default) => Task.CompletedTask;
+        public Task SeekAsync(TimeSpan position, CancellationToken cancellationToken = default)
+        {
+            _snapshot = _snapshot with { Position = position };
+            StateChanged?.Invoke(this, _snapshot);
+            return Task.CompletedTask;
+        }
         public Task SetVolumeAsync(double volume, CancellationToken cancellationToken = default) => Task.CompletedTask;
         public Task SetPlaybackOptionsAsync(AudioPlaybackOptions options, CancellationToken cancellationToken = default) => Task.CompletedTask;
         public Task ConfigureOutputAsync(AudioOutputProfile profile, CancellationToken cancellationToken = default) => Task.CompletedTask;
