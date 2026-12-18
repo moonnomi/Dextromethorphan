@@ -101,7 +101,7 @@ internal sealed class DiscordPresencePublisher
     private readonly SemaphoreSlim _signal = new(0, 1);
     private readonly Func<string, CancellationToken, Task<IPresenceSession>> _connect;
     private readonly Action<string> _status;
-    private readonly TimeSpan _retry;
+    private readonly TimeSpan? _retry;
     private readonly TimeSpan? _spacing;
     private readonly DiscordActivityCadence _cadence = new();
     private readonly Task _worker;
@@ -119,6 +119,11 @@ internal sealed class DiscordPresencePublisher
     private bool _fallbackReady;
     private CoverWork? _coverWork;
     private PublicAlbumCoverLookup? _coverLookup;
+    private IpcWork? _ipcWork;
+
+    // Only a connected, otherwise idle IPC session probes: no WPF timer or activity refresh loop.
+    internal TimeSpan IdleProbeInterval { get; init; } = TimeSpan.FromSeconds(12);
+    internal TimeSpan ProbeTimeout { get; init; } = TimeSpan.FromSeconds(2);
 
     // Test injection; normal releases use the bounded public catalog matcher.
     internal Func<PublicAlbumKey, CancellationToken, Task<PublicAlbumCover?>>? ResolveCoverAsync { get; init; }
@@ -129,7 +134,7 @@ internal sealed class DiscordPresencePublisher
     {
         _status = status;
         _connect = connect ?? DiscordPipeSession.ConnectAsync;
-        _retry = retry ?? TimeSpan.FromSeconds(20);
+        _retry = retry;
         _spacing = spacing;
         _worker = Task.Run(RunAsync);
     }
@@ -149,7 +154,11 @@ internal sealed class DiscordPresencePublisher
                 return;
             }
             _lyricBlockUntil = lyricBlockUntil;
-            if (privacyChanged || _id != id || activity is null) ++_privacyGeneration;
+            if (privacyChanged || _id != id || activity is null)
+            {
+                ++_privacyGeneration;
+                CancelIpcLocked();
+            }
             if (privacyChanged || _id != id || _coverKey != coverKey || _fallbackEnabled != useFallbackTile)
             {
                 CancelCoverLocked();
@@ -198,6 +207,7 @@ internal sealed class DiscordPresencePublisher
         lock (_gate)
         {
             _stopping = true; _desired = null; _lyricBlockUntil = null; ++_privacyGeneration; ++_version;
+            CancelIpcLocked();
             CancelCoverLocked();
             _coverKey = null;
             _cover = null;
@@ -211,13 +221,52 @@ internal sealed class DiscordPresencePublisher
         if (_signal.CurrentCount == 0) _signal.Release();
     }
 
+    private sealed class IpcWork(TimeSpan timeout)
+    {
+        public CancellationTokenSource Cancellation { get; } = new(timeout);
+        public Task? Canceling { get; set; }
+    }
+
+    private IpcWork? BeginIpc(int epoch, TimeSpan timeout)
+    {
+        lock (_gate)
+        {
+            if (_stopping || _desired is null || epoch != _privacyGeneration) return null;
+            return _ipcWork = new IpcWork(timeout);
+        }
+    }
+
+    private async ValueTask FinishIpcAsync(IpcWork work)
+    {
+        Task? canceled;
+        lock (_gate)
+        {
+            _ipcWork = null;
+            canceled = work.Canceling;
+        }
+        try { if (canceled is not null) await canceled.ConfigureAwait(false); }
+        finally { work.Cancellation.Dispose(); }
+    }
+
+    private void CancelIpcLocked()
+    {
+        if (_ipcWork is { Canceling: null } work)
+            work.Canceling = work.Cancellation.CancelAsync();
+    }
+
+    private bool IsIpcRetired(int epoch)
+    {
+        lock (_gate) return _stopping || _desired is null || _privacyGeneration != epoch;
+    }
+
     private async Task RunAsync()
     {
         IPresenceSession? session = null;
-        string? activeId = null, failedId = null;
-        int seenPrivacy = 0;
+        string? activeId = null, failedId = null, refusedId = null;
+        int seenPrivacy = 0, failedPrivacy = 0, failures = 0, consecutiveUnansweredProbes = 0;
         var wait = Timeout.InfiniteTimeSpan;
-        long lastWrite = 0, lastFailure = 0;
+        var backoff = TimeSpan.Zero;
+        long lastWrite = 0, lastFailure = 0, lastContact = 0, lastRefusal = 0;
         var clockStart = Stopwatch.GetTimestamp();
         PresenceActivity? lastContent = null;
         long sent = -1;
@@ -237,7 +286,12 @@ internal sealed class DiscordPresencePublisher
                 {
                     if (session.Ended.IsCompleted)
                     {
-                        lock (_gate) CancelCoverLocked();
+                        if (!stopping && desired is not null && activeId == id && seenPrivacy == epoch)
+                        {
+                            // A real close outside a probe may be a different desktop instance.
+                            consecutiveUnansweredProbes = 0;
+                            throw (session as DiscordPipeSession)?.Failure ?? new System.IO.EndOfStreamException();
+                        }
                     }
                     else
                     {
@@ -252,23 +306,67 @@ internal sealed class DiscordPresencePublisher
                 if (desired is null || id is null) { failedId = null; continue; }
                 if (session is null)
                 {
-                    if (id == failedId && _retry - Stopwatch.GetElapsedTime(lastFailure) is var backoff && backoff > TimeSpan.Zero)
-                    { wait = backoff; continue; }
-                    using var connect = new CancellationTokenSource(TimeSpan.FromSeconds(2));
-                    session = await _connect(id, connect.Token).ConfigureAwait(false);
-                    activeId = id; seenPrivacy = epoch; failedId = null; sent = -1;
+                    if (id != failedId || failedPrivacy != epoch) failures = 0;
+                    else if (backoff - Stopwatch.GetElapsedTime(lastFailure) is var remaining && remaining > TimeSpan.Zero)
+                    { wait = remaining; continue; }
+                    var connect = BeginIpc(epoch, TimeSpan.FromSeconds(3));
+                    if (connect is null) continue;
+                    try { session = await _connect(id, connect.Cancellation.Token).ConfigureAwait(false); }
+                    finally { await FinishIpcAsync(connect).ConfigureAwait(false); }
+                    activeId = id; seenPrivacy = epoch; sent = -1;
+                    lastContact = Stopwatch.GetTimestamp();
                     _ = session.Ended.ContinueWith(_ => { lock (_gate) if (!_stopping) SignalLocked(); },
                         CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
                 }
-                // Recheck consent/track after the await. Never publish a stale handshake-time snapshot.
-                lock (_gate) if (version != _version || _stopping) { SignalLocked(); continue; }
-                if (sent == version) continue;
+                // Never publish a stale handshake-time snapshot or an expired lyric block.
+                bool expiredBlock;
+                lock (_gate)
+                {
+                    if (version != _version || _stopping) { SignalLocked(); continue; }
+                    expiredBlock = _lyricBlockUntil is { } until && Stopwatch.GetTimestamp() >= until;
+                }
+                if (sent == version || expiredBlock)
+                {
+                    // After one speculative recovery, don't keep tearing down a compatible
+                    // endpoint that never echoes client-initiated PINGs. Ordinary EOF/CLOSE
+                    // and subsequent activity acknowledgements still monitor the live pipe.
+                    if (session is not DiscordPipeSession idlePipe || consecutiveUnansweredProbes >= 2) continue;
+                    wait = IdleProbeInterval - Stopwatch.GetElapsedTime(lastContact);
+                    if (wait > TimeSpan.Zero) continue;
+                    wait = Timeout.InfiniteTimeSpan;
+                    var probe = BeginIpc(epoch, ProbeTimeout);
+                    if (probe is null) continue;
+                    try { await idlePipe.PingAsync(probe.Cancellation.Token).ConfigureAwait(false); }
+                    catch (Exception e) when (IsExpected(e) && IsIpcRetired(epoch))
+                    {
+                        // A pause/privacy change wakes the worker. Keep a still-open session
+                        // until that iteration can send its unpaced clear before disposing.
+                        continue;
+                    }
+                    catch (Exception e) when (IsExpected(e) && e is not DiscordPipeClosedException { RateLimited: true })
+                    {
+                        ++consecutiveUnansweredProbes;
+                        // If the peer still appears connected, try one recovery. A second
+                        // non-echo may only mean this client doesn't answer outbound PINGs.
+                        if (consecutiveUnansweredProbes < 2 || idlePipe.Ended.IsCompleted) throw;
+                        continue;
+                    }
+                    finally { await FinishIpcAsync(probe).ConfigureAwait(false); }
+                    consecutiveUnansweredProbes = 0;
+                    lastContact = Stopwatch.GetTimestamp();
+                    wait = IdleProbeInterval;
+                    continue;
+                }
                 var now = Stopwatch.GetElapsedTime(clockStart);
                 var changedLyric = desired.IsSyncedLyric && !desired.IsLyricBlock &&
                     !string.Equals(lastContent?.State, desired.State, StringComparison.Ordinal);
                 var cool = _spacing is { } legacy
                     ? (lastWrite == 0 ? TimeSpan.Zero : legacy - Stopwatch.GetElapsedTime(lastWrite))
                     : _cadence.Delay(now, changedLyric, updateDelay, firstOnConnection: sent < 0);
+                // A command rejection does not mean the desktop disconnected. Keep the
+                // last accepted card and wait before retrying the latest requested one.
+                if (id == refusedId && DiscordActivityCadence.Window - Stopwatch.GetElapsedTime(lastRefusal) is var cooldown
+                    && cooldown > cool) cool = cooldown;
                 if (cool > TimeSpan.Zero) { wait = cool; continue; }
                 // Re-check just before writing: paced work must never resurrect an
                 // old line after the user disables sharing or changes tracks.
@@ -277,7 +375,8 @@ internal sealed class DiscordPresencePublisher
                     if (version != _version || _stopping || updateDelay != _updateDelay) { SignalLocked(); continue; }
                     // The rate gate may outlast a source-clock window. Drop that
                     // pending block, not a newer snapshot or an immediate clear.
-                    if (_lyricBlockUntil is { } until && Stopwatch.GetTimestamp() >= until) continue;
+                    if (_lyricBlockUntil is { } until && Stopwatch.GetTimestamp() >= until)
+                    { SignalLocked(); continue; }
                 }
                 _cadence.Record(now);
                 using var write = new CancellationTokenSource(TimeSpan.FromMilliseconds(1600));
@@ -288,7 +387,7 @@ internal sealed class DiscordPresencePublisher
                 {
                     // A missing registered asset (or refused public cover) should
                     // never break the previously working text, lyrics and timeline.
-                    lastWrite = Stopwatch.GetTimestamp();
+                    lastContact = lastWrite = Stopwatch.GetTimestamp();
                     lock (_gate)
                     {
                         if (_privacyGeneration == epoch && ReferenceEquals(_cover, cover) && _fallbackReady == fallback)
@@ -303,18 +402,41 @@ internal sealed class DiscordPresencePublisher
                     }
                     continue;
                 }
-                sent = version; lastWrite = Stopwatch.GetTimestamp(); lastContent = desired;
+                catch (DiscordRejectedException)
+                {
+                    refusedId = id;
+                    lastRefusal = lastContact = lastWrite = Stopwatch.GetTimestamp();
+                    _status("Discord rejected the activity. Waiting to retry.");
+                    wait = DiscordActivityCadence.Window;
+                    continue;
+                }
+                failedId = refusedId = null;
+                failures = 0;
+                sent = version; lastContact = lastWrite = Stopwatch.GetTimestamp(); lastContent = desired;
+                if (session is DiscordPipeSession && consecutiveUnansweredProbes < 2) wait = IdleProbeInterval;
                 _status("Activity accepted by Discord desktop.");
                 TryStartCoverLookup(version);
             }
             catch (Exception e) when (IsExpected(e))
             {
-                lock (_gate) CancelCoverLocked();
+                lock (_gate) if (epoch == _privacyGeneration) CancelCoverLocked();
                 if (session is not null) await session.DisposeAsync().ConfigureAwait(false);
-                session = null; activeId = null; sent = -1; lastWrite = 0; failedId = id; lastFailure = Stopwatch.GetTimestamp();
-                if (stopping) return;
-                _status(e is DiscordRejectedException ? "Discord rejected the request. Check the Application ID." : "Waiting for Discord desktop. Reconnects automatically.");
-                wait = _retry;
+                session = null; activeId = null; sent = -1; lastWrite = 0;
+                lock (_gate)
+                {
+                    if (_stopping) return;
+                    if (_desired is null || epoch != _privacyGeneration) continue;
+                }
+                failedId = id; failedPrivacy = epoch; lastFailure = Stopwatch.GetTimestamp();
+                failures = Math.Min(6, failures + 1);
+                var rateLimited = e is DiscordPipeClosedException { RateLimited: true };
+                var refused = e is DiscordRejectedException or DiscordPipeClosedException { InvalidApplication: true };
+                backoff = rateLimited ? DiscordActivityCadence.Window
+                    : _retry ?? TimeSpan.FromSeconds(refused ? 20 : Math.Min(20, 1 << (failures - 1)));
+                _status(rateLimited ? "Discord limited activity updates. Waiting to retry."
+                    : refused ? "Discord refused the connection. Check the Application ID."
+                    : "Waiting for Discord desktop. Reconnects automatically.");
+                wait = backoff;
             }
         }
     }

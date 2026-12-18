@@ -5,7 +5,7 @@ namespace Dextromethorphan.App.WindowsIntegration;
 internal sealed class DiscordActivityCadence
 {
     private const int Limit = 5;
-    private static readonly TimeSpan Window = TimeSpan.FromMilliseconds(20_100);
+    internal static readonly TimeSpan Window = TimeSpan.FromMilliseconds(20_100);
     private static readonly TimeSpan Steady = TimeSpan.FromMilliseconds(4_100);
     private static readonly TimeSpan Quick = TimeSpan.FromSeconds(1);
     private readonly Queue<TimeSpan> _recent = new(Limit);

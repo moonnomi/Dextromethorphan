@@ -8,6 +8,13 @@ namespace Dextromethorphan.App.WindowsIntegration;
 
 internal sealed class DiscordRejectedException() : IOException("Discord refused the activity request.");
 
+internal sealed class DiscordPipeClosedException(int? code) : IOException("Discord closed the connection.")
+{
+    // Local RPC CLOSE codes, not the Discord Gateway/WebSocket error codes.
+    internal bool InvalidApplication => code == 4000;
+    internal bool RateLimited => code == 4002;
+}
+
 // Local Discord IPC v1, with no auth, network socket, token, SDK process or browser.
 internal sealed class DiscordPipeSession : IPresenceSession
 {
@@ -19,6 +26,9 @@ internal sealed class DiscordPipeSession : IPresenceSession
     private readonly TaskCompletionSource _closed = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private TaskCompletionSource? _pending;
     private string? _nonce;
+    private TaskCompletionSource? _pong;
+    private byte[]? _ping;
+    private Exception? _failure;
     private readonly Task _reader;
     private DiscordPipeSession(Stream pipe)
     {
@@ -27,19 +37,40 @@ internal sealed class DiscordPipeSession : IPresenceSession
     }
 
     public Task Ended => _closed.Task;
+    internal Exception? Failure { get { lock (_gate) return _failure; } }
 
-    internal static async Task<IPresenceSession> ConnectAsync(string id, CancellationToken cancellation)
+    internal static Task<IPresenceSession> ConnectAsync(string id, CancellationToken cancellation) =>
+        ConnectAvailableAsync(id, OpenPipeAsync, cancellation);
+
+    private static async Task<Stream> OpenPipeAsync(int index, CancellationToken cancellation)
+    {
+        var pipe = new NamedPipeClientStream(".", "discord-ipc-" + index, PipeDirection.InOut,
+            PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly, TokenImpersonationLevel.Anonymous);
+        try { await pipe.ConnectAsync(45, cancellation).ConfigureAwait(false); return pipe; }
+        catch { pipe.Dispose(); throw; }
+    }
+
+    internal static async Task<IPresenceSession> ConnectAvailableAsync(string id,
+        Func<int, CancellationToken, Task<Stream>> open, CancellationToken cancellation)
     {
         for (int i = 0; i < 10; i++)
         {
-            var pipe = new NamedPipeClientStream(".", "discord-ipc-" + i, PipeDirection.InOut,
-                PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly, TokenImpersonationLevel.Anonymous);
-            try { await pipe.ConnectAsync(45, cancellation).ConfigureAwait(false); }
+            cancellation.ThrowIfCancellationRequested();
+            Stream pipe;
+            try { pipe = await open(i, cancellation).ConfigureAwait(false); }
             catch (Exception ex) when (ex is TimeoutException or IOException or UnauthorizedAccessException)
-            { pipe.Dispose(); continue; }
-            catch { pipe.Dispose(); throw; }
-            return await HandshakeAsync(pipe, id, cancellation).ConfigureAwait(false);
+            { continue; }
+            // A registered pipe is not necessarily a ready desktop client. In particular,
+            // an old instance on a lower index must not mask a healthy one on the next.
+            using var handshake = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
+            handshake.CancelAfter(TimeSpan.FromMilliseconds(750));
+            try { return await HandshakeAsync(pipe, id, handshake.Token).ConfigureAwait(false); }
+            catch (Exception ex) when (!cancellation.IsCancellationRequested && DiscordPresencePublisher.IsExpected(ex)
+                && ex is not (DiscordRejectedException or DiscordPipeClosedException { InvalidApplication: true }
+                    or DiscordPipeClosedException { RateLimited: true }))
+            { /* The failed handshake already disposed this pipe. */ }
         }
+        cancellation.ThrowIfCancellationRequested();
         throw new IOException("Discord desktop is not available.");
     }
 
@@ -61,7 +92,7 @@ internal sealed class DiscordPipeSession : IPresenceSession
         var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         lock (_gate)
         {
-            if (Ended.IsCompleted) throw new EndOfStreamException();
+            if (Ended.IsCompleted) throw _failure ?? new EndOfStreamException();
             _nonce = nonce; _pending = completion;
         }
         object? shared = null;
@@ -85,6 +116,25 @@ internal sealed class DiscordPipeSession : IPresenceSession
             await completion.Task.WaitAsync(ct).ConfigureAwait(false);
         }
         finally { lock (_gate) { _pending = null; _nonce = null; } }
+    }
+
+    // A protocol PING carries no playback data and does not consume a SET_ACTIVITY slot.
+    // Require an exact echoed challenge; a delayed/unrelated PONG cannot hide a dead session.
+    internal async Task PingAsync(CancellationToken ct)
+    {
+        var challenge = JsonSerializer.SerializeToUtf8Bytes(new { nonce = Guid.NewGuid().ToString("N") });
+        var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        lock (_gate)
+        {
+            if (Ended.IsCompleted) throw _failure ?? new EndOfStreamException();
+            _ping = challenge; _pong = completion;
+        }
+        try
+        {
+            await WriteAsync(3, challenge, ct).ConfigureAwait(false);
+            await completion.Task.WaitAsync(ct).ConfigureAwait(false);
+        }
+        finally { lock (_gate) { _ping = null; _pong = null; } }
     }
 
     private async Task WriteAsync(int opcode, byte[] bytes, CancellationToken ct)
@@ -113,9 +163,14 @@ internal sealed class DiscordPipeSession : IPresenceSession
                 if (len is < 0 or > 65_536) throw new InvalidDataException("Invalid local RPC frame.");
                 var bytes = new byte[len];
                 await _pipe.ReadExactlyAsync(bytes, ct).ConfigureAwait(false);
-                if (opcode == 2) throw new IOException("Discord closed the connection.");
+                if (opcode == 2) throw ReadClose(bytes);
                 if (opcode == 3) { await WriteAsync(4, bytes, ct).ConfigureAwait(false); continue; }
-                if (opcode != 1) continue;
+                if (opcode == 4)
+                {
+                    lock (_gate) if (_ping is not null && bytes.AsSpan().SequenceEqual(_ping)) _pong?.TrySetResult();
+                    continue;
+                }
+                if (opcode != 1) throw new InvalidDataException("Unknown local RPC opcode.");
                 using var doc = JsonDocument.Parse(bytes, new() { MaxDepth = 24 });
                 var body = doc.RootElement;
                 if (body.ValueKind != JsonValueKind.Object) throw new InvalidDataException("Expected local RPC object.");
@@ -130,7 +185,8 @@ internal sealed class DiscordPipeSession : IPresenceSession
                     {
                         if (incoming != _nonce) continue;
                         if (evt == "ERROR") _pending?.TrySetException(new DiscordRejectedException());
-                        else _pending?.TrySetResult();
+                        else if (!body.TryGetProperty("evt", out var eventValue) || eventValue.ValueKind == JsonValueKind.Null)
+                            _pending?.TrySetResult();
                     }
                 }
             }
@@ -140,12 +196,27 @@ internal sealed class DiscordPipeSession : IPresenceSession
         {
             lock (_gate)
             {
+                _failure = failure ?? new EndOfStreamException();
                 _closed.TrySetResult();
-                _pending?.TrySetException(failure ?? new EndOfStreamException());
+                _pending?.TrySetException(_failure);
+                _pong?.TrySetException(_failure);
                 // Only fault an awaited handshake; normal disposal after READY never faults it.
-                _ready.TrySetException(failure ?? new EndOfStreamException());
+                _ready.TrySetException(_failure);
             }
         }
+    }
+
+    private static DiscordPipeClosedException ReadClose(byte[] bytes)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(bytes, new() { MaxDepth = 12 });
+            if (doc.RootElement.ValueKind == JsonValueKind.Object && doc.RootElement.TryGetProperty("code", out var code)
+                && code.ValueKind == JsonValueKind.Number && code.TryGetInt32(out var number))
+                return new DiscordPipeClosedException(number);
+        }
+        catch (JsonException) { /* Some clients close with an empty body. */ }
+        return new DiscordPipeClosedException(null);
     }
 
     public async ValueTask DisposeAsync()

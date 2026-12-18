@@ -19,3 +19,7 @@ The running Windows player publishes a **Listening** activity to your local Disc
 **Show GitHub button:** off by default. Adds one **View on GitHub** button pointing to the Dextromethorphan repository on the activity. [Discord shows it to other viewers, not on your own profile view](https://docs.discord.com/developers/discord-social-sdk/development-guides/setting-rich-presence#setting-buttons).
 
 **No-cover tile:** Upload [no_cover_found.png](images/no_cover_found.png) to your Discord application under **Rich Presence → Art Assets**, using the asset key **no_cover_found**. Then turn on **Use the No cover found tile** in Playback settings. It appears only when public cover sharing is on and no match is available, not over a real cover. The label is part of the artwork, not a separate Discord caption.
+
+## Desktop reconnects
+
+The player clears activity when playback pauses or sharing is disabled. While a track is playing, it reconnects to Discord desktop without needing a new track or a settings toggle. An idle local IPC check carries no track data and does not use the activity update budget. Retry spacing grows from 1 to 20 seconds while the desktop is unavailable. The Discord client still decides whether an accepted activity appears on your profile; a connection check cannot override Activity Privacy or Invisible mode.
