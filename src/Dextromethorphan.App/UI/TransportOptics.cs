@@ -12,7 +12,7 @@ namespace Dextromethorphan.App.UI;
 public sealed record TransportOpticalProfile(Color Matte, Color Viewport);
 
 /// <summary>
-/// A single native lens behind (never around) the transport controls. Its input is a retained
+/// A native lens behind (never around) the controls. Its input is a retained
 /// crop of a sibling in this window. WPF propagates artwork, scrolling and transitions directly;
 /// there is no screenshot, settle timer, polling, per-frame application callback or texture history.
 /// </summary>
@@ -46,7 +46,7 @@ public sealed class TransportOptics : FrameworkElement
     private bool _softwareForTesting;
     private double _strength = 1;
     private int _tuning = 1;
-    private (double Down, double Up) _headroom;
+    private double _contrastRange;
 
     public TransportOptics()
     {
@@ -183,7 +183,14 @@ public sealed class TransportOptics : FrameworkElement
         Reconcile(dpi);
     }
 
-    private void OnLayoutUpdated(object? sender, EventArgs args) => Reconcile(VisualTreeHelper.GetDpi(this));
+    private void OnLayoutUpdated(object? sender, EventArgs args) => RefreshBackdropPosition();
+
+    // Render-only motion (the dragged navigation pill) need not schedule a layout
+    // pass. Its input handler can reconcile the crop explicitly, also when motion ends.
+    internal void RefreshBackdropPosition()
+    {
+        if (_watchingLayout) Reconcile(VisualTreeHelper.GetDpi(this));
+    }
 
     private void Reconcile(DpiScale dpi)
     {
@@ -197,14 +204,16 @@ public sealed class TransportOptics : FrameworkElement
             && _registration == plan && _dpi.Equals(dpi))
             return;
         if (!ReferenceEquals(profile, _registeredProfile))
-            _headroom = Headroom(profile.Matte);
+            _contrastRange = ContrastRange(profile.Matte);
+        bool shaderSizeOrColorChanged = _registration?.Lens != plan.Lens || !_dpi.Equals(dpi)
+            || !ReferenceEquals(profile, _registeredProfile);
         _registeredProfile = profile;
         _registeredSource = source;
         _registration = plan;
         _dpi = dpi;
         _liveBrush = TransportBackdrop.CreateBrush(source, plan, profile);
         RegistrationCount++;
-        ConfigureShader();
+        if (shaderSizeOrColorChanged) ConfigureShader();
         if (!IsActive)
         {
             Effect = _lens;
@@ -216,7 +225,7 @@ public sealed class TransportOptics : FrameworkElement
     private void ConfigureShader()
     {
         if (_lens is null || _registeredProfile is not { } profile || _registration is not { } plan) return;
-        _lens.SetOptics(plan.Lens, _dpi, CornerRadius, profile.Matte, _headroom, Tunings[_tuning], _strength);
+        _lens.SetOptics(plan.Lens, _dpi, CornerRadius, profile.Matte, _contrastRange, Tunings[_tuning], _strength);
     }
     private void ClearRegistration()
     {
@@ -240,43 +249,45 @@ public sealed class TransportOptics : FrameworkElement
         _lens = null;
     }
 
-    // Bound the tinted central text bed against the active, possibly custom palette.
-    // The two RGB extrema bound any chromatic sample in the channel-wise clamp.
-    private (double Down, double Up) Headroom(Color matte)
+    // Maximum safe brightness (dark) or darkness (light), measured from the safe
+    // black/white endpoint. Calculated once on palette change, never on pointer motion.
+    private double ContrastRange(Color matte)
     {
+        var light = LightMatte(matte);
         var foregrounds = new List<(Color Ink, double Ratio)>();
         foreach (var (name, ratio) in InkKeys)
             if (TryFindResource(name) is SolidColorBrush ink)
                 foregrounds.Add((ink.Color, Math.Min(ratio, ThemeManager.ContrastRatio(ink.Color, matte))));
-        int Bound(int direction)
+        var black = Colors.Black;
+        var matteL = ThemeManager.ContrastRatio(black, matte);
+        if (foregrounds.Exists(x => (ThemeManager.ContrastRatio(black, x.Ink) > matteL) == light))
+            return -1; // Mixed foreground polarities: preserve the known-safe theme matte.
+        int low = 0, high = 256;
+        while (high - low > 1)
         {
-            const int maxStep = 34;
-            int low = 0, high = maxStep + 1;
-            while (high - low > 1)
-            {
-                int step = (low + high) / 2;
-                byte Shift(byte c) => (byte)Math.Clamp(c + direction * step, 0, 255);
-                var end = Color.FromRgb(Shift(matte.R), Shift(matte.G), Shift(matte.B));
-                if (foregrounds.TrueForAll(x => ThemeManager.ContrastRatio(x.Ink, end) + .0001 >= x.Ratio))
-                    low = step;
-                else high = step;
-            }
-            return low;
+            int step = (low + high) / 2;
+            byte c = (byte)(light ? 255 - step : step);
+            var end = Color.FromRgb(c, c, c);
+            var endL = ThemeManager.ContrastRatio(black, end);
+            if (foregrounds.TrueForAll(x => (ThemeManager.ContrastRatio(black, x.Ink) > endL) != light
+                && ThemeManager.ContrastRatio(x.Ink, end) >= x.Ratio)) low = step;
+            else high = step;
         }
-        return (Bound(-1) / 255d, Bound(1) / 255d);
+        return low / 255d;
     }
-    // A little extra headroom absorbs compositor quantization and small variations
-    // at the transition to the bevel. Never demand more than the theme already gives.
-    private static readonly (string, double)[] InkKeys =
-        [("TextBrush", 4.8), ("TextMutedBrush", 4.8), ("AccentBrush", 3.15), ("MaterialAccentBrush", 3.15)];
 
-    private readonly record struct Tuning(double Bend, double BlurDip, double Face, double Rim,
-        double Dispersion, double Glint);
+    private static bool LightMatte(Color matte) => matte.R * .2126 + matte.G * .7152 + matte.B * .0722 > 150;
+    // Small text remains above 4.5:1 after color quantization. Do not require
+    // more than a custom theme already provides on its unmodified surface.
+    private static readonly (string, double)[] InkKeys =
+        [("TextBrush", 4.64), ("TextMutedBrush", 4.64), ("AccentBrush", 3.10), ("MaterialAccentBrush", 3.10)];
+
+    private readonly record struct Tuning(double Bend, double BlurDip, double Transmission, double Dispersion, double Glint);
     private static readonly Tuning[] Tunings =
     [
-        new(.80, 2.3, .25, .93, .043, .42), // Clear
-        new(1.0, 3.8, .25, .94, .079, .54), // Floating Glass
-        new(.86, 5.3, .16, .77, .050, .46)  // Smoked
+        new(.80, 2.3, .40, .043, .42), // Clear
+        new(1.0, 3.8, .37, .079, .54), // Floating Glass
+        new(.86, 5.3, .22, .050, .46)  // Smoked
     ];
 
     private sealed class OpticalEffect : ShaderEffect
@@ -334,8 +345,26 @@ public sealed class TransportOptics : FrameworkElement
             }
         }
 
+        // An upper envelope of the exact 8-bit WCAG transfer, f(x) <= a*x*x + b,
+        // valid up to the brightest channel the uniform dye can output. Each
+        // code is bounded from one LSB below to allow for compositor rounding.
+        // Thus a * sum(w*x*x) + b also bounds the luminance of any color.
+        private static readonly double[] SrgbLuminance = Enumerable.Range(0, 256).Select(i =>
+            (ThemeManager.ContrastRatio(Colors.Black, Color.FromRgb((byte)i, (byte)i, (byte)i)) - 1) * .05).ToArray();
+        private static double SafeDarkRms(double maxGray, double brightest)
+        {
+            int hi = Math.Clamp((int)Math.Ceiling(brightest * 255), 1, 255);
+            double c = hi / 255d, a = Math.Max(.84, SrgbLuminance[hi] / (c * c)), b = 0;
+            for (int i = 1; i <= hi; i++)
+            {
+                double min = (i - 1) / 255d;
+                b = Math.Max(b, SrgbLuminance[i] - a * min * min);
+            }
+            return Math.Sqrt(Math.Max(0, (SrgbLuminance[(int)Math.Round(maxGray * 255)] - b) / a));
+        }
+
         internal void SetOptics(Size size, DpiScale dpi, double radius, Color matte,
-            (double Down, double Up) headroom, Tuning tuning, double strength)
+            double contrastRange, Tuning tuning, double strength)
         {
             var w = size.Width;
             var h = size.Height;
@@ -344,10 +373,25 @@ public sealed class TransportOptics : FrameworkElement
             SetValue(GeometryProperty, new Point4D(w * .5, h * .5, Math.Clamp(radius, .6, Math.Min(w, h) * .5),
                 (dpi.DpiScaleX + dpi.DpiScaleY) * .5));
             SetValue(RayProperty, new Point4D(gain / w, gain / h, 2 / (SlabField.Width * scale), .24));
-            SetValue(FloorProperty, new Point4D(matte.R / 255d, matte.G / 255d, matte.B / 255d, tuning.Face));
-            var light = matte.R * .2126 + matte.G * .7152 + matte.B * .0722 > 150;
-            SetValue(FinishProperty, new Point4D(tuning.Rim, tuning.Dispersion, tuning.Glint * .70, light ? .36 : .82));
-            SetValue(FrostProperty, new Point4D(tuning.BlurDip / w, tuning.BlurDip / h, headroom.Down, headroom.Up));
+            // One dye density, including the lip. The rolloff only depends on sampled
+            // brightness, not where the pixel lies on the lens. Its tail preserves
+            // real differences between highlights/shadows instead of clipping to gray.
+            bool light = LightMatte(matte);
+            double pole = light ? 1 : 0, sign = light ? -1 : 1;
+            double t = contrastRange < 0 ? 0 : tuning.Transmission;
+            double Base(byte c) => (c / 255d * (1 - t) - pole) * sign;
+            double extreme = light ? 0 : t;
+            double r = Base(matte.R) + extreme, g = Base(matte.G) + extreme, b = Base(matte.B) + extreme;
+            // RMS darkness bounds weighted mean darkness on light glass; the
+            // sRGB transfer is convex. On dark glass, map the ink limit into RMS
+            // so a saturated red or blue need not be dimmed like a white cover.
+            double maxExposure = Math.Sqrt(.2126 * r * r + .7152 * g * g + .0722 * b * b);
+            double limit = contrastRange < 0 ? 1 : light ? contrastRange
+                : SafeDarkRms(contrastRange, Math.Max(r, Math.Max(g, b)));
+            double tail = Math.Min(.09, limit / Math.Max(.00001, maxExposure));
+            SetValue(FloorProperty, new Point4D(Base(matte.R), Base(matte.G), Base(matte.B), t * sign));
+            SetValue(FinishProperty, new Point4D(pole, tuning.Dispersion, tuning.Glint * .70, light ? .36 : .82));
+            SetValue(FrostProperty, new Point4D(tuning.BlurDip / w, tuning.BlurDip / h, Math.Max(0, limit - tail * maxExposure), tail));
             // The implicit input may include a transparent device-pixel gutter at fractional
             // DPI. Even its outermost bilinear blur taps must hit the actual opaque sibling.
             double padX = (tuning.BlurDip + 1.5 / dpi.DpiScaleX) / w;
@@ -398,9 +442,8 @@ public sealed class TransportOptics : FrameworkElement
                               - (py + 22.5) * .52 * Math.Pow(s, .83) * Square(1 - b) * Square(1 - t)
                               - 2.8 * left * Math.Exp(-Square((bottom - 16.5) / 6.2));
                     double bevel = Math.Clamp(Math.Max(t, Math.Max(b, s)) * 1.06, 0, 1);
-                    // The soft tail still bends the ray, but is not a second pass of
-                    // unrestricted artwork beneath timestamp/artist glyphs. Reserve full
-                    // transmission for the unoccupied outer wall of the plate.
+                    // Keep the original focus transition. Bevel controls footprint
+                    // and ray sharpness only; it must not control the body tint.
                     bevel *= Smooth(.075, .32, bevel);
                     int i = (y * Width + x) * 4;
                     pixels[i] = (byte)Math.Round(255 * bevel);

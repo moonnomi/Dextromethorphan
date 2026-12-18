@@ -13,6 +13,15 @@ public static class LibraryRailDrag
     public static readonly DependencyProperty LensProperty = DependencyProperty.RegisterAttached(
         "Lens", typeof(FrameworkElement), typeof(LibraryRailDrag), new PropertyMetadata(null, OnLensChanged));
 
+    // Pass the label-free rail inlay through either navigation group's control templates.
+    public static readonly DependencyProperty BackdropSourceProperty = DependencyProperty.RegisterAttached(
+        "BackdropSource", typeof(FrameworkElement), typeof(LibraryRailDrag),
+        new FrameworkPropertyMetadata(null, FrameworkPropertyMetadataOptions.Inherits));
+
+    // Only the moving proxy needs explicit registration after a render-only transform.
+    public static readonly DependencyProperty DragOpticsProperty = DependencyProperty.RegisterAttached(
+        "DragOptics", typeof(TransportOptics), typeof(LibraryRailDrag), new PropertyMetadata(null));
+
     public static readonly DependencyProperty AnimationsEnabledProperty = DependencyProperty.RegisterAttached(
         "AnimationsEnabled", typeof(bool), typeof(LibraryRailDrag), new PropertyMetadata(true));
 
@@ -31,6 +40,10 @@ public static class LibraryRailDrag
 
     public static void SetLens(DependencyObject element, FrameworkElement value) => element.SetValue(LensProperty, value);
     public static FrameworkElement? GetLens(DependencyObject element) => (FrameworkElement?)element.GetValue(LensProperty);
+    public static void SetBackdropSource(DependencyObject element, FrameworkElement? value) => element.SetValue(BackdropSourceProperty, value);
+    public static FrameworkElement? GetBackdropSource(DependencyObject element) => (FrameworkElement?)element.GetValue(BackdropSourceProperty);
+    public static void SetDragOptics(DependencyObject element, TransportOptics? value) => element.SetValue(DragOpticsProperty, value);
+    public static TransportOptics? GetDragOptics(DependencyObject element) => (TransportOptics?)element.GetValue(DragOpticsProperty);
     public static void SetAnimationsEnabled(DependencyObject element, bool value) => element.SetValue(AnimationsEnabledProperty, value);
     public static bool GetAnimationsEnabled(DependencyObject element) => (bool)element.GetValue(AnimationsEnabledProperty);
     public static bool GetSelectionSuppressed(DependencyObject element) => (bool)element.GetValue(SelectionSuppressedProperty);
@@ -64,6 +77,7 @@ public static class LibraryRailDrag
         private bool _takingCapture;
         private bool _dragging;
         private int _snapVersion;
+        private AnimationClock? _snapClock;
 
         internal Controller(Panel rail, FrameworkElement lens)
         {
@@ -230,6 +244,7 @@ public static class LibraryRailDrag
                     var speedHint = Math.Min(1, Math.Abs(top - _position.Y) / 18);
                     _position.Y = top;
                     _stretch.ScaleY = 1.025 + .055 * speedHint;
+                    GetDragOptics(_lens)?.RefreshBackdropPosition();
                 }
             }
             return true;
@@ -308,32 +323,38 @@ public static class LibraryRailDrag
             var destination = BoundsOf(tab).Top;
             var fromY = _position.Y;
             var fromStretch = _stretch.ScaleY;
-            var duration = TimeSpan.FromMilliseconds(155);
-            _position.Y = destination;
-            _stretch.ScaleY = 1;
-            var settle = Animation(fromY, destination, duration);
-            settle.Completed += (_, _) =>
-            {
-                if (_snapVersion == version) RestoreLens();
-            };
-            _position.BeginAnimation(TranslateTransform.YProperty, settle);
-            _stretch.BeginAnimation(ScaleTransform.ScaleYProperty, Animation(fromStretch, 1, duration));
-        }
-
-        private static DoubleAnimation Animation(double from, double to, TimeSpan duration) =>
-            new(from, to, new Duration(duration))
+            // Two independent compositor animations can move the plate one frame
+            // ahead of its sampled crop. Drive both from one short native clock, and
+            // update the crop in the same callback as its geometry. No idle frame loop.
+            var timeline = new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(155))
             {
                 EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut },
                 FillBehavior = FillBehavior.Stop
             };
+            var clock = (AnimationClock)timeline.CreateClock(hasControllableRoot: true);
+            _snapClock = clock;
+            clock.CurrentTimeInvalidated += (_, _) =>
+            {
+                if (_snapVersion != version || clock.CurrentProgress is null) return;
+                var t = timeline.GetCurrentValue(0, 1, clock);
+                _position.Y = fromY + (destination - fromY) * t;
+                _stretch.ScaleY = fromStretch + (1 - fromStretch) * t;
+                GetDragOptics(_lens)?.RefreshBackdropPosition();
+            };
+            clock.Completed += (_, _) =>
+            {
+                if (_snapVersion == version) RestoreLens();
+            };
+            clock.Controller!.Begin();
+        }
 
         private void RestoreLens()
         {
             if (_suppressedSource is null && _suppressedDestination is null) return;
             _snapVersion++;
             _lens.Visibility = Visibility.Collapsed;
-            _position.BeginAnimation(TranslateTransform.YProperty, null);
-            _stretch.BeginAnimation(ScaleTransform.ScaleYProperty, null);
+            _snapClock?.Controller?.Remove();
+            _snapClock = null;
             _suppressedSource?.ClearValue(SelectionSuppressedPropertyKey);
             _suppressedDestination?.ClearValue(SelectionSuppressedPropertyKey);
             _suppressedSource = null;

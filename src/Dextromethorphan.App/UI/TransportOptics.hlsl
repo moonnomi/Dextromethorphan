@@ -5,9 +5,9 @@ sampler2D scene : register(s0); // WPF implicit input, before the native control
 sampler2D field : register(s1); // the Floating Glass Study's asymmetric slab
 float4 size : register(c0);    // half-width/height (DIP), corner radius, device pixels/DIP
 float4 ray : register(c1);     // byte-to-UV offsets, inverse reference half-width, center span
-float4 floor : register(c2);   // theme matte RGB, face transmission
-float4 finish : register(c3);  // edge transmission, dispersion, glint bias, highlight value
-float4 frost : register(c4);   // blur radius in UV, bounded down/up deviation on the text bed
+float4 floor : register(c2);   // dyed base in distance-from-pole RGB, signed transmission
+float4 finish : register(c3);  // safe ink-contrast pole (black or white), dispersion, glint bias/value
+float4 frost : register(c4);   // blur radius in UV, contrast-shoulder intercept and slope
 float4 guard : register(c5);   // inner UV bounds: do not read WPF's transparent RT gutter
 
 float4 main(float2 uv : TEXCOORD0) : COLOR0
@@ -36,9 +36,18 @@ float4 main(float2 uv : TEXCOORD0) : COLOR0
     float2 cross = float2(-d.x, d.y);
     float3 soft = .25 * (tex2D(scene, hit + d).rgb + tex2D(scene, hit - d).rgb
                        + tex2D(scene, hit + cross).rgb + tex2D(scene, hit - cross).rgb);
-    float3 glass = lerp(soft, spectral, .26 + .59 * shape.b);
-    float3 face = floor.rgb + clamp((glass - floor.rgb) * floor.a, -frost.z, frost.w);
-    float3 body = lerp(face, glass, shape.b * finish.x);
+    // The steep face resolves the actual spectral taps. Flat backdrops cannot
+    // acquire an edge color: all seven artwork samples then agree.
+    float3 glass = lerp(soft, spectral, .26 + .74 * shape.b);
+
+    // Dye the refracted image once, uniformly. Geometry changes which art we see
+    // and its focus, never the tint density. Compress only the far tonal end so
+    // colorful artwork retains its hue and remains legible under native labels.
+    float3 dyed = glass * floor.a + floor.rgb;
+    const float3 luma = float3(.2126, .7152, .0722);
+    float energy = dot(dyed * dyed, luma);
+    float gain = saturate(frost.z * rsqrt(max(energy, .0000001)) + frost.w);
+    float3 body = abs(finish.x - dyed * gain);
 
     // Subpixel escape-cone glint runs along the rounded isocontour. Optical color
     // comes from the scene; the contour has no painted iridescent stripes.

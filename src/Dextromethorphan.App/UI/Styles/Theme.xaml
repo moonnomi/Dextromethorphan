@@ -80,6 +80,7 @@
     <LinearGradientBrush x:Key="FieldGlassBrush" StartPoint="0,0" EndPoint="0,1">
         <GradientStop Color="#292A30" Offset="0"/><GradientStop Color="#1D1E24" Offset=".52"/><GradientStop Color="#212229" Offset="1"/>
     </LinearGradientBrush>
+    <SolidColorBrush x:Key="SearchOutlineBrush" Color="#686972"/>
     <LinearGradientBrush x:Key="FieldGlassRimBrush" StartPoint="0,0" EndPoint=".62,1">
         <GradientStop Color="#686970" Offset="0"/><GradientStop Color="#383942" Offset=".53"/><GradientStop Color="#2F3038" Offset="1"/>
     </LinearGradientBrush>
@@ -488,6 +489,16 @@
         <Setter Property="Margin" Value="13,12,2,7"/><Setter Property="FontSize" Value="10"/>
         <Setter Property="FontWeight" Value="SemiBold"/><Setter Property="Foreground" Value="{DynamicResource TextMutedBrush}"/>
     </Style>
+    <!-- One shader for the resting and moving plate. Only visible selected/fading
+         plates register a crop; icons, labels, ticks and focus cues stay native. -->
+    <Style x:Key="RailLensOptics" TargetType="{x:Type ui:TransportOptics}">
+        <Setter Property="Profile" Value="{DynamicResource TransportOpticalProfile}"/>
+        <Setter Property="CornerRadius" Value="17"/>
+        <Setter Property="BackdropSource" Value="{Binding RelativeSource={RelativeSource Self}, Path=(ui:LibraryRailDrag.BackdropSource)}"/>
+        <Style.Triggers>
+            <DataTrigger Binding="{Binding IsSafeMode}" Value="True"><Setter Property="IsEnabled" Value="False"/></DataTrigger>
+        </Style.Triggers>
+    </Style>
     <Style x:Key="LibraryRailTab" TargetType="RadioButton">
         <Setter Property="HorizontalContentAlignment" Value="Stretch"/><Setter Property="MinHeight" Value="35"/>
         <Setter Property="Margin" Value="0,1"/><Setter Property="Foreground" Value="{DynamicResource TextMutedBrush}"/>
@@ -496,7 +507,9 @@
             <Grid Background="Transparent" ClipToBounds="True" SnapsToDevicePixels="True">
                 <Border x:Name="Tile" CornerRadius="17" Background="Transparent"/>
                 <Border x:Name="Indicator" CornerRadius="17" Background="{DynamicResource ActiveNavGlassBrush}"
-                        IsHitTestVisible="False" Opacity="0"/>
+                        IsHitTestVisible="False" Opacity="0">
+                    <ui:TransportOptics x:Name="RailOptics" Style="{StaticResource RailLensOptics}"/>
+                </Border>
                 <Border x:Name="DropCue" Margin="1" CornerRadius="16" BorderThickness="1"
                         BorderBrush="{DynamicResource QueueSelectionBorderBrush}" IsHitTestVisible="False" Visibility="Hidden"/>
                 <Grid Margin="4,0"><Grid.ColumnDefinitions><ColumnDefinition Width="34"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
@@ -515,6 +528,12 @@
                     <Setter TargetName="ActiveTick" Property="Visibility" Value="Visible"/>
                     <Setter Property="Foreground" Value="{DynamicResource QueueSelectionForegroundBrush}"/>
                     <Setter Property="FontWeight" Value="SemiBold"/>
+                </Trigger>
+                <Trigger SourceName="Indicator" Property="Opacity" Value="0">
+                    <Setter TargetName="RailOptics" Property="Visibility" Value="Collapsed"/>
+                </Trigger>
+                <Trigger SourceName="RailOptics" Property="ui:TransportOptics.IsActive" Value="True">
+                    <Setter TargetName="Indicator" Property="Background" Value="Transparent"/>
                 </Trigger>
                 <Trigger Property="ui:LibraryRailDrag.SelectionSuppressed" Value="True">
                     <Setter TargetName="Indicator" Property="Visibility" Value="Hidden"/>

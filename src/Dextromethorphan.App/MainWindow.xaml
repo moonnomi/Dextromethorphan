@@ -135,7 +135,9 @@
                             <Grid Margin="12,0,5,0"><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="34"/></Grid.ColumnDefinitions><TextBlock Text="{Binding DetailTabTitle}" FontSize="11" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/><Button Grid.Column="1" Style="{StaticResource IconButton}" Width="30" Height="30" FontSize="12" Content="&#xE8BB;" Command="{Binding CloseCollectionCommand}" ToolTip="Close collection" AutomationProperties.Name="Close collection tab"/></Grid>
                         </Border>
                     </Grid>
-                    <Grid x:Name="SearchHost" Grid.Column="2" Margin="8,9">
+                    <!-- Center the native 36-DIP field in the full title row; its previous
+                         35-DIP host cropped the bottom of the capsule. Round the slot at fractional DPI. -->
+                    <Grid x:Name="SearchHost" Grid.Column="2" Margin="8,0" VerticalAlignment="Center" UseLayoutRounding="True">
                         <TextBlock FontFamily="Segoe Fluent Icons" Text="&#xE721;" Foreground="{DynamicResource TextMutedBrush}" VerticalAlignment="Center" Margin="12,0,0,0" Panel.ZIndex="1" IsHitTestVisible="False"/>
                         <TextBlock Text="Search library" Foreground="{DynamicResource TextMutedBrush}" VerticalAlignment="Center" Margin="38,0,10,0" Panel.ZIndex="1" IsHitTestVisible="False">
                             <TextBlock.Style>
@@ -148,7 +150,7 @@
                                 </Style>
                             </TextBlock.Style>
                         </TextBlock>
-                        <TextBox x:Name="SearchBox" Style="{StaticResource SearchFieldStyle}" Background="{DynamicResource FieldGlassBrush}" BorderBrush="{DynamicResource FieldGlassRimBrush}" Text="{Binding SearchText, UpdateSourceTrigger=PropertyChanged}" Padding="38,0,10,0" VerticalContentAlignment="Center" ToolTip="Search title, artist, album, genre, filename, or comment. Advanced fields include artist:, year:, rating:, and codec:." AutomationProperties.Name="Search library" AutomationProperties.AutomationId="SearchBox" ContextMenuOpening="SearchBox_ContextMenuOpening"><TextBox.ContextMenu><ContextMenu/></TextBox.ContextMenu></TextBox>
+                        <TextBox x:Name="SearchBox" Style="{StaticResource SearchFieldStyle}" Background="{DynamicResource FieldGlassBrush}" BorderBrush="{DynamicResource SearchOutlineBrush}" Text="{Binding SearchText, UpdateSourceTrigger=PropertyChanged}" Padding="38,0,10,0" VerticalContentAlignment="Center" ToolTip="Search title, artist, album, genre, filename, or comment. Advanced fields include artist:, year:, rating:, and codec:." AutomationProperties.Name="Search library" AutomationProperties.AutomationId="SearchBox" ContextMenuOpening="SearchBox_ContextMenuOpening"><TextBox.ContextMenu><ContextMenu/></TextBox.ContextMenu></TextBox>
                     </Grid>
                     <StackPanel x:Name="TitleUtilities" Grid.Column="3" Orientation="Horizontal" VerticalAlignment="Center">
                         <Button Style="{StaticResource IconButton}" Click="OpenContextMenu_Click" Content="&#xE712;" ToolTip="More library views" AutomationProperties.Name="More library views">
@@ -187,42 +189,73 @@
             <Grid x:Name="LibraryWorkspace" Grid.Row="1">
                 <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
                 <Border x:Name="LibraryRail" Width="170" Background="{DynamicResource SurfaceBrush}" Padding="0,0,1,0" Visibility="{Binding ElementName=TitleBarHost, Path=Visibility}">
-                    <DockPanel Margin="7,0" LastChildFill="True">
-                        <Border DockPanel.Dock="Bottom" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0,1,0,0" Margin="1,4" Padding="0,5">
-                            <Button Style="{StaticResource SourceRailButton}" Content="Add folder" Tag="&#xE8F4;" Click="AddFolder_Click" ToolTip="Add a music folder" AutomationProperties.Name="Add a music folder"/>
+                    <Grid>
+                        <!-- The opaque rail has a small clear window at the selection. Its
+                             inlay lives in the same HWND, fixed to the rail, not to the pill.
+                             Reuse the decoded cover, when ambience is on; no new file read,
+                             offscreen capture, glyphs, or neighbouring controls enter the lens. -->
+                        <Grid x:Name="LibraryRailBackdrop" Background="{DynamicResource ActiveNavGlassBrush}"
+                              ClipToBounds="True" IsHitTestVisible="False">
+                            <Image Source="{Binding Source, ElementName=TransportCoverImage}" Stretch="UniformToFill"
+                                   Opacity=".40" Visibility="{Binding AmbienceEnabled, Converter={StaticResource BoolToVisibility}}"/>
+                            <Border Background="{DynamicResource TextBrush}" Opacity=".18">
+                                <Border.OpacityMask>
+                                    <RadialGradientBrush Center=".05,.16" GradientOrigin=".05,.16" RadiusX=".85" RadiusY=".42">
+                                        <GradientStop Offset="0" Color="White"/><GradientStop Offset="1" Color="Transparent"/>
+                                    </RadialGradientBrush>
+                                </Border.OpacityMask>
+                            </Border>
+                        </Grid>
+                        <Border Padding="7,0" Background="{DynamicResource SurfaceBrush}"
+                                ui:LibraryRailDrag.BackdropSource="{Binding ElementName=LibraryRailBackdrop}">
+                            <DockPanel LastChildFill="True">
+                                <Border DockPanel.Dock="Bottom" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0,1,0,0" Margin="1,4" Padding="0,5">
+                                    <Button Style="{StaticResource SourceRailButton}" Content="Add folder" Tag="&#xE8F4;" Click="AddFolder_Click" ToolTip="Add a music folder" AutomationProperties.Name="Add a music folder"/>
+                                </Border>
+                                <ScrollViewer HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto" Focusable="False" Margin="0,6,0,2">
+                                    <StackPanel>
+                                        <TextBlock x:Name="LibraryCaption" Style="{StaticResource RailSectionLabel}" Text="LIBRARY"/>
+                                        <Grid ClipToBounds="True">
+                                            <Border x:Name="LibraryDragLens" HorizontalAlignment="Left" VerticalAlignment="Top"
+                                                    Height="0" Width="0" Visibility="Collapsed" IsHitTestVisible="False"
+                                                    ui:LibraryRailDrag.DragOptics="{Binding ElementName=LibraryDragOptics}">
+                                                <Grid>
+                                                    <Border CornerRadius="17" Background="{DynamicResource ActiveNavGlassBrush}"
+                                                            BorderBrush="{DynamicResource FieldGlassRimBrush}" BorderThickness="0,1,0,0">
+                                                        <Border.Style><Style TargetType="Border"><Style.Triggers>
+                                                            <DataTrigger Binding="{Binding IsActive, ElementName=LibraryDragOptics}" Value="True">
+                                                                <Setter Property="Visibility" Value="Collapsed"/>
+                                                            </DataTrigger>
+                                                        </Style.Triggers></Style></Border.Style>
+                                                    </Border>
+                                                    <ui:TransportOptics x:Name="LibraryDragOptics" Style="{StaticResource RailLensOptics}"/>
+                                                    <Border Width="2" Height="10" Margin="4,0,0,0" CornerRadius="1"
+                                                            HorizontalAlignment="Left" VerticalAlignment="Center"
+                                                            Background="{DynamicResource MaterialAccentBrush}"/>
+                                                </Grid>
+                                            </Border>
+                                            <UniformGrid x:Name="LibraryNav" Columns="1" AutomationProperties.Name="Library navigation"
+                                                         AutomationProperties.HelpText="Select any library view or drag the currently selected pill between library views."
+                                                         ui:LibraryRailDrag.Lens="{Binding ElementName=LibraryDragLens}"
+                                                         ui:LibraryRailDrag.AnimationsEnabled="{Binding AnimationsEnabled}">
+                                                <RadioButton Style="{StaticResource LibraryRailTab}" Tag="&#xE93C;" ToolTip="Albums" Content="Al_bums" AutomationProperties.Name="Albums" AutomationProperties.HelpText="Open the album library. Access key Alt+B." Command="{Binding NavigateCommand}" CommandParameter="Albums" IsChecked="{Binding CurrentView, Converter={StaticResource StringEquals}, ConverterParameter=Albums, Mode=OneWay}" Checked="TopTab_Checked" Unchecked="TopTab_Unchecked"/>
+                                                <RadioButton Style="{StaticResource LibraryRailTab}" Tag="&#xE716;" ToolTip="Artists" Content="A_rtists" AutomationProperties.Name="Artists" AutomationProperties.HelpText="Open the artist library. Access key Alt+R." Command="{Binding NavigateCommand}" CommandParameter="Artists" IsChecked="{Binding CurrentView, Converter={StaticResource StringEquals}, ConverterParameter=Artists, Mode=OneWay}" Checked="TopTab_Checked" Unchecked="TopTab_Unchecked"/>
+                                                <RadioButton Style="{StaticResource LibraryRailTab}" Tag="&#xE8EC;" ToolTip="Genres" Content="_Genres" AutomationProperties.Name="Genres" AutomationProperties.HelpText="Open the genre library. Access key Alt+G." Command="{Binding NavigateCommand}" CommandParameter="Genres" IsChecked="{Binding CurrentView, Converter={StaticResource StringEquals}, ConverterParameter=Genres, Mode=OneWay}" Checked="TopTab_Checked" Unchecked="TopTab_Unchecked"/>
+                                                <RadioButton Style="{StaticResource LibraryRailTab}" Tag="&#xE8D6;" ToolTip="Songs" Content="_Songs" AutomationProperties.Name="Songs" AutomationProperties.HelpText="Open all songs. Access key Alt+S." Command="{Binding NavigateCommand}" CommandParameter="Songs" IsChecked="{Binding CurrentView, Converter={StaticResource StringEquals}, ConverterParameter=Songs, Mode=OneWay}" Checked="TopTab_Checked" Unchecked="TopTab_Unchecked"/>
+                                                <RadioButton Style="{StaticResource LibraryRailTab}" Tag="&#xE8B7;" ToolTip="Folders" Content="_Folders" AutomationProperties.Name="Folders" AutomationProperties.HelpText="Browse music folders. Access key Alt+F." Command="{Binding NavigateCommand}" CommandParameter="Folders" IsChecked="{Binding CurrentView, Converter={StaticResource StringEquals}, ConverterParameter=Folders, Mode=OneWay}" Checked="TopTab_Checked" Unchecked="TopTab_Unchecked"/>
+                                                <RadioButton Style="{StaticResource LibraryRailTab}" Tag="&#xE142;" ToolTip="Playlists" Content="_Playlists" AutomationProperties.Name="Playlists" AutomationProperties.HelpText="Open playlists. Access key Alt+P." Command="{Binding NavigateCommand}" CommandParameter="Playlists" IsChecked="{Binding CurrentView, Converter={StaticResource StringEquals}, ConverterParameter=Playlists, Mode=OneWay}" Checked="TopTab_Checked" Unchecked="TopTab_Unchecked"/>
+                                            </UniformGrid>
+                                        </Grid>
+                                        <Border Height="1" Background="{DynamicResource BorderBrush}" Opacity=".45" Margin="7,12,7,4"/>
+                                        <TextBlock x:Name="PlaybackCaption" Style="{StaticResource RailSectionLabel}" Text="LISTENING"/>
+                                        <StackPanel><RadioButton Style="{StaticResource LibraryRailTab}" Content="Now playing" Tag="&#xE768;" ToolTip="Now Playing" AutomationProperties.Name="Now Playing" Command="{Binding NavigateCommand}" CommandParameter="Now Playing" IsChecked="{Binding CurrentView, Converter={StaticResource StringEquals}, ConverterParameter='Now Playing', Mode=OneWay}" Checked="TopTab_Checked" Unchecked="TopTab_Unchecked"/>
+                                    <RadioButton Style="{StaticResource LibraryRailTab}" Content="Favorites" Tag="&#xEB51;" ToolTip="Favorites" AutomationProperties.Name="Favorites" Command="{Binding NavigateCommand}" CommandParameter="Favorites" IsChecked="{Binding CurrentView, Converter={StaticResource StringEquals}, ConverterParameter='Favorites', Mode=OneWay}" Checked="TopTab_Checked" Unchecked="TopTab_Unchecked"/>
+                                    <RadioButton Style="{StaticResource LibraryRailTab}" Content="History" Tag="&#xE81C;" ToolTip="History" AutomationProperties.Name="History" Command="{Binding NavigateCommand}" CommandParameter="History" IsChecked="{Binding CurrentView, Converter={StaticResource StringEquals}, ConverterParameter='History', Mode=OneWay}" Checked="TopTab_Checked" Unchecked="TopTab_Unchecked"/></StackPanel>
+                                    </StackPanel>
+                                </ScrollViewer>
+                            </DockPanel>
                         </Border>
-                        <ScrollViewer HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto" Focusable="False" Margin="0,6,0,2">
-                            <StackPanel>
-                                <TextBlock x:Name="LibraryCaption" Style="{StaticResource RailSectionLabel}" Text="LIBRARY"/>
-                                <Grid ClipToBounds="True">
-                                    <Border x:Name="LibraryDragLens" HorizontalAlignment="Left" VerticalAlignment="Top"
-                                            Height="0" Width="0" CornerRadius="17" Visibility="Collapsed" IsHitTestVisible="False"
-                                            Background="{DynamicResource ActiveNavGlassBrush}"
-                                            BorderBrush="{DynamicResource FieldGlassRimBrush}" BorderThickness="0,1,0,0">
-                                        <Border Width="2" Height="10" Margin="4,0,0,0" CornerRadius="1"
-                                                HorizontalAlignment="Left" VerticalAlignment="Center"
-                                                Background="{DynamicResource MaterialAccentBrush}"/>
-                                    </Border>
-                                    <UniformGrid x:Name="LibraryNav" Columns="1" AutomationProperties.Name="Library navigation"
-                                                 AutomationProperties.HelpText="Select any library view or drag the currently selected pill between library views."
-                                                 ui:LibraryRailDrag.Lens="{Binding ElementName=LibraryDragLens}"
-                                                 ui:LibraryRailDrag.AnimationsEnabled="{Binding AnimationsEnabled}">
-                                        <RadioButton Style="{StaticResource LibraryRailTab}" Tag="&#xE93C;" ToolTip="Albums" Content="Al_bums" AutomationProperties.Name="Albums" AutomationProperties.HelpText="Open the album library. Access key Alt+B." Command="{Binding NavigateCommand}" CommandParameter="Albums" IsChecked="{Binding CurrentView, Converter={StaticResource StringEquals}, ConverterParameter=Albums, Mode=OneWay}" Checked="TopTab_Checked" Unchecked="TopTab_Unchecked"/>
-                                        <RadioButton Style="{StaticResource LibraryRailTab}" Tag="&#xE716;" ToolTip="Artists" Content="A_rtists" AutomationProperties.Name="Artists" AutomationProperties.HelpText="Open the artist library. Access key Alt+R." Command="{Binding NavigateCommand}" CommandParameter="Artists" IsChecked="{Binding CurrentView, Converter={StaticResource StringEquals}, ConverterParameter=Artists, Mode=OneWay}" Checked="TopTab_Checked" Unchecked="TopTab_Unchecked"/>
-                                        <RadioButton Style="{StaticResource LibraryRailTab}" Tag="&#xE8EC;" ToolTip="Genres" Content="_Genres" AutomationProperties.Name="Genres" AutomationProperties.HelpText="Open the genre library. Access key Alt+G." Command="{Binding NavigateCommand}" CommandParameter="Genres" IsChecked="{Binding CurrentView, Converter={StaticResource StringEquals}, ConverterParameter=Genres, Mode=OneWay}" Checked="TopTab_Checked" Unchecked="TopTab_Unchecked"/>
-                                        <RadioButton Style="{StaticResource LibraryRailTab}" Tag="&#xE8D6;" ToolTip="Songs" Content="_Songs" AutomationProperties.Name="Songs" AutomationProperties.HelpText="Open all songs. Access key Alt+S." Command="{Binding NavigateCommand}" CommandParameter="Songs" IsChecked="{Binding CurrentView, Converter={StaticResource StringEquals}, ConverterParameter=Songs, Mode=OneWay}" Checked="TopTab_Checked" Unchecked="TopTab_Unchecked"/>
-                                        <RadioButton Style="{StaticResource LibraryRailTab}" Tag="&#xE8B7;" ToolTip="Folders" Content="_Folders" AutomationProperties.Name="Folders" AutomationProperties.HelpText="Browse music folders. Access key Alt+F." Command="{Binding NavigateCommand}" CommandParameter="Folders" IsChecked="{Binding CurrentView, Converter={StaticResource StringEquals}, ConverterParameter=Folders, Mode=OneWay}" Checked="TopTab_Checked" Unchecked="TopTab_Unchecked"/>
-                                        <RadioButton Style="{StaticResource LibraryRailTab}" Tag="&#xE142;" ToolTip="Playlists" Content="_Playlists" AutomationProperties.Name="Playlists" AutomationProperties.HelpText="Open playlists. Access key Alt+P." Command="{Binding NavigateCommand}" CommandParameter="Playlists" IsChecked="{Binding CurrentView, Converter={StaticResource StringEquals}, ConverterParameter=Playlists, Mode=OneWay}" Checked="TopTab_Checked" Unchecked="TopTab_Unchecked"/>
-                                    </UniformGrid>
-                                </Grid>
-                                <Border Height="1" Background="{DynamicResource BorderBrush}" Opacity=".45" Margin="7,12,7,4"/>
-                                <TextBlock x:Name="PlaybackCaption" Style="{StaticResource RailSectionLabel}" Text="LISTENING"/>
-                                <StackPanel><RadioButton Style="{StaticResource LibraryRailTab}" Content="Now playing" Tag="&#xE768;" ToolTip="Now Playing" AutomationProperties.Name="Now Playing" Command="{Binding NavigateCommand}" CommandParameter="Now Playing" IsChecked="{Binding CurrentView, Converter={StaticResource StringEquals}, ConverterParameter='Now Playing', Mode=OneWay}" Checked="TopTab_Checked" Unchecked="TopTab_Unchecked"/>
-                            <RadioButton Style="{StaticResource LibraryRailTab}" Content="Favorites" Tag="&#xEB51;" ToolTip="Favorites" AutomationProperties.Name="Favorites" Command="{Binding NavigateCommand}" CommandParameter="Favorites" IsChecked="{Binding CurrentView, Converter={StaticResource StringEquals}, ConverterParameter='Favorites', Mode=OneWay}" Checked="TopTab_Checked" Unchecked="TopTab_Unchecked"/>
-                            <RadioButton Style="{StaticResource LibraryRailTab}" Content="History" Tag="&#xE81C;" ToolTip="History" AutomationProperties.Name="History" Command="{Binding NavigateCommand}" CommandParameter="History" IsChecked="{Binding CurrentView, Converter={StaticResource StringEquals}, ConverterParameter='History', Mode=OneWay}" Checked="TopTab_Checked" Unchecked="TopTab_Unchecked"/></StackPanel>
-                            </StackPanel>
-                        </ScrollViewer>
-                    </DockPanel>
+                    </Grid>
                 </Border>
                 <Grid Grid.Column="1">
                 <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
