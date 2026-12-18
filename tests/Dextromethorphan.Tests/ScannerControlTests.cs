@@ -38,6 +38,23 @@ public sealed class ScannerControlTests : IDisposable
     }
 
     [Fact]
+    public async Task InvalidInputDoesNotLeaveScannerPermanentlyBusy()
+    {
+        var cancellationToken = TestContext.Current.CancellationToken;
+        var (paths, repository, settings, media) = await CreateFixtureAsync(1, cancellationToken);
+        await using var scanner = new LibraryScanner(
+            repository, new SyntheticMetadataReader(), new ArtworkCache(paths, settings), paths);
+
+        await Assert.ThrowsAnyAsync<ArgumentException>(() =>
+            scanner.ScanAsync([media], ["\0"], cancellationToken));
+        Assert.False(scanner.IsScanning);
+        Assert.Equal(ScanLifecycleState.Idle, scanner.State);
+
+        await scanner.ScanAsync([media], cancellationToken: cancellationToken);
+        Assert.Equal(1, (await repository.GetStatsAsync(cancellationToken)).TrackCount);
+    }
+
+    [Fact]
     public async Task CancelLeavesCheckpointAndNextScanResumesSafely()
     {
         var cancellationToken = TestContext.Current.CancellationToken;

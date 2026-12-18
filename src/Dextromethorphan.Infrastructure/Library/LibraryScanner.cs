@@ -59,10 +59,10 @@ public sealed class LibraryScanner(
 
     public async Task ScanAsync(IEnumerable<string> roots, IEnumerable<string>? excluded = null, CancellationToken cancellationToken = default)
     {
-        if (Interlocked.Exchange(ref _scanning, 1) == 1) throw new InvalidOperationException("A library scan is already running.");
         var configuredRoots = CollapseRoots(roots);
         var exclusions = NormalizePaths(excluded ?? []);
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        if (Interlocked.Exchange(ref _scanning, 1) == 1) throw new InvalidOperationException("A library scan is already running.");
         lock (_stateGate)
         {
             _activeScan = linked;
