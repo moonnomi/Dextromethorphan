@@ -54,7 +54,7 @@ public static partial class LrcParser
             var textStart = tags[^1].Index + tags[^1].Length;
             var taggedText = line[textStart..].Trim();
             var role = ParseRole(ref taggedText);
-            var words = ParseWords(taggedText, offset);
+            var words = ParseWords(taggedText);
             var cleanText = WordTagRegex().Replace(taggedText, string.Empty).Trim();
             if (cleanText.Length == 0)
             {
@@ -67,7 +67,23 @@ public static partial class LrcParser
                 if (!TryParseTime(tag, out var timestamp)) continue;
                 var timedWords = words.Count <= MaximumTimedWords - timedWordCount ? words : [];
                 timedWordCount += timedWords.Count;
-                lines.Add(new LyricLine(ClampTime(timestamp + offset), null, cleanText, timedWords) { Role = role });
+                lines.Add(new LyricLine(timestamp, null, cleanText, timedWords) { Role = role });
+            }
+        }
+
+        // LRC offset is document metadata, not an instruction that starts at its physical line.
+        // Apply it before ordering and assigning ends so clamped simultaneous cues stay grouped.
+        if (offset != TimeSpan.Zero)
+        {
+            for (var i = 0; i < lines.Count; i++)
+            {
+                var line = lines[i];
+                lines[i] = line with
+                {
+                    Start = ClampTime(line.Start + offset),
+                    Words = line.Words.Count == 0 ? line.Words
+                        : line.Words.Select(word => word with { Start = ClampTime(word.Start + offset) }).ToArray()
+                };
             }
         }
 
@@ -115,7 +131,7 @@ public static partial class LrcParser
         _ => 3
     };
 
-    private static IReadOnlyList<LyricWord> ParseWords(string text, TimeSpan offset)
+    private static IReadOnlyList<LyricWord> ParseWords(string text)
     {
         var matches = WordTagRegex().Matches(text);
         if (matches.Count == 0) return [];
@@ -125,7 +141,7 @@ public static partial class LrcParser
             if (!TryParseTime(matches[index], out var timestamp)) continue;
             var start = matches[index].Index + matches[index].Length;
             var end = index + 1 < matches.Count ? matches[index + 1].Index : text.Length;
-            words.Add(new LyricWord(ClampTime(timestamp + offset), null, text[start..end]));
+            words.Add(new LyricWord(timestamp, null, text[start..end]));
         }
         return words;
     }

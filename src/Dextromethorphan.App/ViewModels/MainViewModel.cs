@@ -1729,7 +1729,8 @@ public sealed partial class MainViewModel : ObservableObject
             if (CurrentTrack is { } track)
             {
                 PersistSettings(settings => settings.LyricOffsetsMilliseconds[track.Path] = normalized, nameof(LyricsOffsetMilliseconds));
-                if (CurrentLyricsDocument is not null) ApplyLyricsDocument(CurrentLyricsDocument, track);
+                if (CurrentLyricsDocument is not null && IsDisplayingLyricsFor(track))
+                    ApplyLyricsDocument(CurrentLyricsDocument, track, normalized);
             }
         }
     }
@@ -5647,7 +5648,7 @@ public sealed partial class MainViewModel : ObservableObject
     internal bool IsDisplayingLyricsFor(Track track) => IsCurrentLyricsTrack(track)
         && string.Equals(_appliedLyricsTrackPath, track.Path, StringComparison.OrdinalIgnoreCase);
 
-    private void ApplyLyricsDocument(LyricsDocument? document, Track track)
+    private void ApplyLyricsDocument(LyricsDocument? document, Track track, int? requestedOffset = null)
     {
         _appliedLyricsTrackPath = track.Path;
         if (!ReferenceEquals(CurrentLyricsDocument, document)) _parsedLyrics = null;
@@ -5657,7 +5658,9 @@ public sealed partial class MainViewModel : ObservableObject
         ActiveLyricLine = null;
         HasSyncedLyrics = false;
         LyricsEditorVisible = false;
-        _lyricsOffsetMilliseconds = _settings.Current.LyricOffsetsMilliseconds.GetValueOrDefault(track.Path);
+        // Another settings write may still own the disk gate. Use the user's just-entered
+        // value immediately, rather than rereading a previous persisted offset into the UI.
+        _lyricsOffsetMilliseconds = requestedOffset ?? _settings.Current.LyricOffsetsMilliseconds.GetValueOrDefault(track.Path);
         Raise(nameof(LyricsOffsetMilliseconds));
         Raise(nameof(LyricsOffsetText));
         if (document is null || string.IsNullOrWhiteSpace(document.Content))

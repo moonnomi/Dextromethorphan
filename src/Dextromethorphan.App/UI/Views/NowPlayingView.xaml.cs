@@ -123,15 +123,22 @@ public partial class NowPlayingView : UserControl
             return;
         }
 
-        // WPF modal dialogs pump the dispatcher. Playback can advance while one is open.
-        if (_viewModel != vm || !vm.IsDisplayingLyricsFor(track) || !vm.LyricsSources.Contains(document)
-            || (document.Kind == LyricsSourceKind.OnlineCache && !vm.OnlineLyricsEnabled))
+        try
         {
-            RestoreCurrentLyricSource((ComboBox)sender);
-            return;
+            if (!await TryApplyConfirmedLyricsAsync(vm, track, document))
+                RestoreCurrentLyricSource((ComboBox)sender);
         }
-        try { await vm.SelectLyricsSourceAsync(document); }
         catch (Exception exception) { ErrorDialog.Show(Window.GetWindow(this), exception, "", true, "Lyrics could not be selected"); }
+    }
+
+    // A native modal runs a nested dispatcher; verify the original action target rather than
+    // treating the current track/source as the one the user approved before playback advanced.
+    internal async Task<bool> TryApplyConfirmedLyricsAsync(MainViewModel vm, Track track, LyricsDocument document)
+    {
+        if (_viewModel != vm || !vm.IsDisplayingLyricsFor(track) || !vm.LyricsSources.Contains(document)
+            || (document.Kind == LyricsSourceKind.OnlineCache && !vm.OnlineLyricsEnabled)) return false;
+        await vm.SelectLyricsSourceAsync(document);
+        return true;
     }
 
     // A direct SelectedItem assignment would remove the one-way binding for every subsequent track.
@@ -168,8 +175,14 @@ public partial class NowPlayingView : UserControl
                 "Remove"))
             return;
 
-        if (_viewModel != vm || !vm.IsDisplayingLyricsFor(track) || !Equals(vm.CurrentLyricsDocument, document)) return;
-        try { await vm.RemoveCurrentLyricsAsync(); }
+        try { await TryRemoveConfirmedLyricsAsync(vm, track, document); }
         catch (Exception exception) { ErrorDialog.Show(Window.GetWindow(this), exception, "", true, "Lyrics could not be removed"); }
+    }
+
+    internal async Task<bool> TryRemoveConfirmedLyricsAsync(MainViewModel vm, Track track, LyricsDocument document)
+    {
+        if (_viewModel != vm || !vm.IsDisplayingLyricsFor(track) || !Equals(vm.CurrentLyricsDocument, document)) return false;
+        await vm.RemoveCurrentLyricsAsync();
+        return true;
     }
 }

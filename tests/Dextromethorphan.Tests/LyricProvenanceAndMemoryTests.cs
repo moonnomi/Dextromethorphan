@@ -353,6 +353,82 @@ public sealed class LyricProvenanceAndMemoryTests : IDisposable
     }
 
     [Fact]
+    public async Task StaleLyricConfirmationsCannotRemoveOrReplaceTheIncomingTracksFile()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        Directory.CreateDirectory(_root);
+        await RunOnStaDispatcherAsync(async dispatcher =>
+        {
+            await using var h = await ProvenanceHarness.CreateAsync(_root, dispatcher, ct, onlineEnabled: true, lyricHandler: new ManualSearchHandler("hit"));
+            var a = new Track { Path = Path.Combine(_root, "a.flac"), Title = "A", Duration = TimeSpan.FromSeconds(71), HasLoadedLyrics = true };
+            var b = a with { Path = Path.Combine(_root, "b.flac"), Title = "B" };
+            var sideA = Path.ChangeExtension(a.Path, ".lrc");
+            var sideB = Path.ChangeExtension(b.Path, ".lrc");
+            await File.WriteAllTextAsync(sideA, "[00:01.00]A", ct);
+            await File.WriteAllTextAsync(sideB, "[00:01.00]B", ct);
+            var vm = h.ViewModel;
+            var view = new Dextromethorphan.App.UI.Views.NowPlayingView { DataContext = vm };
+            h.Queue.Replace([a, b], 0);
+            await dispatcher.InvokeAsync(() => { }, DispatcherPriority.Background);
+            vm.PlayQueueEntryCommand.Execute(vm.Queue[0]);
+            await h.WaitUntilAsync(() => vm.CurrentLyricsDocument?.FilePath == sideA);
+            var original = vm.CurrentLyricsDocument!;
+            vm.FetchOnlineLyricsCommand.Execute(null);
+            await h.WaitUntilAsync(() => !vm.IsOnlineLyricsBusy && vm.LyricsSources.Count == 2);
+            var candidate = vm.LyricsSources.Single(s => s.Kind == LyricsSourceKind.OnlineCache);
+            // A modal can dispatch this normal playback transition before confirming.
+            vm.NextCommand.Execute(null);
+            await h.WaitUntilAsync(() => vm.CurrentLyricsDocument?.FilePath == sideB);
+            Assert.False(await view.TryRemoveConfirmedLyricsAsync(vm, a, original));
+            Assert.False(await view.TryApplyConfirmedLyricsAsync(vm, a, candidate));
+            Assert.True(File.Exists(sideA));
+            Assert.True(File.Exists(sideB));
+            Assert.False(h.Settings.Current.SelectedOnlineLyrics.ContainsKey(b.Path));
+            Assert.Equal(sideB, vm.CurrentLyricsDocument?.FilePath);
+            // A fresh confirmation on the displayed track still removes only the intended file.
+            Assert.True(await view.TryRemoveConfirmedLyricsAsync(vm, b, vm.CurrentLyricsDocument!));
+            Assert.False(File.Exists(sideB));
+            Assert.True(File.Exists(sideA));
+        });
+    }
+
+    [Fact]
+    public async Task TimingAdjustmentStaysAppliedWhileSettingsWriteIsQueued()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await RunOnStaDispatcherAsync(async dispatcher =>
+        {
+            await using var h = await ProvenanceHarness.CreateAsync(_root, dispatcher, ct);
+            var track = new Track { Path = Path.Combine(_root, "offset.flac"), Title = "Offsets",
+                Lyrics = "[00:01.00]A\n[00:07.00]B", LyricsSource = LyricsOrigin.Embedded,
+                Duration = TimeSpan.FromSeconds(91), HasLoadedLyrics = true };
+            var vm = h.ViewModel;
+            h.Queue.Replace([track], 0);
+            await dispatcher.InvokeAsync(() => { }, DispatcherPriority.Background);
+            vm.PlayQueueEntryCommand.Execute(vm.Queue[0]);
+            await h.WaitUntilAsync(() => vm.Lyrics.Count == 2);
+            var busy = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            using var release = new ManualResetEventSlim(false);
+            var competing = Task.Run(() => h.Settings.UpdateAsync(_ =>
+            {
+                busy.TrySetResult();
+                if (!release.Wait(TimeSpan.FromSeconds(5), ct)) throw new TimeoutException("Fixture was not released.");
+            }, ct), ct);
+            try
+            {
+                await busy.Task.WaitAsync(TimeSpan.FromSeconds(4), ct);
+                vm.LyricsOffsetMilliseconds = 950;
+                Assert.Equal(950, vm.LyricsOffsetMilliseconds);
+                Assert.Equal(TimeSpan.FromMilliseconds(1950), vm.Lyrics[0].Line.Start);
+            }
+            finally { release.Set(); await competing; }
+            await h.WaitUntilAsync(() => h.Settings.Current.LyricOffsetsMilliseconds.GetValueOrDefault(track.Path) == 950);
+            vm.SeekLyricCommand.Execute(vm.Lyrics[1]);
+            await h.WaitUntilAsync(() => h.Audio.Snapshot.Position == TimeSpan.FromMilliseconds(7950));
+        });
+    }
+
+    [Fact]
     public async Task TurningOffOnlineLookupRevokesUnselectedResultsAndKeepsLocalLyrics()
     {
         var ct = TestContext.Current.CancellationToken;
