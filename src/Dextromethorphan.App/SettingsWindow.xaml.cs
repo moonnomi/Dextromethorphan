@@ -144,8 +144,15 @@ public partial class SettingsWindow : Window
         }
         // Popup content has a separate presentation source. Normal directional
         // navigation from an editable TextBox cannot reach its suggestions.
-        if (!ReferenceEquals(e.OriginalSource, SettingsSearchBox) || !SettingsSearchPopup.IsOpen
+        if (!ReferenceEquals(e.OriginalSource, SettingsSearchBox)
             || Keyboard.Modifiers != ModifierKeys.None) return;
+        if (!SettingsSearchPopup.IsOpen)
+        {
+            // Escape or clicking outside dismisses suggestions, not the query.
+            // Down lets a keyboard user reopen them without retyping.
+            if (e.Key != Key.Down || SettingsSearchResults.Items.Count == 0) return;
+            SettingsSearchPopup.IsOpen = true;
+        }
         if (e.Key == Key.Escape)
         {
             SettingsSearchPopup.IsOpen = false;

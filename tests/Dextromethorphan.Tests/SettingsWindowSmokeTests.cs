@@ -143,6 +143,11 @@ public sealed class SettingsWindowSmokeTests
                 searchBox.Text = "theme";
                 KeyAt(searchBox, System.Windows.Input.Key.Escape);
                 Assert.False(popup.IsOpen);
+                KeyAt(searchBox, System.Windows.Input.Key.Down);
+                Assert.True(popup.IsOpen);
+                Assert.Equal(0, searchResults.SelectedIndex);
+                KeyAt(searchResults, System.Windows.Input.Key.Escape);
+                Assert.False(popup.IsOpen);
                 searchBox.Text = "t";
                 Assert.Empty(searchResults.Items);
                 searchBox.Text = "glass";
