@@ -29,7 +29,9 @@ internal readonly record struct ResponsiveShellMetrics(
                 SearchWidth: 0,
                 QueueMaximumWidth: Math.Clamp(width * 0.34, 240, 280),
                 PlayerIdentityWidth: 190,
-                PlayerUtilitiesWidth: 160,
+                // A compact window without the queue can still use the wide dock.
+                // Leave room for the volume track after its fixed-width buttons.
+                PlayerUtilitiesWidth: 192,
                 VisualizerWidth: 0);
         }
 

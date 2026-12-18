@@ -5,7 +5,7 @@ namespace Dextromethorphan.Tests;
 public sealed class WindowingPolicyTests
 {
     [Theory]
-    [InlineData(800, "Compact", false, false, 190, 160)]
+    [InlineData(800, "Compact", false, false, 190, 192)]
     [InlineData(1024, "Medium", true, false, 230, 190)]
     [InlineData(1366, "Expanded", true, true, 310, 250)]
     [InlineData(1920, "Expanded", true, true, 310, 250)]

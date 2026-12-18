@@ -1762,6 +1762,7 @@ public partial class MainWindow : Window
                 if (scenario.Queue && _queuePanel is not null) critical.Add(_queuePanel);
                 var controlsInside = critical.All(IsInsideShell)
                                      && SeekSlider.ActualWidth >= 80
+                                     && VolumeSlider.ActualWidth >= 32
                                      && transportButtons.Length >= 3
                                      && LibraryNav.Children.OfType<RadioButton>().All(tab =>
                                          tab.IsVisible && tab.ActualWidth >= 32 && tab.ActualHeight >= 32 && IsInsideShell(tab))
