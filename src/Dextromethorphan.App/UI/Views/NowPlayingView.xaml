@@ -226,20 +226,24 @@
                             </Button.ContextMenu>
                         </Button>
                     </Grid>
-                    <Expander Grid.Row="1" Margin="5,6,5,2" IsExpanded="False"
+                    <Expander x:Name="LyricsSourceExpander" Grid.Row="1" Margin="5,6,5,2" IsExpanded="{Binding LyricsSourcesExpanded, Mode=TwoWay}"
                               Visibility="{Binding IsLyricsInspectorSelected, Converter={StaticResource BoolToVisibility}}"
                               Foreground="{DynamicResource TextBrush}" Background="Transparent"
                               AutomationProperties.Name="Lyric sources and timing">
                         <Expander.Header>
-                            <TextBlock Text="Sources &amp; timing" FontSize="12" FontWeight="SemiBold"
-                                       Foreground="{DynamicResource TextMutedBrush}"/>
+                            <WrapPanel>
+                                <TextBlock Text="Sources &amp; timing" FontSize="12" FontWeight="SemiBold"
+                                           Foreground="{DynamicResource TextMutedBrush}"/>
+                                <TextBlock Text="{Binding ManualLyricSearchBadge}" Margin="8,0,0,0" FontSize="12"
+                                           Foreground="{DynamicResource AccentBrush}" AutomationProperties.LiveSetting="Polite"/>
+                            </WrapPanel>
                         </Expander.Header>
                         <WrapPanel Margin="0,8,0,0">
-                        <ComboBox ItemsSource="{Binding LyricsSources}"
+                        <Grid Margin="0,0,10,4">
+                        <ComboBox x:Name="LyricsSourcePicker" ItemsSource="{Binding LyricsSources}"
                                   SelectedItem="{Binding CurrentLyricsDocument, Mode=OneWay}"
-                                  Width="165"
+                                  MinWidth="165" MaxWidth="260"
                                   MaxDropDownHeight="300"
-                                  Margin="0,0,10,4"
                                   SelectionChanged="LyricsSource_SelectionChanged"
                                   AutomationProperties.Name="Lyrics source"
                                   AutomationProperties.HelpText="Choose among embedded, local, and cached lyric documents.">
@@ -249,6 +253,20 @@
                                 </DataTemplate>
                             </ComboBox.ItemTemplate>
                         </ComboBox>
+                        <TextBlock Text="Select a lyric source" Margin="9,0,28,0" VerticalAlignment="Center"
+                                   Foreground="{DynamicResource TextMutedBrush}" IsHitTestVisible="False">
+                            <TextBlock.Style>
+                                <Style TargetType="TextBlock">
+                                    <Setter Property="Visibility" Value="Collapsed"/>
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding SelectedItem, ElementName=LyricsSourcePicker}" Value="{x:Null}">
+                                            <Setter Property="Visibility" Value="Visible"/>
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </TextBlock.Style>
+                        </TextBlock>
+                        </Grid>
                         <TextBlock Text="Offset"
                                    Foreground="{DynamicResource TextMutedBrush}"
                                    FontSize="11"
@@ -415,7 +433,7 @@
                                 </DataTemplate>
                             </ListBox.ItemTemplate>
                         </ListBox>
-                        <controls:StatePresenter Kind="{Binding LyricsStateKind}"
+                        <controls:StatePresenter x:Name="LyricsSearchState" Kind="{Binding LyricsStateKind}"
                                                  Title="{Binding LyricsStateTitle}"
                                                  Description="{Binding LyricsStateDescription}"
                                                  ActionText="{Binding LyricsStateActionText}"

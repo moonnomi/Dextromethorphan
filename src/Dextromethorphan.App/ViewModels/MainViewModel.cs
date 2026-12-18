@@ -181,6 +181,10 @@ public sealed partial class MainViewModel : ObservableObject
     private bool _discogsLookupEnabled;
     private string _discogsUserToken = "";
     private bool _isOnlineLyricsBusy;
+    private bool _lyricsSourcesExpanded;
+    private int? _onlineLyricMatchCount;
+    private bool _onlineLyricSearchFailed;
+    private CancellationTokenSource? _manualLyricSearch;
     private bool _lyricsEditorVisible;
     private string _lyricsEditorText = string.Empty;
     private string _lyricsStatus = "Local lyrics only";
@@ -819,7 +823,7 @@ public sealed partial class MainViewModel : ObservableObject
             EditMetadataCommand.RaiseCanExecuteChanged();
         }
     }
-    public Track? CurrentTrack { get => _currentTrack; private set { if (Set(ref _currentTrack, value)) { Raise(nameof(HasCurrentTrack)); Raise(nameof(CurrentTitle)); Raise(nameof(CurrentArtist)); Raise(nameof(CurrentArtworkPath)); Raise(nameof(LoveGlyph)); Raise(nameof(LoveText)); Raise(nameof(CurrentRating)); Raise(nameof(CanEditLyrics)); Raise(nameof(CurrentTrackHasPlaybackOverride)); Raise(nameof(PlaybackProcessingText)); RaiseLyricsState(); UpdateSeekStatusText(); RefreshWaveformSeekBar(); ReloadLyricsCommand.RaiseCanExecuteChanged(); FetchOnlineLyricsCommand.RaiseCanExecuteChanged(); ToggleLyricsEditorCommand.RaiseCanExecuteChanged(); SaveLyricsCommand.RaiseCanExecuteChanged(); SetCurrentRatingCommand.RaiseCanExecuteChanged(); SaveTrackPlaybackOverrideCommand.RaiseCanExecuteChanged(); ClearTrackPlaybackOverrideCommand.RaiseCanExecuteChanged(); AddBookmarkCommand.RaiseCanExecuteChanged(); } } }
+    public Track? CurrentTrack { get => _currentTrack; private set { if (!string.Equals(_currentTrack?.Path, value?.Path, StringComparison.OrdinalIgnoreCase)) ResetManualLyricSearch(); if (Set(ref _currentTrack, value)) { Raise(nameof(HasCurrentTrack)); Raise(nameof(CurrentTitle)); Raise(nameof(CurrentArtist)); Raise(nameof(CurrentArtworkPath)); Raise(nameof(LoveGlyph)); Raise(nameof(LoveText)); Raise(nameof(CurrentRating)); Raise(nameof(CanEditLyrics)); Raise(nameof(CurrentTrackHasPlaybackOverride)); Raise(nameof(PlaybackProcessingText)); RaiseLyricsState(); UpdateSeekStatusText(); RefreshWaveformSeekBar(); ReloadLyricsCommand.RaiseCanExecuteChanged(); FetchOnlineLyricsCommand.RaiseCanExecuteChanged(); ToggleLyricsEditorCommand.RaiseCanExecuteChanged(); SaveLyricsCommand.RaiseCanExecuteChanged(); SetCurrentRatingCommand.RaiseCanExecuteChanged(); SaveTrackPlaybackOverrideCommand.RaiseCanExecuteChanged(); ClearTrackPlaybackOverrideCommand.RaiseCanExecuteChanged(); AddBookmarkCommand.RaiseCanExecuteChanged(); } } }
     public IReadOnlyList<QueueEntryViewModel> SelectedQueueEntries
     {
         get => _selectedQueueEntries;
@@ -1652,27 +1656,45 @@ public sealed partial class MainViewModel : ObservableObject
         ? UiStateKind.Disabled
         : IsOnlineLyricsBusy
             ? UiStateKind.Loading
-            : LyricsStatus.Contains("failed", StringComparison.OrdinalIgnoreCase)
+            : _onlineLyricSearchFailed || LyricsStatus.Contains("failed", StringComparison.OrdinalIgnoreCase)
               || LyricsStatus.Contains("could not", StringComparison.OrdinalIgnoreCase)
                 ? UiStateKind.Error
-                : UiStateKind.Empty;
+                : _onlineLyricMatchCount > 0 ? UiStateKind.Success : UiStateKind.Empty;
     public string LyricsStateTitle => LyricsStateKind switch
     {
         UiStateKind.Disabled => "Play a track to see lyrics",
         UiStateKind.Loading => "Finding lyrics",
+        UiStateKind.Error when _onlineLyricSearchFailed => "LRCLIB search failed",
         UiStateKind.Error => "Lyrics are unavailable",
-        _ => "No lyrics found"
+        UiStateKind.Success => _onlineLyricMatchCount == 1 ? "1 LRCLIB match found" : $"{_onlineLyricMatchCount} LRCLIB matches found",
+        _ when _onlineLyricMatchCount == 0 => "No LRCLIB matches found",
+        _ => "No local lyrics found"
     };
     public string LyricsStateDescription => LyricsStateKind switch
     {
         UiStateKind.Disabled => "Lyrics appear here when playback starts.",
-        UiStateKind.Loading => "Searching the enabled local and online sources.",
+        UiStateKind.Loading => "Searching LRCLIB for this track.",
+        UiStateKind.Success => "Choose a match under Sources & timing, then confirm to use its lyrics.",
+        UiStateKind.Error when _onlineLyricSearchFailed => "The search could not finish. Retry the lookup or choose a local lyric file.",
         UiStateKind.Error => "Try reloading, choosing a local lyric file, or checking the online lookup setting.",
-        _ when OnlineLyricsEnabled => "Reload the track, choose a lyric file, or search the online provider.",
+        _ when _onlineLyricMatchCount == 0 => "No matching lyrics were returned for this track. Check its tags or choose a local lyric file.",
+        _ when OnlineLyricsEnabled => "Choose a local lyric file or search LRCLIB.",
         _ => "Choose a local lyric file, or enable online lookup in Lyrics settings."
     };
-    public string LyricsStateActionText => CurrentTrack is not null && OnlineLyricsEnabled
-        ? "Search online"
+    // The empty presenter is hidden while local lyrics are already showing.
+    public string ManualLyricSearchBadge => !OnlineLyricsEnabled || !HasLyrics ? string.Empty
+        : IsOnlineLyricsBusy ? "Searching LRCLIB…"
+        : _onlineLyricSearchFailed ? "LRCLIB search failed"
+        : _onlineLyricMatchCount switch
+        {
+            0 => "No LRCLIB matches",
+            1 => "1 LRCLIB match",
+            { } count => $"{count} LRCLIB matches",
+            _ => string.Empty
+        };
+    public bool LyricsSourcesExpanded { get => _lyricsSourcesExpanded; set => Set(ref _lyricsSourcesExpanded, value); }
+    public string LyricsStateActionText => CurrentTrack is not null && OnlineLyricsEnabled && LyricsStateKind != UiStateKind.Success
+        ? _onlineLyricSearchFailed ? "Retry search" : "Search online"
         : string.Empty;
     public bool HasSyncedLyrics { get => _hasSyncedLyrics; private set { if (Set(ref _hasSyncedLyrics, value)) { Raise(nameof(LyricsModeText)); Raise(nameof(LyricsHintText)); } } }
     public string LyricsModeText => HasSyncedLyrics ? "SYNCED" : "FULL LYRICS";
@@ -1732,7 +1754,9 @@ public sealed partial class MainViewModel : ObservableObject
         set
         {
             if (!Set(ref _onlineLyricsEnabled, value)) return;
+            if (!value) ResetManualLyricSearch();
             PersistSettings(settings => settings.OnlineLyricsEnabled = value, nameof(OnlineLyricsEnabled));
+            RaiseLyricsState();
             FetchOnlineLyricsCommand.RaiseCanExecuteChanged();
             if (!value && CurrentLyricsDocument?.Kind == LyricsSourceKind.OnlineCache)
                 _ = _tasks.RunLatest("lyrics-reload", "lyrics", "reload", ct => ReloadLyricsAsync(ct));
@@ -1881,6 +1905,7 @@ public sealed partial class MainViewModel : ObservableObject
         Raise(nameof(LyricsStateTitle));
         Raise(nameof(LyricsStateDescription));
         Raise(nameof(LyricsStateActionText));
+        Raise(nameof(ManualLyricSearchBadge));
     }
 
     private void ToggleQueueVisibility()
@@ -5502,8 +5527,14 @@ public sealed partial class MainViewModel : ObservableObject
                     ? !isStillCurrent()
                     : CurrentTrack is { } current && !string.Equals(current.Path, effectiveTrack.Path, StringComparison.OrdinalIgnoreCase))
                     return;
-                Replace(LyricsSources, sources);
+                // A late local reload must not discard explicit search results or
+                // silently select the first newly discovered online candidate.
                 var selected = sources.FirstOrDefault();
+                if (OnlineLyricsEnabled && _onlineLyricMatchCount > 0)
+                    foreach (var candidate in LyricsSources.Where(s => s.Kind == LyricsSourceKind.OnlineCache))
+                        if (!sources.Any(s => s.Kind == LyricsSourceKind.OnlineCache && s.SourceId == candidate.SourceId))
+                            sources.Add(candidate);
+                Replace(LyricsSources, sources);
                 ApplyLyricsDocument(selected, effectiveTrack);
             }, token);
         }
@@ -5677,33 +5708,50 @@ public sealed partial class MainViewModel : ObservableObject
     private Task ReloadLyricsAsync(CancellationToken cancellationToken = default) =>
         CurrentTrack is { } track ? LoadLyricsAsync(track, cancellationToken) : Task.CompletedTask;
 
+    private void ResetManualLyricSearch()
+    {
+        _manualLyricSearch?.Cancel();
+        _onlineLyricMatchCount = null;
+        _onlineLyricSearchFailed = false;
+    }
+
     private async Task FetchOnlineLyricsAsync()
     {
-        if (CurrentTrack is not { } track) return;
+        if (CurrentTrack is not { } track || !OnlineLyricsEnabled) return;
+        using var request = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
+        _manualLyricSearch = request;
+        _onlineLyricMatchCount = null;
+        _onlineLyricSearchFailed = false;
         IsOnlineLyricsBusy = true;
         LyricsStatus = "Searching LRCLIB…";
         try
         {
-            var results = await _onlineLyrics.SearchAsync(track, _lifetime.Token);
-            if (CurrentTrack?.Path != track.Path) return;
-            RunOnUi(() =>
+            var results = await _onlineLyrics.SearchAsync(track, request.Token);
+            await _ui.InvokeAsync(() =>
             {
+                if (request.IsCancellationRequested || !OnlineLyricsEnabled ||
+                    !string.Equals(CurrentTrack?.Path, track.Path, StringComparison.OrdinalIgnoreCase)) return;
                 foreach (var result in results)
                     if (!LyricsSources.Any(source => source.Kind == LyricsSourceKind.OnlineCache && source.SourceId == result.SourceId))
                         LyricsSources.Add(result);
+                _onlineLyricMatchCount = results.Count;
+                if (results.Count > 0) LyricsSourcesExpanded = true;
                 LyricsStatus = results.Count == 0
                     ? "No LRCLIB matches found"
                     : $"{results.Count} LRCLIB match{(results.Count == 1 ? string.Empty : "es")} · select one to review";
-            });
+            }, request.Token);
         }
-        catch (OperationCanceledException) { }
+        catch (OperationCanceledException) when (request.IsCancellationRequested) { }
         catch (Exception exception)
         {
+            if (request.IsCancellationRequested) return;
+            _onlineLyricSearchFailed = true;
             LyricsStatus = "Online lyric lookup failed · " + exception.GetBaseException().Message;
             _applicationLog.Write(ApplicationLogLevel.Warning, "lyrics", "online-lookup-failed", exception: exception);
         }
         finally
         {
+            _manualLyricSearch = null;
             IsOnlineLyricsBusy = false;
         }
     }
@@ -5738,6 +5786,7 @@ public sealed partial class MainViewModel : ObservableObject
                 settings.SelectedOnlineLyrics.Remove(track.Path);
             }, _lifetime.Token);
         }
+        ResetManualLyricSearch();
         ApplyLyricsDocument(document, track);
     }
 

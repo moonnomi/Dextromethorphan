@@ -265,6 +265,79 @@ public sealed class LyricProvenanceAndMemoryTests : IDisposable
         });
     }
 
+    [Theory]
+    [InlineData("hit", "1 LRCLIB match found")]
+    [InlineData("miss", "No LRCLIB matches found")]
+    [InlineData("http-error", "LRCLIB search failed")]
+    [InlineData("timeout", "LRCLIB search failed")]
+    public async Task ManualSearchReportsResultInVisiblePaneWithoutChoosingIt(string outcome, string title)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await RunOnStaDispatcherAsync(async dispatcher =>
+        {
+            var handler = new ManualSearchHandler(outcome);
+            await using var h = await ProvenanceHarness.CreateAsync(_root, dispatcher, ct, onlineEnabled: true, lyricHandler: handler);
+            var vm = h.ViewModel;
+            var track = new Track { Path = Path.Combine(_root, "fixture.flac"), Title = "Fixture Song",
+                Artist = "Fixture Artist", Album = "Fixture album", Duration = TimeSpan.FromSeconds(157),
+                LyricsSource = LyricsOrigin.None, HasLoadedLyrics = true };
+            h.Queue.Replace([track], 0);
+            await dispatcher.InvokeAsync(() => { }, DispatcherPriority.Background);
+            vm.PlayQueueEntryCommand.Execute(vm.Queue[0]);
+            await h.WaitUntilAsync(() => vm.CurrentTrack?.Path == track.Path && vm.LyricsStatus == "No lyrics found");
+            var view = new Dextromethorphan.App.UI.Views.NowPlayingView { DataContext = vm };
+            var panel = Assert.IsType<Dextromethorphan.App.UI.Controls.StatePresenter>(view.FindName("LyricsSearchState"));
+            var expander = Assert.IsType<System.Windows.Controls.Expander>(view.FindName("LyricsSourceExpander"));
+            var picker = Assert.IsType<System.Windows.Controls.ComboBox>(view.FindName("LyricsSourcePicker"));
+            await dispatcher.InvokeAsync(() => { }, DispatcherPriority.Background);
+            Assert.Equal("Search online", panel.ActionText);
+            Assert.False(expander.IsExpanded);
+            Assert.Equal(0, handler.Requests);
+            Assert.True(panel.ActionCommand.CanExecute(null));
+            panel.ActionCommand.Execute(null);
+            await h.WaitUntilAsync(() => !vm.IsOnlineLyricsBusy && panel.Title == title);
+            Assert.Equal(outcome == "miss" ? 2 : 1, handler.Requests);
+            Assert.Null(vm.CurrentLyricsDocument);
+            Assert.Empty(vm.Lyrics);
+            Assert.False(h.Settings.Current.SelectedOnlineLyrics.ContainsKey(track.Path));
+            Assert.Equal(outcome == "hit", expander.IsExpanded);
+            Assert.Null(picker.SelectedItem);
+            if (outcome == "hit")
+            {
+                var match = Assert.IsType<LyricsDocument>(Assert.Single(picker.Items.Cast<object>()));
+                Assert.Equal(41305670, match.SourceId);
+                // The pane exposes a choice, not an implicit selection. Reloading local
+                // sources while that choice is pending must not discard or adopt it.
+                vm.ReloadLyricsCommand.Execute(null);
+                await h.WaitUntilAsync(() => vm.ReloadLyricsCommand.CanExecute(null));
+                Assert.Single(vm.LyricsSources);
+                Assert.Null(vm.CurrentLyricsDocument);
+                Assert.Empty(panel.ActionText);
+            }
+            else
+            {
+                Assert.Empty(picker.Items);
+                Assert.Equal(outcome == "miss" ? "Search online" : "Retry search", panel.ActionText);
+            }
+        });
+    }
+
+    private sealed class ManualSearchHandler(string outcome) : HttpMessageHandler
+    {
+        public int Requests { get; private set; }
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            ++Requests;
+            if (outcome == "timeout") throw new TaskCanceledException("Synthetic provider timeout");
+            var exact = request.RequestUri?.AbsolutePath == "/api/get";
+            var status = outcome switch { "hit" => HttpStatusCode.OK, "miss" when exact => HttpStatusCode.NotFound,
+                "miss" => HttpStatusCode.OK, _ => HttpStatusCode.ServiceUnavailable };
+            const string record = """{"id":41305670,"trackName":"Fixture Song","artistName":"Fixture Artist","albumName":"Fixture album","duration":157,"syncedLyrics":"[00:01.00]Fixture line"}""";
+            return Task.FromResult(new HttpResponseMessage(status)
+                { Content = new StringContent(outcome == "hit" ? record : "[]", Encoding.UTF8, "application/json") });
+        }
+    }
+
     public void Dispose()
     {
         try { if (Directory.Exists(_root)) Directory.Delete(_root, true); } catch { }
@@ -341,7 +414,7 @@ public sealed class LyricProvenanceAndMemoryTests : IDisposable
         public LrclibLyricsProvider OnlineLyrics { get; }
         public MainViewModel ViewModel { get; }
 
-        public static async Task<ProvenanceHarness> CreateAsync(string root, Dispatcher dispatcher, CancellationToken ct, bool onlineEnabled = false)
+        public static async Task<ProvenanceHarness> CreateAsync(string root, Dispatcher dispatcher, CancellationToken ct, bool onlineEnabled = false, HttpMessageHandler? lyricHandler = null)
         {
             var paths = new AppPaths(Path.Combine(root, "app-data"));
             var settings = new JsonSettingsService(paths);
@@ -366,7 +439,7 @@ public sealed class LyricProvenanceAndMemoryTests : IDisposable
             var thumbnailStore = new PersistentArtworkThumbnailStore(paths, diagnostics);
             var artworkImages = new ArtworkImageService(diagnostics, artworkUpdates, thumbnailStore);
             var decoderCaps = new AudioDecoderCapabilityService();
-            var httpClient = new HttpClient(new FakeLrclibHandler());
+            var httpClient = new HttpClient(lyricHandler ?? new FakeLrclibHandler());
             var onlineLyrics = new LrclibLyricsProvider(httpClient, paths, settings, TimeSpan.Zero);
 
             var vm = new MainViewModel(
