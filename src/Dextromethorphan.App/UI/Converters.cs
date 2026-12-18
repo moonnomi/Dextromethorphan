@@ -47,3 +47,38 @@ public sealed class BooleanToGridLengthConverter : IValueConverter
     public object ConvertBack(object? value, Type targetType, object? parameter, CultureInfo culture) =>
         Binding.DoNothing;
 }
+
+public sealed class PlaybackGlyphStateConverter : IMultiValueConverter
+{
+    public object Convert(object[] values, Type targetType, object parameter, CultureInfo culture)
+    {
+        if (values is [bool isCurrent, bool isPlaying, bool isPaused, ..])
+        {
+            if (!isCurrent) return PlaybackGlyphState.Inactive;
+            if (isPlaying) return PlaybackGlyphState.Playing;
+            return isPaused ? PlaybackGlyphState.Paused : PlaybackGlyphState.Playing;
+        }
+
+        if (values is [string trackPath, string currentPath, bool playing, bool paused, ..]
+            && !string.IsNullOrEmpty(trackPath)
+            && string.Equals(trackPath, currentPath, StringComparison.OrdinalIgnoreCase))
+        {
+            if (playing) return PlaybackGlyphState.Playing;
+            if (paused) return PlaybackGlyphState.Paused;
+        }
+
+        return PlaybackGlyphState.Inactive;
+    }
+
+    public object[] ConvertBack(object value, Type[] targetTypes, object parameter, CultureInfo culture) =>
+        throw new NotSupportedException();
+}
+
+public sealed class InactiveGlyphToVisibilityConverter : IValueConverter
+{
+    public object Convert(object? value, Type targetType, object? parameter, CultureInfo culture) =>
+        value is PlaybackGlyphState.Inactive ? Visibility.Visible : Visibility.Collapsed;
+
+    public object ConvertBack(object? value, Type targetType, object? parameter, CultureInfo culture) =>
+        Binding.DoNothing;
+}

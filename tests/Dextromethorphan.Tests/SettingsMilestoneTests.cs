@@ -34,6 +34,66 @@ public sealed class SettingsMilestoneTests : IDisposable
     }
 
     [Fact]
+    public async Task OptionalShortcutAndColumnEntriesCannotBreakSettingsStartup()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var paths = new AppPaths(_root);
+        paths.EnsureCreated();
+        await File.WriteAllTextAsync(paths.SettingsFile, """
+            {"Volume":0.37,"Shortcuts":[null,{"Action":"play","Gesture":"Ctrl+P"}],
+             "ViewSettings":{"Songs":{"ColumnWidths":{"Title":42,"TITLE":240}}}}
+            """, ct);
+        var service = new JsonSettingsService(paths);
+        await service.InitializeAsync(ct);
+        Assert.Equal(.37, service.Current.Volume);
+        Assert.Equal("play", Assert.Single(service.Current.Shortcuts).Action);
+        Assert.Equal(240, service.Current.ViewSettings["Songs"].ColumnWidths["Title"]);
+        await new JsonSettingsService(paths).InitializeAsync(ct);
+    }
+
+    [Fact]
+    public async Task CrossfadeAndGlowOptionsSurviveReloadAndReset()
+    {
+        var service = new JsonSettingsService(new AppPaths(_root));
+        await service.InitializeAsync(TestContext.Current.CancellationToken);
+        var shape = new CrossfadeShape { Curve = CrossfadeCurve.Custom, IncomingPower = 2.5, OutgoingPower = .5 };
+        await service.UpdateAsync(x => { x.CrossfadeShape = shape; x.PlayerArtworkGlow = true; x.NowPlayingArtworkGlow = true; }, TestContext.Current.CancellationToken);
+        var reloaded = new JsonSettingsService(new AppPaths(_root));
+        await reloaded.InitializeAsync(TestContext.Current.CancellationToken);
+        Assert.Equal(shape, reloaded.Current.CrossfadeShape);
+        Assert.True(reloaded.Current.PlayerArtworkGlow);
+        Assert.True(reloaded.Current.NowPlayingArtworkGlow);
+        await reloaded.ResetAsync(SettingsResetScope.Playback, TestContext.Current.CancellationToken);
+        Assert.Equal(new CrossfadeShape(), reloaded.Current.CrossfadeShape);
+        await reloaded.ResetAsync(SettingsResetScope.Appearance, TestContext.Current.CancellationToken);
+        Assert.False(reloaded.Current.PlayerArtworkGlow);
+        Assert.False(reloaded.Current.NowPlayingArtworkGlow);
+    }
+
+    [Fact]
+    public async Task GlassPreferencesRoundTripResetSeparatelyAndRepairInvalidNumbers()
+    {
+        var token = TestContext.Current.CancellationToken;
+        var service = new JsonSettingsService(new AppPaths(_root));
+        await service.InitializeAsync(token);
+        await service.UpdateAsync(s => { s.GlassEnabled = false; s.GlassRefraction = 1.65; s.GlassTint = .1; s.Volume = .23; }, token);
+        var next = new JsonSettingsService(new AppPaths(_root));
+        await next.InitializeAsync(token);
+        Assert.False(next.Current.GlassEnabled);
+        Assert.Equal(1.65, next.Current.GlassRefraction);
+        Assert.Equal(.1, next.Current.GlassTint);
+        await next.ResetAsync(SettingsResetScope.Appearance, token);
+        Assert.True(next.Current.GlassEnabled);
+        Assert.Equal(AppSettings.DefaultGlassRefraction, next.Current.GlassRefraction);
+        Assert.Equal(AppSettings.DefaultGlassTint, next.Current.GlassTint);
+        Assert.Equal(.23, next.Current.Volume);
+        var invalid = new AppSettings { GlassRefraction = 900, GlassTint = double.NaN };
+        JsonSettingsService.Normalize(invalid);
+        Assert.Equal(2, invalid.GlassRefraction);
+        Assert.Equal(AppSettings.DefaultGlassTint, invalid.GlassTint);
+    }
+
+    [Fact]
     public void NormalizeMigratesLegacyDefaultsAndRepairsNewFields()
     {
         var settings = new AppSettings
@@ -74,11 +134,54 @@ public sealed class SettingsMilestoneTests : IDisposable
 
         Assert.Equal("#123456", settings.AccentColor);
         Assert.Equal(0.72, settings.BackgroundOpacity);
-        Assert.Equal(280, settings.QueuePanelWidth);
+        Assert.Equal(AppSettings.MinimumQueuePanelWidth, settings.QueuePanelWidth);
         Assert.Equal(
             MetadataWriteMode.WriteToFile,
             settings.DefaultMetadataWriteMode);
         Assert.False(settings.FullscreenHideNavigation);
+    }
+
+    [Fact]
+    public async Task ImportingPreviouslyEnabledDiscordSettingsRequiresFreshConsent()
+    {
+        var token = TestContext.Current.CancellationToken;
+        var paths = new AppPaths(_root);
+        var service = new JsonSettingsService(paths);
+        await service.InitializeAsync(token);
+        var options = new DiscordPresenceOptions { Enabled = true, ApplicationId = "123456789012345678", ShareTitle = false, ShareAlbum = true, ShareArtwork = true, ShowGitHubButton = true, UpdateDelaySeconds = .5 };
+        await service.UpdateAsync(settings => settings.DiscordPresence = options, token);
+        var reloaded = new JsonSettingsService(paths);
+        await reloaded.InitializeAsync(token);
+        Assert.Equal(options, reloaded.Current.DiscordPresence);
+        var file = Path.Combine(_root, "sharing-import.json");
+        await reloaded.ExportAsync(file, token);
+        await reloaded.ImportAsync(file, token);
+        Assert.Equal(options with { Enabled = false, ShareArtwork = false }, reloaded.Current.DiscordPresence);
+        await reloaded.ResetAsync(SettingsResetScope.Playback, token);
+        Assert.Equal(new DiscordPresenceOptions(), reloaded.Current.DiscordPresence);
+    }
+
+    [Fact]
+    public async Task LyricBlockSettingsPersistSeparatelyFromPacingAndResetToSingleLine()
+    {
+        var token = TestContext.Current.CancellationToken;
+        var paths = new AppPaths(_root);
+        var initial = new JsonSettingsService(paths);
+        await initial.InitializeAsync(token);
+        Assert.False(initial.Current.DiscordPresence.LyricBlocksEnabled);
+        Assert.Equal(5, initial.Current.DiscordPresence.LyricBlockSeconds);
+        var options = new DiscordPresenceOptions { LyricBlocksEnabled = true, LyricBlockSeconds = 8, ShareSyncedLyric = true, UpdateDelaySeconds = .5 };
+        await initial.UpdateAsync(settings => settings.DiscordPresence = options, token);
+
+        var restored = new JsonSettingsService(paths);
+        await restored.InitializeAsync(token);
+        Assert.Equal(options, restored.Current.DiscordPresence);
+        await restored.ResetAsync(SettingsResetScope.Playback, token);
+        Assert.False(restored.Current.DiscordPresence.LyricBlocksEnabled);
+        Assert.Equal(5, restored.Current.DiscordPresence.LyricBlockSeconds);
+        Assert.Equal(1, restored.Current.DiscordPresence.UpdateDelaySeconds);
+        Assert.Equal(5, (options with { LyricBlockSeconds = -1 }).Normalize().LyricBlockSeconds);
+        Assert.Equal(10, (options with { LyricBlockSeconds = 99 }).Normalize().LyricBlockSeconds);
     }
 
     [Fact]
@@ -95,6 +198,7 @@ public sealed class SettingsMilestoneTests : IDisposable
                 settings.AccentColor = "#ABCDEF";
                 settings.BackgroundOpacity = 0.84;
                 settings.QueuePanelWidth = 444;
+                settings.LibraryRailCompact = true;
                 settings.QueuePanelCompact = true;
                 settings.QueuePanelDockSide = PanelDockSide.Left;
                 settings.FullscreenHideNavigation = false;
@@ -110,6 +214,7 @@ public sealed class SettingsMilestoneTests : IDisposable
         Assert.Equal("#ABCDEF", reloaded.Current.AccentColor);
         Assert.Equal(0.84, reloaded.Current.BackgroundOpacity);
         Assert.Equal(444, reloaded.Current.QueuePanelWidth);
+        Assert.True(reloaded.Current.LibraryRailCompact);
         Assert.True(reloaded.Current.QueuePanelCompact);
         Assert.Equal(PanelDockSide.Left, reloaded.Current.QueuePanelDockSide);
         Assert.False(reloaded.Current.FullscreenHideNavigation);
@@ -134,6 +239,7 @@ public sealed class SettingsMilestoneTests : IDisposable
                 settings.BackgroundOpacity = 0.8;
                 settings.AnimationsEnabled = false;
                 settings.VisualizerEnabled = true;
+                settings.WaveformSeekBarEnabled = true;
                 settings.AlbumTileSize = 300;
                 settings.DashboardModules = ["Lyrics"];
                 settings.QueuePanelVisible = false;
@@ -165,6 +271,9 @@ public sealed class SettingsMilestoneTests : IDisposable
         Assert.Equal(
             defaults.VisualizerEnabled,
             service.Current.VisualizerEnabled);
+        Assert.Equal(
+            defaults.WaveformSeekBarEnabled,
+            service.Current.WaveformSeekBarEnabled);
         Assert.Equal(defaults.AlbumTileSize, service.Current.AlbumTileSize);
         Assert.Equal(defaults.DashboardModules, service.Current.DashboardModules);
         Assert.Equal(
@@ -285,6 +394,7 @@ public sealed class SettingsMilestoneTests : IDisposable
             nameof(AppSettings.LyricOffsetsMilliseconds),
             nameof(AppSettings.SelectedLyricFiles),
             nameof(AppSettings.SelectedOnlineLyrics),
+            nameof(AppSettings.SelectedLyricSources),
             nameof(AppSettings.KeyBindings),
             nameof(AppSettings.PlaybackSession)
         };
@@ -295,8 +405,17 @@ public sealed class SettingsMilestoneTests : IDisposable
             nameof(AppSettings.FontFamily),
             nameof(AppSettings.FontSize),
             nameof(AppSettings.BackgroundOpacity),
+            nameof(AppSettings.GlassEnabled),
+            nameof(AppSettings.GlassRefraction),
+            nameof(AppSettings.GlassTint),
             nameof(AppSettings.AnimationsEnabled),
             nameof(AppSettings.VisualizerEnabled),
+            nameof(AppSettings.WaveformSeekBarEnabled),
+            nameof(AppSettings.DebugMode),
+            nameof(AppSettings.AmbienceEnabled),
+            nameof(AppSettings.PlayerArtworkGlow),
+            nameof(AppSettings.NowPlayingArtworkGlow),
+            nameof(AppSettings.CrossfadeShape),
             nameof(AppSettings.ResumeOnStartup),
             nameof(AppSettings.ResumeTrackBookmarks),
             nameof(AppSettings.StopAfterCurrent),
@@ -318,6 +437,7 @@ public sealed class SettingsMilestoneTests : IDisposable
             nameof(AppSettings.ArtworkCacheMegabytes),
             nameof(AppSettings.QueuePanelVisible),
             nameof(AppSettings.QueuePanelWidth),
+            nameof(AppSettings.LibraryRailCompact),
             nameof(AppSettings.QueuePanelCompact),
             nameof(AppSettings.QueuePanelDockSide),
             nameof(AppSettings.FullscreenHideNavigation),
@@ -341,6 +461,7 @@ public sealed class SettingsMilestoneTests : IDisposable
             nameof(AppSettings.LyricsBlurStrength),
             nameof(AppSettings.KaraokeWordAnimation),
             nameof(AppSettings.OnlineLyricsEnabled),
+            nameof(AppSettings.DiscordPresence),
             nameof(AppSettings.OutputProfiles),
             nameof(AppSettings.ActiveOutputDeviceId),
             nameof(AppSettings.SeekStepSeconds),

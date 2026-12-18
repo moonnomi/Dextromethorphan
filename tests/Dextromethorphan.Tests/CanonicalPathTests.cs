@@ -31,6 +31,44 @@ public sealed class CanonicalPathTests : IDisposable
     }
 
     [Fact]
+    public async Task ScannerPreservesRealUnicodeSpellingsAndDoesNotMergeTwoPhysicalSongs()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var music = Directory.CreateDirectory(Path.Combine(_root, "Music")).FullName;
+        var physical = Path.Combine(music, "Cafe\u0301.wav");
+        var composed = physical.Normalize(NormalizationForm.FormC);
+        var fixture = Path.Combine(AppContext.BaseDirectory, "Fixtures", "AudioFormats", "reference.wav");
+        File.Copy(fixture, physical);
+        Assert.False(File.Exists(composed)); // These are distinct names on the target Windows filesystem.
+        var paths = new AppPaths(Path.Combine(_root, "State"));
+        var settings = new Dextromethorphan.Infrastructure.Settings.JsonSettingsService(paths);
+        await settings.InitializeAsync(ct);
+        var repo = new SqliteLibraryRepository(paths);
+        await repo.InitializeAsync(ct);
+        await using var scanner = new LibraryScanner(repo, new TagLibMetadataReader(), new ArtworkCache(paths, settings), paths);
+        await scanner.ScanAsync([music], cancellationToken: ct);
+        var original = Assert.Single(await repo.GetAllAsync(ct));
+        Assert.Equal(physical, original.Path);
+        Assert.True(File.Exists(original.EffectiveMediaPath));
+        await repo.SetRatingAsync(original.Id, 4, true, ct);
+
+        File.Copy(fixture, composed);
+        await scanner.ScanAsync([music], cancellationToken: ct);
+        var byPath = await repo.GetByPathsAsync([physical, composed], ct);
+        Assert.Equal(2, byPath.Count);
+        Assert.NotEqual(byPath[physical].Id, byPath[composed].Id);
+        Assert.Equal(original.Id, byPath[physical].Id);
+        Assert.Equal(4, byPath[physical].Rating);
+        Assert.NotEqual(4, byPath[composed].Rating);
+
+        File.Delete(physical);
+        await repo.MarkMissingAsync([physical], ct);
+        // Exact persisted rows take priority over a legacy alias, including offline rows.
+        Assert.True((await repo.GetByPathAsync(physical, ct))!.IsMissing);
+        Assert.False((await repo.GetByPathAsync(composed, ct))!.IsMissing);
+    }
+
+    [Fact]
     public async Task RepositoryCollapsesCaseInsensitivePathDuplicates()
     {
         var cancellationToken = TestContext.Current.CancellationToken;

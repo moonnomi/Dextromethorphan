@@ -23,7 +23,10 @@ public sealed class LibraryScanner(
         ".jpg", ".jpeg", ".png", ".gif", ".bmp", ".tif", ".tiff", ".webp"
     };
     private readonly List<FileSystemWatcher> _watchers = [];
-    private readonly ConcurrentDictionary<string, CancellationTokenSource> _debounce = new(StringComparer.OrdinalIgnoreCase);
+    // Each pending worker owns and disposes its source. Cancel/replace/retire are serialized
+    // so a second change cannot dispose or cancel a source out from under its worker.
+    private readonly object _debounceGate = new();
+    private readonly Dictionary<string, CancellationTokenSource> _debounce = new(StringComparer.OrdinalIgnoreCase);
     private readonly object _stateGate = new();
     private readonly AsyncPauseGate _pause = new();
     private readonly ScanCheckpointStore _checkpoints = new(paths);
@@ -56,10 +59,10 @@ public sealed class LibraryScanner(
 
     public async Task ScanAsync(IEnumerable<string> roots, IEnumerable<string>? excluded = null, CancellationToken cancellationToken = default)
     {
-        if (Interlocked.Exchange(ref _scanning, 1) == 1) throw new InvalidOperationException("A library scan is already running.");
         var configuredRoots = CollapseRoots(roots);
         var exclusions = NormalizePaths(excluded ?? []);
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        if (Interlocked.Exchange(ref _scanning, 1) == 1) throw new InvalidOperationException("A library scan is already running.");
         lock (_stateGate)
         {
             _activeScan = linked;
@@ -290,6 +293,7 @@ public sealed class LibraryScanner(
                         await ProcessFileAsync(
                             item.Root,
                             item.Path,
+                            exclusions,
                             fileIndex,
                             directoryArtwork,
                             pending.Writer,
@@ -447,26 +451,53 @@ public sealed class LibraryScanner(
         active?.Cancel();
     }
 
-    public void StartWatching(IEnumerable<string> roots)
+    public void StartWatching(IEnumerable<string> roots, IEnumerable<string>? excluded = null)
     {
         StopWatching();
+        var exclusions = NormalizePaths(excluded ?? []);
         foreach (var root in CollapseRoots(roots).Where(Directory.Exists))
         {
+            FileSystemWatcher? watcher = null, directories = null;
             try
             {
-                var watcher = new FileSystemWatcher(root)
+                watcher = new FileSystemWatcher(root)
                 {
                     IncludeSubdirectories = true,
                     NotifyFilter = NotifyFilters.FileName | NotifyFilters.LastWrite | NotifyFilters.Size,
                     InternalBufferSize = 64 * 1024,
-                    EnableRaisingEvents = true
+                    EnableRaisingEvents = false
                 };
-                watcher.Created += OnChanged;
-                watcher.Changed += OnChanged;
-                watcher.Deleted += OnChanged;
-                watcher.Renamed += OnRenamed;
-                watcher.Error += (_, _) => QueueRootRescan(root);
-                _watchers.Add(watcher);
+                watcher.Created += (_, e) => OnChanged(e.FullPath, root, exclusions);
+                watcher.Changed += (_, e) => OnChanged(e.FullPath, root, exclusions);
+                watcher.Deleted += (_, e) => OnChanged(e.FullPath, root, exclusions);
+                watcher.Renamed += (_, e) => OnRenamed(e, root, exclusions);
+                watcher.Error += (_, _) => QueueRootRescan(root, exclusions);
+                // A populated directory moved as one unit does not generate a file event
+                // for each child. A directory-only filter distinguishes removals from file
+                // deletes (even for dotted album names) without a global rescan per file.
+                directories = new FileSystemWatcher(root)
+                {
+                    IncludeSubdirectories = true,
+                    NotifyFilter = NotifyFilters.DirectoryName,
+                    InternalBufferSize = 4096
+                };
+                directories.Created += (_, e) => OnDirectoryChanged(e.FullPath);
+                directories.Deleted += (_, e) => OnDirectoryChanged(e.FullPath);
+                directories.Renamed += (_, e) =>
+                {
+                    if (!IsExcluded(e.OldFullPath, exclusions) || !IsExcluded(e.FullPath, exclusions))
+                        QueueRootRescan(root, exclusions);
+                };
+                directories.Error += (_, _) => QueueRootRescan(root, exclusions);
+                void OnDirectoryChanged(string path)
+                {
+                    if (!IsExcluded(path, exclusions)) QueueRootRescan(root, exclusions);
+                }
+
+                watcher.EnableRaisingEvents = true;
+                directories.EnableRaisingEvents = true;
+                lock (_stateGate) _watchers.AddRange([watcher, directories]);
+                watcher = directories = null; // The published pair is owned by StopWatching.
                 UpdateSourceStatus(root, true, true, null, null);
             }
             catch (IOException exception)
@@ -477,113 +508,116 @@ public sealed class LibraryScanner(
             {
                 UpdateSourceStatus(root, Directory.Exists(root), false, null, exception.Message);
             }
+            finally
+            {
+                watcher?.Dispose();
+                directories?.Dispose();
+            }
         }
     }
 
     public void StopWatching()
     {
-        foreach (var watcher in _watchers) watcher.Dispose();
-        _watchers.Clear();
+        FileSystemWatcher[] stopped;
         lock (_stateGate)
         {
+            stopped = _watchers.ToArray();
+            _watchers.Clear();
             foreach (var (root, status) in _sourceStatuses.ToArray())
                 _sourceStatuses[root] = status with { IsWatching = false };
         }
-        SourceStatusesChanged?.Invoke(this, EventArgs.Empty);
-        foreach (var source in _debounce.Values) { source.Cancel(); source.Dispose(); }
-        _debounce.Clear();
-    }
-
-    private void OnChanged(object sender, FileSystemEventArgs e)
-    {
-        if (IsLibraryFile(e.FullPath)) QueueFileUpdate(e.FullPath);
-        else if (ArtworkExtensions.Contains(Path.GetExtension(e.FullPath))) ArtworkChanged?.Invoke(e.FullPath);
-    }
-
-    private void OnRenamed(object sender, RenamedEventArgs e)
-    {
-        if (Path.GetExtension(e.FullPath).Equals(
-                ".cue",
-                StringComparison.OrdinalIgnoreCase)
-            || Path.GetExtension(e.OldFullPath).Equals(
-                ".cue",
-                StringComparison.OrdinalIgnoreCase))
+        foreach (var watcher in stopped) watcher.Dispose();
+        lock (_debounceGate)
         {
-            QueueFileUpdate(e.OldFullPath);
-            QueueFileUpdate(e.FullPath);
+            var pending = _debounce.Values.ToArray();
+            _debounce.Clear();
+            foreach (var source in pending) source.Cancel();
+        }
+        SourceStatusesChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    private CancellationTokenSource BeginDebounce(string key)
+    {
+        lock (_debounceGate)
+        {
+            if (_debounce.TryGetValue(key, out var previous)) previous.Cancel();
+            return _debounce[key] = new CancellationTokenSource();
+        }
+    }
+
+    private void EndDebounce(string key, CancellationTokenSource source)
+    {
+        lock (_debounceGate)
+        {
+            if (_debounce.TryGetValue(key, out var active) && ReferenceEquals(active, source))
+                _debounce.Remove(key);
+            source.Dispose();
+        }
+    }
+
+    private static bool IsExcluded(string path, IReadOnlyList<string> exclusions) =>
+        exclusions.Any(excluded => IsWithin(path, excluded));
+
+    private void OnChanged(string path, string root, IReadOnlyList<string> exclusions)
+    {
+        if (IsExcluded(path, exclusions)) return;
+        if (IsLibraryFile(path)) QueueFileUpdate(path, root, exclusions);
+        else if (ArtworkExtensions.Contains(Path.GetExtension(path))) ArtworkChanged?.Invoke(path);
+    }
+
+    private void OnRenamed(RenamedEventArgs e, string root, IReadOnlyList<string> exclusions)
+    {
+        var oldExcluded = IsExcluded(e.OldFullPath, exclusions);
+        var newExcluded = IsExcluded(e.FullPath, exclusions);
+        if (oldExcluded || newExcluded)
+        {
+            // Crossing the boundary is an arrival/departure, not a relink to a private path.
+            if (!newExcluded) OnChanged(e.FullPath, root, exclusions);
+            if (!oldExcluded) OnChanged(e.OldFullPath, root, exclusions);
             return;
         }
-        if (FindReferencingCueSheets(e.OldFullPath).Count > 0)
+        if (Path.GetExtension(e.FullPath).Equals(".cue", StringComparison.OrdinalIgnoreCase)
+            || Path.GetExtension(e.OldFullPath).Equals(".cue", StringComparison.OrdinalIgnoreCase)
+            || FindReferencingCueSheets(e.OldFullPath).Count > 0)
         {
-            QueueFileUpdate(e.OldFullPath);
-            QueueFileUpdate(e.FullPath);
+            if (IsLibraryFile(e.OldFullPath)) QueueFileUpdate(e.OldFullPath, root, exclusions);
+            if (IsLibraryFile(e.FullPath)) QueueFileUpdate(e.FullPath, root, exclusions);
             return;
         }
         if (IsLibraryFile(e.FullPath))
             QueueRenameUpdate(e.OldFullPath, e.FullPath);
         else if (IsLibraryFile(e.OldFullPath))
-            QueueFileUpdate(e.OldFullPath);
+            QueueFileUpdate(e.OldFullPath, root, exclusions);
         else if (ArtworkExtensions.Contains(Path.GetExtension(e.FullPath))) ArtworkChanged?.Invoke(e.FullPath);
         if (ArtworkExtensions.Contains(Path.GetExtension(e.OldFullPath))) ArtworkChanged?.Invoke(e.OldFullPath);
     }
 
-    private void QueueFileUpdate(string path)
+    private void QueueFileUpdate(string path, string watcherRoot, IReadOnlyList<string> exclusions)
     {
-        var source = new CancellationTokenSource();
-        _debounce.AddOrUpdate(path, source, (_, old) => { old.Cancel(); old.Dispose(); return source; });
+        var source = BeginDebounce(path);
         _ = Task.Run(async () =>
         {
             try
             {
                 await Task.Delay(800, source.Token);
-                if (!Path.GetExtension(path).Equals(
-                        ".cue",
-                        StringComparison.OrdinalIgnoreCase))
+                if (Path.GetExtension(path).Equals(".cue", StringComparison.OrdinalIgnoreCase))
                 {
-                    var referencingCueSheets = FindReferencingCueSheets(path);
-                    if (referencingCueSheets.Count > 0)
-                    {
-                        if (!File.Exists(path))
-                            await repository.MarkMissingAsync(
-                                [path],
-                                source.Token);
-                        foreach (var cueSheet in referencingCueSheets)
-                            QueueFileUpdate(cueSheet);
-                        FilesChanged?.Invoke(
-                            this,
-                            new LibraryFilesChangedEventArgs(
-                                [new LibraryFileChange(
-                                    LibraryFileChangeKind.FullRefresh,
-                                    path)]));
-                        return;
-                    }
+                    await ReconcileWatchedCueAsync(path, watcherRoot, exclusions, source.Token);
+                    return;
+                }
+                var referencingCueSheets = FindReferencingCueSheets(path);
+                if (referencingCueSheets.Count > 0)
+                {
+                    if (!File.Exists(path))
+                        await repository.MarkMissingAsync([path], source.Token);
+                    foreach (var cueSheet in referencingCueSheets)
+                        QueueFileUpdate(cueSheet, watcherRoot, exclusions);
+                    FilesChanged?.Invoke(this, new LibraryFilesChangedEventArgs(
+                        [new LibraryFileChange(LibraryFileChangeKind.FullRefresh, path)]));
+                    return;
                 }
                 if (File.Exists(path))
                 {
-                    if (Path.GetExtension(path).Equals(
-                            ".cue",
-                            StringComparison.OrdinalIgnoreCase))
-                    {
-                        var fileIndex = await repository.GetFileIndexAsync(
-                            source.Token);
-                        var cueTracks = await ReadCueTracksAsync(
-                            path,
-                            fileIndex,
-                            new ConcurrentDictionary<string, ExternalArtworkSelection>(
-                                StringComparer.OrdinalIgnoreCase),
-                            source.Token);
-                        await repository.ReconcileCueSheetAsync(
-                            path,
-                            cueTracks.Tracks,
-                            source.Token);
-                        FilesChanged?.Invoke(
-                            this,
-                            new LibraryFilesChangedEventArgs(
-                                [new LibraryFileChange(
-                                    LibraryFileChangeKind.FullRefresh,
-                                    path)]));
-                        return;
-                    }
                     var preferredArtwork = ExternalArtworkResolver.FindPreferredForMedia(
                         path,
                         source.Token);
@@ -616,23 +650,64 @@ public sealed class LibraryScanner(
             {
                 ReportFailure(SourceRootFor(path), path, exception);
             }
-            finally { _debounce.TryRemove(new KeyValuePair<string, CancellationTokenSource>(path, source)); source.Dispose(); }
+            finally { EndDebounce(path, source); }
         });
+    }
+
+    private async Task ReconcileWatchedCueAsync(string path, string watcherRoot, IReadOnlyList<string> exclusions, CancellationToken token)
+    {
+        var previous = await repository.GetActiveCueMediaPathsAsync(path, token);
+        IReadOnlyList<Track> entries = [];
+        if (File.Exists(path))
+        {
+            var cue = await ReadCueTracksAsync(
+                path,
+                await repository.GetFileIndexAsync(token),
+                new ConcurrentDictionary<string, ExternalArtworkSelection>(StringComparer.OrdinalIgnoreCase),
+                exclusions, token);
+            entries = cue.Tracks;
+        }
+
+        // A deleted sheet has no raw row to mark missing: reconcile all of its virtual IDs.
+        await repository.ReconcileCueSheetAsync(path, entries, token);
+        var retainedMedia = entries.Select(track => track.EffectiveMediaPath).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        foreach (var media in previous)
+        {
+            token.ThrowIfCancellationRequested();
+            if (retainedMedia.Contains(media) || IsExcluded(media, exclusions) || !IsWithin(media, watcherRoot)
+                || !File.Exists(media) || FindReferencingCueSheets(media).Count != 0)
+                continue;
+
+            try
+            {
+                // An image first discovered through a CUE may never have had a standalone
+                // row. Restore just released images, not every file under a watched root.
+                var prior = await repository.GetByPathAsync(media, token);
+                var info = new FileInfo(media);
+                if (prior is { IsMissing: false } && prior.FileSize == info.Length
+                    && prior.FileModifiedAt.ToUnixTimeMilliseconds() == new DateTimeOffset(info.LastWriteTimeUtc).ToUnixTimeMilliseconds())
+                    continue;
+                var preferred = ExternalArtworkResolver.FindPreferredForMedia(media, token);
+                await repository.UpsertAsync(await CacheArtworkAsync(
+                    await metadataReader.ReadAsync(media, token), preferred, token), token);
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
+            catch (Exception exception) when (!IsFatalStorageFailure(exception))
+            {
+                ReportFailure(watcherRoot, media, exception);
+            }
+        }
+
+        // The changed sheet affects virtual paths and perhaps a standalone path too.
+        FilesChanged?.Invoke(this, new LibraryFilesChangedEventArgs(
+            [new LibraryFileChange(LibraryFileChangeKind.FullRefresh, path)]));
+        await RefreshContainingSourceStatusAsync(path, token);
     }
 
     private void QueueRenameUpdate(string previousPath, string path)
     {
         var key = previousPath + "\0" + path;
-        var source = new CancellationTokenSource();
-        _debounce.AddOrUpdate(
-            key,
-            source,
-            (_, old) =>
-            {
-                old.Cancel();
-                old.Dispose();
-                return source;
-            });
+        var source = BeginDebounce(key);
         _ = Task.Run(async () =>
         {
             try
@@ -674,30 +749,14 @@ public sealed class LibraryScanner(
             {
                 ReportFailure(SourceRootFor(path), path, exception);
             }
-            finally
-            {
-                _debounce.TryRemove(
-                    new KeyValuePair<string, CancellationTokenSource>(
-                        key,
-                        source));
-                source.Dispose();
-            }
+            finally { EndDebounce(key, source); }
         });
     }
 
-    private void QueueRootRescan(string root)
+    private void QueueRootRescan(string root, IReadOnlyList<string> exclusions)
     {
         var key = "rescan\0" + root;
-        var source = new CancellationTokenSource();
-        _debounce.AddOrUpdate(
-            key,
-            source,
-            (_, previous) =>
-            {
-                previous.Cancel();
-                previous.Dispose();
-                return source;
-            });
+        var source = BeginDebounce(key);
         _ = Task.Run(async () =>
         {
             try
@@ -710,7 +769,7 @@ public sealed class LibraryScanner(
                     try
                     {
                         await ScanAsync(
-                            [root],
+                            [root], exclusions,
                             cancellationToken: source.Token);
                         break;
                     }
@@ -725,20 +784,14 @@ public sealed class LibraryScanner(
             {
                 ReportFailure(root, root, exception);
             }
-            finally
-            {
-                _debounce.TryRemove(
-                    new KeyValuePair<string, CancellationTokenSource>(
-                        key,
-                        source));
-                source.Dispose();
-            }
+            finally { EndDebounce(key, source); }
         });
     }
 
     private async Task ProcessFileAsync(
         string sourceRoot,
         string path,
+        IReadOnlyList<string> exclusions,
         IReadOnlyDictionary<string, LibraryFileStamp> fileIndex,
         ConcurrentDictionary<string, ExternalArtworkSelection> directoryArtwork,
         ChannelWriter<PendingWrite> pending,
@@ -755,7 +808,7 @@ public sealed class LibraryScanner(
                 var cueTracks = await ReadCueTracksAsync(
                     path,
                     fileIndex,
-                    directoryArtwork,
+                    directoryArtwork, exclusions,
                     cancellationToken);
                 await pending.WriteAsync(
                     new PendingWrite(
@@ -770,37 +823,39 @@ public sealed class LibraryScanner(
             fileIndex.TryGetValue(path, out var existing);
             var preferredArtwork = PreferredArtwork(path, directoryArtwork, cancellationToken);
             if (existing is not null
+                && !existing.IsMissing
                 && existing.ModifiedAt.ToUnixTimeMilliseconds()
                     == new DateTimeOffset(info.LastWriteTimeUtc, TimeSpan.Zero).ToUnixTimeMilliseconds()
                 && existing.Size == info.Length)
             {
-                if (preferredArtwork is not null
-                    && !preferredArtwork.Equals(existing.ArtworkPath, StringComparison.OrdinalIgnoreCase))
+                var desiredArtwork = preferredArtwork;
+                if (desiredArtwork is null && existing.ArtworkPath is { Length: > 0 } staleArtwork)
                 {
-                    var persisted = await repository.GetByPathAsync(path, cancellationToken);
-                    if (persisted is not null)
+                    // A rejected external cover can still exist; the resolver already
+                    // inspected it once this scan. A valid managed cover needs no reread.
+                    if (artworkCache.IsManagedPath(staleArtwork) && File.Exists(staleArtwork))
                     {
-                        await pending.WriteAsync(
-                            PendingWrite.Single(
-                                persisted with { ArtworkPath = preferredArtwork, Artwork = null },
-                                false,
-                                sourceRoot),
+                        unchanged();
+                        return;
+                    }
+                    var fromTags = await CacheArtworkAsync(
+                        await metadataReader.ReadAsync(path, cancellationToken), null, cancellationToken);
+                    desiredArtwork = fromTags.ArtworkPath;
+                }
+
+                if (!string.Equals(desiredArtwork, existing.ArtworkPath, StringComparison.OrdinalIgnoreCase))
+                {
+                    // Only the artwork changed. Do not replace library-only titles,
+                    // comments or other user edits with a snapshot of the media tags.
+                    var persisted = await repository.GetByPathAsync(path, cancellationToken);
+                    if (persisted is { IsMissing: false } && persisted.Id == existing.Id
+                        && persisted.FileModifiedAt == existing.ModifiedAt && persisted.FileSize == existing.Size)
+                    {
+                        await pending.WriteAsync(PendingWrite.Single(
+                            persisted with { ArtworkPath = desiredArtwork, Artwork = null }, false, sourceRoot),
                             cancellationToken);
                         return;
                     }
-                }
-                else if (preferredArtwork is null
-                         && existing.ArtworkPath is { Length: > 0 } staleArtwork
-                         && !File.Exists(staleArtwork))
-                {
-                    var refreshed = await CacheArtworkAsync(
-                        await metadataReader.ReadAsync(path, cancellationToken),
-                        preferredArtwork,
-                        cancellationToken);
-                    await pending.WriteAsync(
-                        PendingWrite.Single(refreshed, false, sourceRoot),
-                        cancellationToken);
-                    return;
                 }
                 unchanged();
                 return;
@@ -827,6 +882,7 @@ public sealed class LibraryScanner(
         string path,
         IReadOnlyDictionary<string, LibraryFileStamp> fileIndex,
         ConcurrentDictionary<string, ExternalArtworkSelection> directoryArtwork,
+        IReadOnlyList<string> exclusions,
         CancellationToken cancellationToken)
     {
         var cue = CueSheetParser.Parse(path);
@@ -838,6 +894,7 @@ public sealed class LibraryScanner(
         foreach (var cueTrack in cue.Tracks)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            if (IsExcluded(cueTrack.MediaPath, exclusions)) continue;
             if (!SupportedExtensions.Contains(
                     Path.GetExtension(cueTrack.MediaPath)))
                 throw new NotSupportedException(
@@ -1006,8 +1063,11 @@ public sealed class LibraryScanner(
         }
     }
 
-    private bool IsWatched(string root) =>
-        _watchers.Any(watcher => watcher.Path.Equals(root, StringComparison.OrdinalIgnoreCase));
+    private bool IsWatched(string root)
+    {
+        lock (_stateGate)
+            return _watchers.Any(watcher => watcher.Path.Equals(root, StringComparison.OrdinalIgnoreCase));
+    }
 
     private string SourceRootFor(string path)
     {
@@ -1077,7 +1137,7 @@ public sealed class LibraryScanner(
             string canonical;
             try
             {
-                canonical = CanonicalPath.Normalize(directory);
+                canonical = CanonicalPath.Physical(directory);
                 if (!visited.Add(canonical)) continue;
                 var attributes = File.GetAttributes(canonical);
                 if ((attributes & FileAttributes.ReparsePoint) != 0 && !canonical.Equals(root, StringComparison.OrdinalIgnoreCase))
@@ -1105,7 +1165,7 @@ public sealed class LibraryScanner(
                 .Where(file => Path.GetExtension(file).Equals(
                     ".cue",
                     StringComparison.OrdinalIgnoreCase))
-                .Select(CanonicalPath.Normalize)
+                .Select(CanonicalPath.Physical)
                 .OrderBy(file => file, StringComparer.OrdinalIgnoreCase)
                 .ToArray();
             var cueMedia = cueSheets
@@ -1116,7 +1176,7 @@ public sealed class LibraryScanner(
             {
                 if (!SupportedExtensions.Contains(Path.GetExtension(file)))
                     continue;
-                var normalized = CanonicalPath.Normalize(file);
+                var normalized = CanonicalPath.Physical(file);
                 if (!cueMedia.Contains(normalized)) yield return normalized;
             }
             foreach (var child in directories)
@@ -1141,7 +1201,7 @@ public sealed class LibraryScanner(
     private static string[] NormalizePaths(IEnumerable<string> paths) =>
         paths
             .Where(path => !string.IsNullOrWhiteSpace(path))
-            .Select(CanonicalPath.Normalize)
+            .Select(CanonicalPath.Physical)
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .OrderBy(path => path, StringComparer.OrdinalIgnoreCase)
             .ToArray();
@@ -1163,7 +1223,7 @@ public sealed class LibraryScanner(
     {
         var directory = Path.GetDirectoryName(mediaPath);
         if (directory is null || !Directory.Exists(directory)) return [];
-        var normalized = CanonicalPath.Normalize(mediaPath);
+        var normalized = CanonicalPath.Physical(mediaPath);
         try
         {
             return Directory.EnumerateFiles(
@@ -1172,7 +1232,7 @@ public sealed class LibraryScanner(
                     SearchOption.TopDirectoryOnly)
                 .Where(cue => CueSheetParser.ReferencedMediaFiles(cue)
                     .Contains(normalized))
-                .Select(CanonicalPath.Normalize)
+                .Select(CanonicalPath.Physical)
                 .ToArray();
         }
         catch (Exception exception) when (

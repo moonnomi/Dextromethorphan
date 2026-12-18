@@ -30,6 +30,7 @@ internal sealed class SegmentWaveStream : WaveStream
 
     public override WaveFormat WaveFormat => _source.WaveFormat;
     public override long Length => _length;
+    internal bool IsDsd => AudioDecoderFactory.IsDsdReader(_source);
 
     public override long Position
     {

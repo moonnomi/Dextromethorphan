@@ -30,7 +30,7 @@ public sealed class AccessibilityXamlContractTests
         {
             var sliders = Load(path)
                 .Descendants()
-                .Where(element => element.Name.LocalName == "Slider")
+                .Where(element => element.Name.LocalName is "Slider" or "PlaybackSeekSlider")
                 .ToArray();
             Assert.NotEmpty(sliders);
             foreach (var slider in sliders)
@@ -46,8 +46,8 @@ public sealed class AccessibilityXamlContractTests
     [Fact]
     public void QueueAndTrackListsExposeKeyboardMultiSelectionAndContextMenus()
     {
-        var main = Load("src/Dextromethorphan.App/MainWindow.xaml");
-        var queue = NamedElement(main, "QueueList");
+        var queueView = Load("src/Dextromethorphan.App/UI/Views/QueueInspectorView.xaml");
+        var queue = NamedElement(queueView, "QueueList");
         Assert.Equal("Extended", Attribute(queue, "SelectionMode"));
         Assert.Contains(
             queue.Elements(),
@@ -118,7 +118,16 @@ public sealed class AccessibilityXamlContractTests
         Assert.Contains("RaiseAutomationEvent", source);
     }
 
-    private static XDocument Load(string relativePath) =>
+    [Fact]
+    public void FolderTreeViewUsesPixelScrollUnitWithSmoothScrolling()
+    {
+        var main = Load("src/Dextromethorphan.App/MainWindow.xaml");
+        var folderTree = NamedElement(main, "FolderTreeView");
+        Assert.Equal("True", AttachedAttribute(folderTree, "IsVirtualizing"));
+        Assert.Equal("Pixel", AttachedAttribute(folderTree, "ScrollUnit"));
+    }
+
+    internal static XDocument Load(string relativePath) =>
         XDocument.Load(Path.Combine(RepositoryRoot(), relativePath));
 
     private static XElement NamedElement(XDocument document, string name) =>

@@ -20,6 +20,20 @@ Scheduled scans default to hourly and are conservative: they wait while the mach
 
 Embedded artwork is extracted into `%APPDATA%\Dextromethorphan\artwork`. Cache keys include the canonical media path and file modification time, so changed files receive a new version without stale-image collisions. Recently used art is retained up to the configured cache limit and older entries are pruned by last access time. SQLite stores only the resulting cache path.
 
+### Recover a legacy Unicode filename
+
+New scans preserve the exact Windows filename spelling. Older databases normalized Unicode paths, which could leave an old missing entry beside a playable entry when the actual filename uses combining characters. The old entry keeps its rating and playlist links; a rescan does not guess that the two entries represent the same track, since distinct files can normalize to the same spelling.
+
+If you can confirm which file belongs to the old entry, open **Missing files**, right-click that entry, choose **Locate missing file…**, and select the actual audio file. This restores the old track identity and its playlist links without changing the media. If you cannot distinguish the files, leave the entries separate rather than merging the wrong track.
+
+## Browsing tabs
+
+Use **+** or **Ctrl+T** for a fresh Albums tab. Ordinary library clicks navigate the current tab; Ctrl-click or middle-click a rail view or collection to open it separately. A gallery card also has **Open in new tab** on its context menu. Opening a collection this way includes its whole record, independent of a search in the original tab.
+
+Each open tab remembers its own location, back/forward history, search, sort/filter and scroll position during this session. Playback and the queue are shared. Use the title-bar arrows or **Alt+Left/Right** for history; **Ctrl+Tab** / **Ctrl+Shift+Tab** cycle tabs. **Ctrl+1** through **Ctrl+8** jump by position; **Ctrl+9** jumps to the last. The chevron lists every open tab, including ones beyond the edge of the strip. Right-click a tab to duplicate it.
+
+**Ctrl+W**, the tab’s close button or middle-clicking its header closes just that tab. Closing the final one opens a fresh Albums tab and leaves the player running. Tabs are not reopened after quitting.
+
 ## Folder browsing
 
 The Folders tab builds a hierarchy from enabled source roots and indexed track paths. Parent nodes aggregate the tracks beneath them, while child nodes preserve the actual directory structure. Selecting any level updates the track pane, and watcher changes rebuild only the affected library projection.
@@ -27,6 +41,8 @@ The Folders tab builds a hierarchy from enabled source roots and indexed track p
 ## Search
 
 `tracks_fts` is an FTS5 external-content index synchronized by insert, update, and delete triggers. It indexes title, artist, album, album artist, genre, path, and comment with Unicode tokenization, diacritic folding, and 2/3/4-character prefix indexes. User input is converted into quoted prefix terms instead of being treated as raw FTS syntax.
+
+Prefix a word or quoted phrase with a minus sign to exclude it: `-live` hides live recordings; `-"live cut"` excludes that phrase but keeps “Live session.” Field exclusions work too, such as `artist:muse -title:live`. Use `compilation:true` to include tagged compilations and albums whose album artist is “Various Artists”; `compilation:false` selects the rest. The boolean filters also accept `1`/`0` and `yes`/`no`.
 
 The FTS index is created and rebuilt once when an existing database is first upgraded. Subsequent application starts do not rebuild it.
 

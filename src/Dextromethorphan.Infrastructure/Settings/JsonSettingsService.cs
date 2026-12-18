@@ -2,12 +2,20 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using Dextromethorphan.Core.Abstractions;
 using Dextromethorphan.Core.Models;
+using Dextromethorphan.Infrastructure.Library;
 using Dextromethorphan.Infrastructure.Storage;
 
 namespace Dextromethorphan.Infrastructure.Settings;
 
 public sealed class JsonSettingsService(AppPaths paths) : ISettingsService
 {
+    private static readonly string[] SupportedViews =
+    [
+        "Albums", "Artists", "Genres", "Songs", "Folders", "Playlists",
+        "Favorites", "Missing", "Recently Added", "Recently Played",
+        "Most Played", "Never Played", "History", "Now Playing"
+    ];
+
     private readonly SemaphoreSlim _gate = new(1, 1);
     private readonly JsonSerializerOptions _json = new()
     {
@@ -37,6 +45,7 @@ public sealed class JsonSettingsService(AppPaths paths) : ISettingsService
             File.Move(paths.SettingsFile, backup, true);
             Current = await TryReadBackupAsync(cancellationToken) ?? new AppSettings();
             Normalize(Current);
+            Current.DiscordPresence = Current.DiscordPresence with { Enabled = false, ShareArtwork = false, ShareSyncedLyric = false };
         }
         finally { _gate.Release(); }
         await SaveAsync(cancellationToken);
@@ -101,12 +110,14 @@ public sealed class JsonSettingsService(AppPaths paths) : ISettingsService
                 "Settings import exceeds the 4 MiB safety limit.");
         var imported = await ReadAsync(source, cancellationToken);
         Normalize(imported);
+        // An import or full restore can supply preferences but never disclosure consent.
+        imported.DiscordPresence = imported.DiscordPresence with { Enabled = false, ShareArtwork = false, ShareSyncedLyric = false };
 
         await _gate.WaitAsync(cancellationToken);
         try
         {
+            await SaveCoreAsync(cancellationToken, imported);
             Current = imported;
-            await SaveCoreAsync(cancellationToken);
         }
         finally
         {
@@ -141,13 +152,13 @@ public sealed class JsonSettingsService(AppPaths paths) : ISettingsService
         Changed?.Invoke(this, Current);
     }
 
-    private async Task SaveCoreAsync(CancellationToken cancellationToken)
+    private async Task SaveCoreAsync(CancellationToken cancellationToken, AppSettings? candidate = null)
     {
         paths.EnsureCreated();
         var temporary = paths.SettingsFile + ".tmp";
         await using (var stream = new FileStream(temporary, FileMode.Create, FileAccess.Write, FileShare.None, 16 * 1024, true))
         {
-            await JsonSerializer.SerializeAsync(stream, Current, _json, cancellationToken);
+            await JsonSerializer.SerializeAsync(stream, candidate ?? Current, _json, cancellationToken);
             await stream.FlushAsync(cancellationToken);
             stream.Flush(flushToDisk: true);
         }
@@ -231,6 +242,7 @@ public sealed class JsonSettingsService(AppPaths paths) : ISettingsService
     internal static void Normalize(AppSettings settings)
     {
         ArgumentNullException.ThrowIfNull(settings);
+        settings.DiscordPresence = (settings.DiscordPresence ?? new()).Normalize();
         var previousSchema = settings.SchemaVersion;
         settings.SchemaVersion = AppSettings.CurrentSchemaVersion;
         settings.Theme = settings.Theme?.Trim() switch
@@ -260,8 +272,10 @@ public sealed class JsonSettingsService(AppPaths paths) : ISettingsService
             0.72,
             1,
             1);
+        settings.GlassRefraction = FiniteClamp(settings.GlassRefraction, 0, 2, AppSettings.DefaultGlassRefraction);
+        settings.GlassTint = FiniteClamp(settings.GlassTint, 0, 1, AppSettings.DefaultGlassTint);
         settings.AlbumTileSize = Math.Clamp(settings.AlbumTileSize, 80, 400);
-        settings.QueuePanelWidth = Math.Clamp(settings.QueuePanelWidth, 280, 520);
+        settings.QueuePanelWidth = Math.Clamp(settings.QueuePanelWidth, AppSettings.MinimumQueuePanelWidth, 520);
         if (!Enum.IsDefined(settings.QueuePanelDockSide))
             settings.QueuePanelDockSide = PanelDockSide.Right;
         settings.ViewSettings ??= new Dictionary<string, ViewSettings>(StringComparer.OrdinalIgnoreCase);
@@ -279,7 +293,8 @@ public sealed class JsonSettingsService(AppPaths paths) : ISettingsService
             view.ColumnWidths = (view.ColumnWidths ?? new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase))
                 .Where(item => item.Key.Length <= 64 && double.IsFinite(item.Value))
                 .Take(32)
-                .ToDictionary(item => item.Key, item => Math.Clamp(item.Value, 40, 800), StringComparer.OrdinalIgnoreCase);
+                .GroupBy(item => item.Key, StringComparer.OrdinalIgnoreCase)
+                .ToDictionary(group => group.Key, group => Math.Clamp(group.Last().Value, 40, 800), StringComparer.OrdinalIgnoreCase);
             normalizedViews[pair.Key.Trim()] = view;
         }
         settings.ViewSettings = normalizedViews;
@@ -301,6 +316,7 @@ public sealed class JsonSettingsService(AppPaths paths) : ISettingsService
         settings.ArtworkCacheMegabytes = Math.Clamp(settings.ArtworkCacheMegabytes, 64, 4096);
         settings.ReplayGainPreampDb = FiniteClamp(settings.ReplayGainPreampDb, -20, 20, 0);
         settings.CrossfadeSeconds = FiniteClamp(settings.CrossfadeSeconds, 0, 10, 0);
+        settings.CrossfadeShape = (settings.CrossfadeShape ?? new()).Normalize();
         settings.FadeInSeconds = FiniteClamp(settings.FadeInSeconds, 0, 10, 0);
         settings.FadeOutSeconds = FiniteClamp(settings.FadeOutSeconds, 0, 10, 0);
         settings.PlaybackSpeed = FiniteClamp(settings.PlaybackSpeed, 0.5, 1.5, 1);
@@ -333,10 +349,7 @@ public sealed class JsonSettingsService(AppPaths paths) : ISettingsService
         var sources = new List<LibrarySourceSettings>();
         foreach (var source in settings.LibrarySources)
         {
-            if (source is null || string.IsNullOrWhiteSpace(source.Path)) continue;
-            string path;
-            try { path = Path.GetFullPath(source.Path.Trim()); }
-            catch (Exception exception) when (exception is ArgumentException or NotSupportedException or PathTooLongException) { continue; }
+            if (source is null || !TryNormalizePath(source.Path, out var path)) continue;
             if (sources.Any(existing => existing.Path.Equals(path, StringComparison.OrdinalIgnoreCase))) continue;
             sources.Add(new LibrarySourceSettings { Path = path, Enabled = source.Enabled, WatchEnabled = source.WatchEnabled });
         }
@@ -368,6 +381,7 @@ public sealed class JsonSettingsService(AppPaths paths) : ISettingsService
         settings.LyricOffsetsMilliseconds = NormalizeLyricOffsets(settings.LyricOffsetsMilliseconds);
         settings.SelectedLyricFiles = NormalizeLyricFiles(settings.SelectedLyricFiles);
         settings.SelectedOnlineLyrics = NormalizeOnlineLyrics(settings.SelectedOnlineLyrics);
+        settings.SelectedLyricSources = NormalizeLyricSources(settings.SelectedLyricSources);
         settings.OutputProfiles = NormalizeOutputProfiles(settings.OutputProfiles);
         settings.ActiveOutputDeviceId = NormalizeText(
             settings.ActiveOutputDeviceId,
@@ -388,9 +402,8 @@ public sealed class JsonSettingsService(AppPaths paths) : ISettingsService
                 distinct: false)
             .Take(100)
             .ToList();
-        settings.PlaybackSession.ShuffleUpcomingPaths = NormalizePaths(
-            settings.PlaybackSession.ShuffleUpcomingPaths ?? [],
-            distinct: false);
+        if (settings.PlaybackSession.ShuffleUpcomingPaths is { } savedOrder)
+            settings.PlaybackSession.ShuffleUpcomingPaths = NormalizePaths(savedOrder, distinct: false);
         settings.PlaybackSession.CurrentIndex = Math.Clamp(
             settings.PlaybackSession.CurrentIndex,
             0,
@@ -400,18 +413,11 @@ public sealed class JsonSettingsService(AppPaths paths) : ISettingsService
             0,
             TimeSpan.MaxValue.TotalSeconds,
             0);
-        settings.PlaybackSession.LastView = settings.PlaybackSession.LastView?.Trim() switch
-        {
-            "Albums" => "Albums",
-            "Artists" => "Artists",
-            "Genres" => "Genres",
-            "Songs" => "Songs",
-            "Folders" => "Folders",
-            "Playlists" => "Playlists",
-            "Favorites" => "Favorites",
-            "Now Playing" => "Now Playing",
-            _ => "Albums"
-        };
+        var lastView = settings.PlaybackSession.LastView?.Trim();
+        settings.PlaybackSession.LastView =
+            SupportedViews.FirstOrDefault(view =>
+                view.Equals(lastView, StringComparison.OrdinalIgnoreCase))
+            ?? "Albums";
         if (!Enum.IsDefined(settings.PlaybackSession.RepeatMode))
             settings.PlaybackSession.RepeatMode = RepeatMode.Off;
         if (previousSchema < 2)
@@ -426,7 +432,7 @@ public sealed class JsonSettingsService(AppPaths paths) : ISettingsService
         var normalized = new List<ShortcutBinding>();
         foreach (var binding in settings.Shortcuts)
         {
-            if (string.IsNullOrWhiteSpace(binding.Action) || string.IsNullOrWhiteSpace(binding.Gesture)) continue;
+            if (binding is null || string.IsNullOrWhiteSpace(binding.Action) || string.IsNullOrWhiteSpace(binding.Gesture)) continue;
             var gestureText = ShortcutGesture.TryParse(binding.Gesture, out var gesture) ? gesture.ToString() : binding.Gesture.Trim();
             if (gestureText.Length > 128) continue;
             normalized.Add(new ShortcutBinding
@@ -461,13 +467,21 @@ public sealed class JsonSettingsService(AppPaths paths) : ISettingsService
                 target.FontFamily = defaults.FontFamily;
                 target.FontSize = defaults.FontSize;
                 target.BackgroundOpacity = defaults.BackgroundOpacity;
+                target.GlassEnabled = defaults.GlassEnabled;
+                target.GlassRefraction = defaults.GlassRefraction;
+                target.GlassTint = defaults.GlassTint;
                 target.AnimationsEnabled = defaults.AnimationsEnabled;
                 target.VisualizerEnabled = defaults.VisualizerEnabled;
+                target.WaveformSeekBarEnabled = defaults.WaveformSeekBarEnabled;
+                target.AmbienceEnabled = defaults.AmbienceEnabled;
+                target.PlayerArtworkGlow = defaults.PlayerArtworkGlow;
+                target.NowPlayingArtworkGlow = defaults.NowPlayingArtworkGlow;
                 target.AlbumTileSize = defaults.AlbumTileSize;
                 target.ViewSettings = defaults.ViewSettings;
                 target.DashboardModules = defaults.DashboardModules;
                 target.QueuePanelVisible = defaults.QueuePanelVisible;
                 target.QueuePanelWidth = defaults.QueuePanelWidth;
+                target.LibraryRailCompact = defaults.LibraryRailCompact;
                 target.QueuePanelCompact = defaults.QueuePanelCompact;
                 target.QueuePanelDockSide = defaults.QueuePanelDockSide;
                 target.FullscreenHideNavigation =
@@ -476,6 +490,7 @@ public sealed class JsonSettingsService(AppPaths paths) : ISettingsService
                     defaults.ArtworkCacheMegabytes;
                 break;
             case SettingsResetScope.Playback:
+                target.DiscordPresence = defaults.DiscordPresence;
                 target.ResumeOnStartup = defaults.ResumeOnStartup;
                 target.ResumeTrackBookmarks = defaults.ResumeTrackBookmarks;
                 target.StopAfterCurrent = defaults.StopAfterCurrent;
@@ -485,6 +500,7 @@ public sealed class JsonSettingsService(AppPaths paths) : ISettingsService
                 target.PreventClipping = defaults.PreventClipping;
                 target.TransitionMode = defaults.TransitionMode;
                 target.CrossfadeSeconds = defaults.CrossfadeSeconds;
+                target.CrossfadeShape = defaults.CrossfadeShape;
                 target.FadeInSeconds = defaults.FadeInSeconds;
                 target.FadeOutSeconds = defaults.FadeOutSeconds;
                 target.PlaybackSpeed = defaults.PlaybackSpeed;
@@ -539,6 +555,7 @@ public sealed class JsonSettingsService(AppPaths paths) : ISettingsService
                 target.LyricOffsetsMilliseconds = defaults.LyricOffsetsMilliseconds;
                 target.SelectedLyricFiles = defaults.SelectedLyricFiles;
                 target.SelectedOnlineLyrics = defaults.SelectedOnlineLyrics;
+                target.SelectedLyricSources = defaults.SelectedLyricSources;
                 target.OnlineLyricsEnabled = defaults.OnlineLyricsEnabled;
                 break;
             default:
@@ -557,7 +574,7 @@ public sealed class JsonSettingsService(AppPaths paths) : ISettingsService
             string path;
             try { path = Path.GetFullPath(pair.Key); }
             catch (Exception exception) when (exception is ArgumentException or NotSupportedException or PathTooLongException) { continue; }
-            result[path] = Math.Clamp(pair.Value, -30_000, 30_000);
+            result[path] = Math.Clamp(pair.Value, -600_000, 600_000);
         }
         return result;
     }
@@ -588,6 +605,18 @@ public sealed class JsonSettingsService(AppPaths paths) : ISettingsService
         foreach (var pair in (values ?? []).Take(100_000))
         {
             if (pair.Value <= 0) continue;
+            try { result[Path.GetFullPath(pair.Key)] = pair.Value; }
+            catch (Exception exception) when (exception is ArgumentException or NotSupportedException or PathTooLongException) { }
+        }
+        return result;
+    }
+
+    private static Dictionary<string, string> NormalizeLyricSources(Dictionary<string, string>? values)
+    {
+        var result = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var pair in (values ?? []).Take(100_000))
+        {
+            if (pair.Value is not ("LocalFile" or "Embedded" or "OnlineCache")) continue;
             try { result[Path.GetFullPath(pair.Key)] = pair.Value; }
             catch (Exception exception) when (exception is ArgumentException or NotSupportedException or PathTooLongException) { }
         }
@@ -692,29 +721,34 @@ public sealed class JsonSettingsService(AppPaths paths) : ISettingsService
         var result = new List<string>();
         foreach (var value in values ?? [])
         {
-            if (string.IsNullOrWhiteSpace(value)) continue;
-            try
-            {
-                var trimmed = value.Trim();
-                if (!Path.IsPathFullyQualified(trimmed)) continue;
-                var path = Path.GetFullPath(trimmed)
-                    .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
-                if (path.Length == 2 && path[1] == ':')
-                    path += Path.DirectorySeparatorChar;
-                if (!distinct
-                    || !result.Contains(path, StringComparer.OrdinalIgnoreCase))
-                    result.Add(path);
-            }
-            catch (Exception exception) when (
-                exception is ArgumentException
-                    or NotSupportedException
-                    or PathTooLongException)
-            {
-                // Invalid persisted paths are ignored. Valid but currently
-                // disconnected paths are deliberately retained.
-            }
+            if (!TryNormalizePath(value, out var path)) continue;
+            if (!distinct
+                || !result.Contains(path, StringComparer.OrdinalIgnoreCase))
+                result.Add(path);
         }
         return result;
+    }
+
+    private static bool TryNormalizePath(string? value, out string path)
+    {
+        path = string.Empty;
+        if (string.IsNullOrWhiteSpace(value)) return false;
+        try
+        {
+            var trimmed = value.Trim();
+            if (!Path.IsPathFullyQualified(trimmed)) return false;
+            path = CanonicalPath.Physical(trimmed);
+            return true;
+        }
+        catch (Exception exception) when (
+            exception is ArgumentException
+                or NotSupportedException
+                or PathTooLongException)
+        {
+            // Invalid persisted paths are ignored. Valid but currently
+            // disconnected paths are deliberately retained.
+            return false;
+        }
     }
 
     private static bool IsNestedUnder(string path, string root)

@@ -1,5 +1,7 @@
 # Performance fixtures
 
+The [current performance report](performance/PERFORMANCE-UPGRADES-2026-11-20.md) tracks changes to navigation, artwork, and library reads. See the [October re-round](performance/PERFORMANCE-REROUND-2026-10-30.md) for earlier comparisons.
+
 The performance-fixture tool creates deterministic, copyright-free library data for repeatable UI and repository measurements. It never reads or modifies the normal `%APPDATA%\Dextromethorphan` library.
 
 ## Profiles
@@ -65,6 +67,19 @@ Each fixture contains:
 - `.dextromethorphan-performance-fixture`: safety marker required before forced replacement.
 
 The manifest hash covers canonical relative metadata, generated artwork bytes, and playlist membership. Generating the same profile and seed in different directories must produce the same content hash.
+
+## Reclaim workspace storage
+
+With the app and builds stopped, preview the cleanup before applying it:
+
+```powershell
+.\scripts\Clear-GeneratedWorkspace.ps1 -IncludeSyntheticFixtures
+.\scripts\Clear-GeneratedWorkspace.ps1 -Apply -IncludeSyntheticFixtures
+```
+
+Omit `-IncludeSyntheticFixtures` to keep the synthetic libraries. Cleanup preserves Git, source, documentation, the current runnable builds, benchmark reports and screenshots, backups, and copied real libraries. It never visits the live AppData directory. After cleanup, use `dotnet build Dextromethorphan.slnx -c Release` before running `New-PerformanceFixture.ps1 -Configuration Release` or a benchmark with `-NoBuild`.
+
+Current benchmarks use a unique `workload-<id>` directory next to the report and release it at normal process shutdown. A process killed during a run can leave this scratch behind; preserve the report and remove only the identified scratch after all benchmark processes have exited.
 
 ## Measure a baseline
 

@@ -11,6 +11,11 @@ internal sealed class ArtworkResolutionState
     public int Count => _paths.Count;
     public IEnumerable<string> Keys => _paths.Keys;
 
+    // Playback presentation must not probe disk on the dispatcher. Resolution
+    // validates the file through TryGet before reusing it for new work.
+    public bool TryGetKnownPath(string trackPath, out string? artworkPath) =>
+        _paths.TryGetValue(trackPath, out artworkPath);
+
     public bool TryGet(string trackPath, out string? artworkPath)
     {
         if (_paths.TryGetValue(trackPath, out var cached)

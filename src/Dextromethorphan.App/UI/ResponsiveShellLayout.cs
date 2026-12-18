@@ -29,7 +29,9 @@ internal readonly record struct ResponsiveShellMetrics(
                 SearchWidth: 0,
                 QueueMaximumWidth: Math.Clamp(width * 0.34, 240, 280),
                 PlayerIdentityWidth: 190,
-                PlayerUtilitiesWidth: 160,
+                // A compact window without the queue can still use the wide dock.
+                // Leave room for the volume track after its fixed-width buttons.
+                PlayerUtilitiesWidth: 192,
                 VisualizerWidth: 0);
         }
 
@@ -56,4 +58,20 @@ internal readonly record struct ResponsiveShellMetrics(
             PlayerUtilitiesWidth: 250,
             VisualizerWidth: 58);
     }
+}
+
+/// <summary>Space for the record shelf comes after native chrome and the user's
+/// inspector. Choosing a width never edits persisted queue or density settings.</summary>
+internal readonly record struct RecordShelfMetrics(bool ShowRailLabels)
+{
+    public double RailWidth => ShowRailLabels ? 170 : 58;
+
+    public static RecordShelfMetrics ForWindow(double windowWidth, double occupiedByInspector, bool preferCompactRail = false)
+    {
+        windowWidth = double.IsFinite(windowWidth) ? Math.Max(0, windowWidth) : 0;
+        occupiedByInspector = double.IsFinite(occupiedByInspector) ? Math.Max(0, occupiedByInspector) : 0;
+        return new(!preferCompactRail && windowWidth >= 1180 && windowWidth - occupiedByInspector >= 965);
+    }
+
+    public static bool StackActions(double contentWidth) => contentWidth < 620;
 }

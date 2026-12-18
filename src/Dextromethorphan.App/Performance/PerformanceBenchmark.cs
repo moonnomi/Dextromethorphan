@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Dextromethorphan.Core.Abstractions;
@@ -15,8 +16,12 @@ internal sealed record PerformanceBenchmarkOptions(
     string RunKind,
     int ScanFileCount,
     bool MeasureWorkloads,
-    string? GalleryCaptureDirectory)
+    string? GalleryCaptureDirectory,
+    string? LyricsCaptureDirectory)
 {
+    public string WorkloadDirectory { get; } =
+        Path.Combine(Path.GetDirectoryName(OutputPath)!, $"workload-{Guid.NewGuid():N}");
+
     public static PerformanceBenchmarkOptions? Parse(IReadOnlyList<string> args)
     {
         string? output = null;
@@ -24,6 +29,7 @@ internal sealed record PerformanceBenchmarkOptions(
         var scanFileCount = 1_000;
         var workloads = false;
         string? galleryCaptureDirectory = null;
+        string? lyricsCaptureDirectory = null;
 
         for (var index = 0; index < args.Count; index++)
         {
@@ -44,6 +50,9 @@ internal sealed record PerformanceBenchmarkOptions(
                 case "--gallery-capture-directory":
                     galleryCaptureDirectory = RequireValue(args, ref index, "--gallery-capture-directory");
                     break;
+                case "--lyrics-capture-directory":
+                    lyricsCaptureDirectory = RequireValue(args, ref index, "--lyrics-capture-directory");
+                    break;
             }
         }
 
@@ -59,7 +68,10 @@ internal sealed record PerformanceBenchmarkOptions(
             workloads,
             string.IsNullOrWhiteSpace(galleryCaptureDirectory)
                 ? null
-                : Path.GetFullPath(galleryCaptureDirectory));
+                : Path.GetFullPath(galleryCaptureDirectory),
+            string.IsNullOrWhiteSpace(lyricsCaptureDirectory)
+                ? null
+                : Path.GetFullPath(lyricsCaptureDirectory));
     }
 
     private static string RequireValue(IReadOnlyList<string> args, ref int index, string name)
@@ -89,19 +101,44 @@ internal sealed class PerformanceBenchmarkReport
     public required NavigationHistoryPerformanceMetrics NavigationHistory { get; init; }
     public required HiddenViewReleaseMetrics HiddenViewRelease { get; init; }
     public required PagedSongsPerformanceMetrics PagedSongs { get; init; }
+    public required IReadOnlyList<TrackNavigationPerformanceSample> TrackNavigation { get; init; }
     public required FramePerformanceMetrics AlbumScroll { get; init; }
+    public required ArtworkRequestPerformanceMetrics ArtworkRequests { get; init; }
     public required ResourcePerformanceMetrics Resources { get; init; }
+    public required MemoryPhasePerformanceMetrics Allocations { get; init; }
     public required CpuPerformanceMetrics Cpu { get; init; }
     public GalleryVisualRegressionMetrics? GalleryVisualRegression { get; init; }
+    public LyricsVisualRegressionMetrics? LyricsVisualRegression { get; set; }
     public ScanPerformanceMetrics? Scan { get; init; }
     public ConcurrentWorkloadPerformanceMetrics? ConcurrentWorkload { get; init; }
     public string? WorkloadError { get; init; }
 }
 
 internal sealed record FixtureIdentity(string Kind, int Tracks, int Albums, int Artwork, string ContentSha256);
+internal sealed record LyricsVisualRegressionMetrics(
+    int LineCount, int RenderedRows, int ActiveTimedWords,
+    bool PlaybackAdvanced, bool ForwardSeek, bool BackwardSeek, bool WordProgressRendered, string Screenshot,
+    bool ActiveRowInViewport, bool TranslationActive, double? RenderedProgress, double ModelProgress)
+{
+    public bool Passed => LineCount == 20_000 && RenderedRows is > 0 and < 100
+        && ActiveTimedWords == 2 && PlaybackAdvanced && ForwardSeek && BackwardSeek && WordProgressRendered;
+}
 internal sealed record MachineIdentity(string Os, string Runtime, string Architecture, string Processor, int LogicalProcessors, long AvailableMemoryBytes, string Commit);
 internal sealed record StartupPerformanceMetrics(double ProcessToWindowShownMs, double ProcessToFirstRenderMs, double ProcessToFirstArtworkMs, double ProcessToLibraryReadyMs, double ProcessToInteractiveMs);
-internal sealed record TabSwitchPerformanceSample(string View, string Pass, double LatencyMs);
+internal sealed record TabSwitchPerformanceSample(string View, string Pass, double LatencyMs, double CommandMs, double CommandToRenderMs);
+internal sealed record TrackNavigationPerformanceSample(string View, double BackLatencyMs, bool ItemsRestored,
+    bool ScrollRestored, bool SelectionRestored, double ExpectedScroll, double RestoredScroll,
+    int? ExpectedAnchor, int? RestoredAnchor, double? ExpectedAnchorTop, double? RestoredAnchorTop)
+{
+    public bool Passed => ItemsRestored && ScrollRestored && SelectionRestored;
+}
+internal sealed record ArtworkRequestPerformanceMetrics(long Requests, long SourceProbes, long Deduplicated, long DroppedBeforeDecode, long Decodes);
+internal sealed record MemoryPhaseSample(long PrivateBytes, long ManagedAllocatedBytes, long LastGcCommittedBytes)
+{
+    public static MemoryPhaseSample Capture(Process process) => new(
+        process.PrivateMemorySize64, GC.GetTotalAllocatedBytes(false), GC.GetGCMemoryInfo().TotalCommittedBytes);
+}
+internal sealed record MemoryPhasePerformanceMetrics(MemoryPhaseSample Startup, MemoryPhaseSample Navigation, MemoryPhaseSample Scroll);
 internal sealed record NavigationHistoryPerformanceMetrics(
     double BackLatencyMs,
     double ForwardLatencyMs,
@@ -123,12 +160,13 @@ internal sealed record HiddenViewReleaseMetrics(int SourcesBeforeHide, int Sourc
 internal sealed record PagedSongsPerformanceMetrics(
     int SourceTracks,
     int InitialMaterializedTracks,
-    int MaterializedTracksAfterNextPage)
+    int MaterializedTracksAfterNextPage,
+    int RealizedTrackContainers = 0)
 {
     public bool Passed =>
         SourceTracks > 500
         && InitialMaterializedTracks == 500
-        && MaterializedTracksAfterNextPage == 1_000;
+        && MaterializedTracksAfterNextPage == Math.Min(SourceTracks, 1_000);
 }
 internal sealed record GalleryVisualRegressionMetrics(
     int SourceCards,
@@ -141,6 +179,7 @@ internal sealed record GalleryVisualRegressionMetrics(
     int RenderedArtworkSources,
     int MappingFailures,
     int MissingArtworkSources,
+    int ContextMenuTargetsChecked,
     IReadOnlyList<string> Screenshots,
     string Status)
 {
@@ -153,7 +192,8 @@ internal sealed record GalleryVisualRegressionMetrics(
         && ExpectedArtworkSources > 0
         && ExpectedArtworkSources == RenderedArtworkSources
         && MappingFailures == 0
-        && MissingArtworkSources == 0;
+        && MissingArtworkSources == 0
+        && ContextMenuTargetsChecked == Math.Min(2, SourceCards);
 }
 internal sealed record FramePerformanceMetrics(int Samples, double AverageMs, double P50Ms, double P95Ms, double P99Ms, double MaximumMs, int Over16_67Ms, int Over33_33Ms, int Over50Ms, int GalleryCardsLoaded);
 internal sealed record ResourcePerformanceMetrics(
@@ -235,6 +275,7 @@ internal static class PerformanceBenchmarkRunner
         process.Refresh();
         var startupWorkingSet = process.WorkingSet64;
         var startupPeakWorkingSet = process.PeakWorkingSet64;
+        var startupMemory = MemoryPhaseSample.Capture(process);
         var startupArtworkSources = window.ArtworkMetrics.ActiveImageSources;
         GalleryVisualRegressionMetrics? galleryVisualRegression = null;
         if (options.GalleryCaptureDirectory is not null)
@@ -249,14 +290,17 @@ internal static class PerformanceBenchmarkRunner
         process.Refresh();
         var navigationWorkingSet = process.WorkingSet64;
         var navigationPeakWorkingSet = process.PeakWorkingSet64;
+        var navigationMemory = MemoryPhaseSample.Capture(process);
         var navigationArtworkSources = window.ArtworkMetrics.ActiveImageSources;
 
         var scroll = await window.MeasureAlbumScrollPerformanceAsync(cancellationToken);
         process.Refresh();
         var scrollWorkingSet = process.WorkingSet64;
         var scrollPeakWorkingSet = process.PeakWorkingSet64;
+        var scrollMemory = MemoryPhaseSample.Capture(process);
         var scrollArtworkSources = window.ArtworkMetrics.ActiveImageSources;
         await window.WaitForBackgroundIdleAsync(cancellationToken);
+        var artwork = window.ArtworkMetrics;
         var idleAnimations = window.CaptureActiveAnimationState();
         var compositionState = window.CaptureCompositionState();
         var idleCpu = await MeasureCpuDetailedAsync(
@@ -287,6 +331,7 @@ internal static class PerformanceBenchmarkRunner
                 playbackStatus ??= "Unavailable";
             }
         }
+        var trackNavigation = await window.MeasureTrackNavigationPerformanceAsync(cancellationToken);
 
         process.Refresh();
         var firstArtwork = window.FirstGalleryArtworkRenderedAt ?? timestamps.LibraryReadyAt;
@@ -307,7 +352,10 @@ internal static class PerformanceBenchmarkRunner
             NavigationHistory = navigationHistory,
             HiddenViewRelease = hiddenViewRelease,
             PagedSongs = pagedSongs,
+            TrackNavigation = trackNavigation,
             AlbumScroll = scroll,
+            ArtworkRequests = new ArtworkRequestPerformanceMetrics(
+                artwork.Requests, artwork.SourceProbes, artwork.DeduplicatedRequests, artwork.DroppedBeforeDecode, artwork.Decodes),
             Resources = new ResourcePerformanceMetrics(
                 startupWorkingSet,
                 navigationWorkingSet,
@@ -326,6 +374,7 @@ internal static class PerformanceBenchmarkRunner
                 startupPeakWorkingSet,
                 navigationPeakWorkingSet,
                 scrollPeakWorkingSet),
+            Allocations = new MemoryPhasePerformanceMetrics(startupMemory, navigationMemory, scrollMemory),
             Cpu = new CpuPerformanceMetrics(
                 idleCpu.Percent,
                 playbackCpu,
@@ -341,8 +390,37 @@ internal static class PerformanceBenchmarkRunner
 
         var directory = Path.GetDirectoryName(options.OutputPath);
         if (!string.IsNullOrWhiteSpace(directory)) Directory.CreateDirectory(directory);
+        if (options.LyricsCaptureDirectory is { } lyricsDirectory)
+        {
+            var path = await CreateLyricsFixtureAsync(lyricsDirectory, cancellationToken);
+            report.LyricsVisualRegression = await window.CaptureLyricsVisualRegressionAsync(
+                path, audio, lyricsDirectory, cancellationToken);
+        }
         await File.WriteAllTextAsync(options.OutputPath, JsonSerializer.Serialize(report, JsonOptions), cancellationToken);
         return report;
+    }
+
+    private static async Task<string> CreateLyricsFixtureAsync(string directory, CancellationToken cancellationToken)
+    {
+        Directory.CreateDirectory(directory);
+        var path = Path.Combine(directory, "enhanced-lrc.wav");
+        const int groups = 10_000;
+        const int interval = 20;
+        await File.WriteAllBytesAsync(path,
+            GeneratedWaveWorkload.CreatePcmWave(TimeSpan.FromMilliseconds(groups * interval + 1_000)),
+            cancellationToken);
+        var lrc = new StringBuilder();
+        for (var index = 0; index < groups; index++)
+        {
+            var start = index * interval;
+            var timestamp = Tag(start);
+            lrc.AppendLine($"[{timestamp}]<{timestamp}>Measure {index + 1} <{Tag(start + 10)}>beat");
+            lrc.AppendLine($"[{timestamp}][tr]Second line {index + 1}");
+        }
+        await File.WriteAllTextAsync(Path.ChangeExtension(path, ".lrc"), lrc.ToString(), cancellationToken);
+        return path;
+
+        static string Tag(int time) => $"{time / 60_000:00}:{time / 1000 % 60:00}.{time % 1000:000}";
     }
 
     private static async Task<FixtureIdentity> ReadFixtureAsync(string root, CancellationToken cancellationToken)
@@ -455,10 +533,9 @@ internal static class PerformanceBenchmarkRunner
         ISettingsService settings,
         CancellationToken cancellationToken)
     {
-        var workloadRoot = Path.Combine(Path.GetDirectoryName(options.OutputPath)!, "workload");
+        var workloadRoot = options.WorkloadDirectory;
         var mediaRoot = Path.Combine(workloadRoot, "scan-media");
         var dataRoot = Path.Combine(workloadRoot, "scan-data");
-        RecreateDirectory(workloadRoot);
         Directory.CreateDirectory(mediaRoot);
         var wav = GeneratedWaveWorkload.CreatePcmWave(TimeSpan.FromMilliseconds(40));
         for (var index = 0; index < options.ScanFileCount; index++)
@@ -489,7 +566,7 @@ internal static class PerformanceBenchmarkRunner
         IAudioEngine audio,
         CancellationToken cancellationToken)
     {
-        var workloadRoot = Path.Combine(Path.GetDirectoryName(options.OutputPath)!, "workload");
+        var workloadRoot = options.WorkloadDirectory;
         Directory.CreateDirectory(workloadRoot);
         var path = Path.Combine(workloadRoot, "playback-silence.wav");
         await File.WriteAllBytesAsync(path, GeneratedWaveWorkload.CreatePcmWave(TimeSpan.FromSeconds(12)), cancellationToken);
@@ -531,13 +608,9 @@ internal static class PerformanceBenchmarkRunner
         IAudioEngine audio,
         CancellationToken cancellationToken)
     {
-        var workloadRoot = Path.Combine(
-            Path.GetDirectoryName(options.OutputPath)!,
-            "workload",
-            "concurrent");
+        var workloadRoot = Path.Combine(options.WorkloadDirectory, "concurrent");
         var mediaRoot = Path.Combine(workloadRoot, "scan-media");
         var dataRoot = Path.Combine(workloadRoot, "scan-data");
-        RecreateDirectory(workloadRoot);
         Directory.CreateDirectory(mediaRoot);
         var scanWave = GeneratedWaveWorkload.CreatePcmWave(TimeSpan.FromMilliseconds(40));
         for (var index = 0; index < options.ScanFileCount; index++)
@@ -731,10 +804,29 @@ internal static class PerformanceBenchmarkRunner
             0,
             $"Unavailable: {status}");
 
-    private static void RecreateDirectory(string path)
+    internal static void ReleaseWorkload(PerformanceBenchmarkOptions options)
     {
-        if (Directory.Exists(path)) Directory.Delete(path, true);
-        Directory.CreateDirectory(path);
+        var path = Path.GetFullPath(options.WorkloadDirectory);
+        if (!string.Equals(Path.GetDirectoryName(path), Path.GetDirectoryName(options.OutputPath), StringComparison.OrdinalIgnoreCase))
+            throw new IOException($"Benchmark scratch is outside the requested output directory: {path}");
+        if (!Directory.Exists(path)) return;
+        // At process shutdown there are no active benchmark interactions. Close
+        // pooled SQLite handles before removing only this process's scratch tree.
+        Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+        var directory = new DirectoryInfo(path);
+        for (DirectoryInfo? parent = directory; parent is not null; parent = parent.Parent)
+            if ((parent.Attributes & FileAttributes.ReparsePoint) != 0)
+                throw new IOException($"Refusing redirected benchmark scratch: {parent.FullName}");
+        var pending = new Stack<DirectoryInfo>();
+        pending.Push(directory);
+        while (pending.TryPop(out var current))
+            foreach (var child in current.EnumerateFileSystemInfos())
+            {
+                if ((child.Attributes & FileAttributes.ReparsePoint) != 0)
+                    throw new IOException($"Refusing redirected benchmark scratch: {child.FullName}");
+                if (child is DirectoryInfo nested) pending.Push(nested);
+            }
+        directory.Delete(recursive: true);
     }
 
     private static double Elapsed(DateTimeOffset start, DateTimeOffset end) =>

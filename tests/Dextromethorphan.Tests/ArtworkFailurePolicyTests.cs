@@ -156,6 +156,33 @@ public sealed class ArtworkFailurePolicyTests : IDisposable
         Assert.True(service.GetRuntimeMetrics().Decodes > firstDecodes);
     }
 
+    [Fact]
+    public async Task FailureHistoryEvictsLeastRecentlyUsedAndPreservesRecentBackoff()
+    {
+        Directory.CreateDirectory(_root);
+        using var service = CreateService();
+        var token = TestContext.Current.CancellationToken;
+        var retained = Path.Combine(_root, "recent-corrupt.png");
+        await File.WriteAllTextAsync(retained, "not an image", token);
+        Assert.Null(await service.GetAsync(retained, 256, ArtworkRequestPriority.Visible, token));
+
+        string Missing(int index) => Path.Combine(_root, $"missing-{index}.png");
+        for (var i = 0; i < ArtworkImageService.FailureHistoryLimit - 1; i++)
+            Assert.Null(await service.GetAsync(Missing(i), 256, ArtworkRequestPriority.Visible, token));
+
+        var decodes = service.GetRuntimeMetrics().Decodes;
+        Assert.Null(await service.GetAsync(retained, 256, ArtworkRequestPriority.Visible, token));
+        Assert.Equal(decodes, service.GetRuntimeMetrics().Decodes);
+        var newest = Missing(ArtworkImageService.FailureHistoryLimit);
+        Assert.Null(await service.GetAsync(newest, 256, ArtworkRequestPriority.Visible, token));
+
+        Assert.Equal(ArtworkFailureKind.None, service.GetFailure(Missing(0), 256).Kind);
+        Assert.Equal(ArtworkFailureKind.Transient, service.GetFailure(newest, 256).Kind);
+        Assert.Equal(ArtworkFailureKind.Permanent, service.GetFailure(retained, 256).Kind);
+        service.InvalidatePath(retained);
+        Assert.Equal(ArtworkFailureKind.None, service.GetFailure(retained, 256).Kind);
+    }
+
     private ArtworkImageService CreateService()
     {
         var diagnostics = new DeveloperDiagnostics();

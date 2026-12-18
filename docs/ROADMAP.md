@@ -24,13 +24,13 @@ This is the master backlog for turning Dextromethorphan from a capable personal 
 - [x] BASE-009 JSON settings with migrations and atomic persistence.
 - [x] BASE-010 Themed track and queue context menus.
 - [x] BASE-011 Release script, x64/ARM64 targets, Inno Setup project, and self-contained publish support.
-- [x] BASE-012 Automated unit/integration foundation with 467 passing tests.
+- [x] BASE-012 Automated unit/integration foundation covering playback, library storage, and the Windows shell.
 
 ---
 
 ## Milestone 1 — responsiveness and performance
 
-This is the next milestone. Do not mask stalls with longer animations; remove the work causing the stalls.
+The November [performance requalification](performance/PERFORMANCE-UPGRADES-2026-11-20.md#gallery-and-memory-requalification) passed all ten release gates at 10k and 50k. The prior regressions remain documented in the [October performance review](performance/PERFORMANCE-REROUND-2026-10-30.md) and [workspace review](ENGINEERING-REVIEW-2026-11-15.md).
 
 ### Measurement and performance budgets
 
@@ -40,6 +40,10 @@ This is the next milestone. Do not mask stalls with longer animations; remove th
 - [x] **P0 PERF-004** Add an opt-in developer performance overlay showing UI-thread stalls, image queue depth, cache hit rate, working set, GC counts, and current frame time. See [Developer diagnostics](DIAGNOSTICS.md#live-performance-overlay).
 - [x] **P0 PERF-005** Define release gates: cold start under 3 seconds at 10k tracks, cached tab switch under 100 ms, no routine UI stall over 50 ms, smooth 60 Hz scrolling on the target machine, calibrated idle CPU under 6%, and memory under 300 MB at 50k tracks without full-size art preloading. See [Performance release gates](performance/RELEASE-GATES.md).
 - [x] **P1 PERF-006** Add automated performance regression runs that compare results against a stored baseline with an explicit tolerance. See [Automated performance regression testing](performance/REGRESSION-TESTING.md).
+- [x] **P0 PERF-007** Reduce Songs/collection layout and history restoration latency. Cached tabs and track history passed on both [November benchmark fixtures](performance/PERFORMANCE-UPGRADES-2026-11-20.md).
+- [x] **P0 PERF-008** Bound artwork identity I/O and cut scrolling stalls. The [November gallery tests](performance/PERFORMANCE-UPGRADES-2026-11-20.md) passed cold-thumbnail timing and artwork completeness checks.
+- [x] **P1 PERF-009** Batch structured search and watcher projections; reduce measured 50k working set below the release budget. The [four-process 50k run](performance/PERFORMANCE-UPGRADES-2026-11-20.md#gallery-and-memory-requalification) peaked at 293.6 MiB.
+- [x] **P1 PERF-010** Index the lyric playback timeline. The [20,000-line enhanced-LRC check](performance/PERFORMANCE-UPGRADES-2026-11-20.md#enhanced-lyrics-and-artwork-probes) passed playback, forward and backward lyric seeks, and partial word rendering.
 
 ### Artwork pipeline
 
@@ -93,10 +97,10 @@ This is the next milestone. Do not mask stalls with longer animations; remove th
 
 ### Milestone 1 exit criteria
 
-- [x] **P0 PERF-GATE-001** Switching among cached Albums, Artists, Genres, Songs, Folders, and Playlists is visually immediate and does not start irrelevant artwork work. See [the final performance gate report](performance/GATE-REPORT-2026-07-28.md).
-- [x] **P0 PERF-GATE-002** Rapidly scrolling an uncached album grid does not produce repeated long UI-thread stalls. See [the final performance gate report](performance/GATE-REPORT-2026-07-28.md).
+- [x] **P0 PERF-GATE-001** Cached tab switches pass at 10k and 50k. The [50k cached Genres median](performance/PERFORMANCE-UPGRADES-2026-11-20.md#gallery-and-memory-requalification) was 68.59 ms.
+- [x] **P0 PERF-GATE-002** Cold-thumbnail scrolling and artwork completeness passed on the [November build](performance/PERFORMANCE-UPGRADES-2026-11-20.md).
 - [x] **P0 PERF-GATE-003** Returning through Mouse4/Mouse5 history restores state without rebuilding the view. See [the navigation state retention result](performance/NAVIGATION-STATE-RETENTION-2026-07-28.md).
-- [x] **P0 PERF-GATE-004** Scanning and playback can run together without audio underruns or visible navigation degradation. See [the concurrent workload result](performance/CONCURRENT-WORKLOAD-2026-07-28.md).
+- [x] **P0 PERF-GATE-004** Concurrent scanning, playback, and navigation passed on the [November 10k and 50k fixtures](performance/PERFORMANCE-UPGRADES-2026-11-20.md).
 - [x] **P0 PERF-GATE-005** Performance budgets are captured in a reproducible report before and after optimization. See [the final performance gate report](performance/GATE-REPORT-2026-07-28.md).
 
 ---
@@ -173,6 +177,7 @@ This is the next milestone. Do not mask stalls with longer animations; remove th
 - [x] **P1 DSP-006** Add an oversampled true-peak limiter or clearly label the current sample-peak guard.
 - [x] **P1 DSP-007** Measure processing latency and keep timeline, lyrics, and SMTC position aligned.
 - [x] **P1 DSP-008** Add optional loudness/peak analysis jobs that are cancellable and do not degrade playback.
+- [x] **P0 DSP-009** Prepare dynamic cue decoders outside the render lock and only install before the deadline for the matching queue entry. Late/replaced cues preserve the unmodified fallback; generated PCM and WASAPI transition smoke passed. See [dynamic crossfade qualification](DYNAMIC-CROSSFADE-DEMO.md).
 
 ### Hardware qualification
 
@@ -250,7 +255,7 @@ This is the next milestone. Do not mask stalls with longer animations; remove th
 - [x] **P1 PLAY-003** Expose speed, pitch, preserve-pitch, reset, and per-track override controls.
 - [x] **P1 PLAY-004** Add Stop after current and Stop after queue controls with persistent indicators.
 - [x] **P1 PLAY-005** Add clickable 0–5 star rating, Love, and clear-rating actions in track rows and Now Playing.
-- [x] **P1 PLAY-006** Add seek hover tooltip, chapter markers, bookmark markers, and optional waveform. The optional waveform remains deferred with `VIS-002`.
+- [x] **P1 PLAY-006** Add seek hover tooltip, chapter markers, bookmark markers, and optional waveform. Chapter/bookmark hover tooltips and live `SeekStatusText` are implemented, and the opt-in cached waveform is complete under `VIS-002`.
 - [x] **P1 PLAY-007** Add queue insertion markers, multi-select, remove selected, move to top/bottom, and keyboard reordering.
 - [x] **P1 PLAY-008** Add queue history/previously played and a clear distinction between current, next, and later items.
 - [x] **P1 PLAY-009** Confirm shuffle order is stable, avoids immediate repeats, survives edits, and restores across sessions.
@@ -271,8 +276,8 @@ This is the next milestone. Do not mask stalls with longer animations; remove th
 
 ### Optional visual playback features
 
-- [x] **P2 VIS-001** Add a low-overhead FFT spectrum visualizer that can be fully disabled.
-- [ ] **P2 VIS-002** Add a cached waveform seek bar generated in the background.
+- [x] **P2 VIS-001** Add a low-overhead FFT spectrum visualizer that can be fully disabled. Demand-gated across hidden/minimized/paused/reduced-motion/DSD states without mutating saved user preference.
+- [x] **P2 VIS-002** Add a cached waveform seek bar generated in the background. Opt-in (`WaveformSeekBarEnabled`, default off) with versioned binary cache (`waveform-cache`), bounded memory/disk eviction, CUE segment bounds, and DSD/DoP exclusion.
 - [ ] **P2 VIS-003** Verify visualizers do not alter the direct audio path or cause callback underruns. Byte-for-byte pass-through coverage is complete; extended underrun qualification remains.
 
 ---
@@ -295,6 +300,8 @@ This is the next milestone. Do not mask stalls with longer animations; remove th
 ---
 
 ## Milestone 7 — UI polish, accessibility, and interaction consistency
+
+**Status (2026-12-12): open.** Shared Settings navigation, diagnostic views, `QueueInspectorView`, `NowPlayingView`, `PlaybackStateGlyph`, and `SeekFeedbackFormatter` are extracted and covered by populated windowing smoke (`artifacts/qualification/polish-20261212`) and STA accessibility tests. Mixed-DPI multi-monitor moves (`UX-008`), Narrator traversal (`A11Y-003`), and full manual accessibility qualification remain open; see the [earlier follow-up report](MILESTONE-7-STATUS-2026-09-05.md).
 
 ### Visual and interaction system
 
@@ -436,7 +443,7 @@ A build is not called consumer-ready until all of the following are true:
 
 - [ ] **GATE-001** All P0 items are complete and no known data-loss, Windows-volume, playback-blocking, or routine-crash defect remains.
 - [ ] **GATE-002** Required P1 items for the chosen release scope are complete; deferred items are explicitly documented.
-- [x] **GATE-003** Performance budgets pass on the reference 10k/50k libraries. See [the final performance gate report](performance/GATE-REPORT-2026-07-28.md).
+- [ ] **GATE-003** Performance budgets pass on the reference 10k/50k libraries on the current build. On 2026-12-12, 10k passed 8/10 gates (cold start `2125.789` ms and concurrent workload passed; scroll worst `220.314` ms / `8` frames > 50 ms failed) and 50k passed 7/10 gates (scroll worst `212.945` ms / `8` frames > 50 ms and working set `318.7` MB vs `314.6` MB failed); the [July gate report](performance/GATE-REPORT-2026-07-28.md) is historical.
 - [ ] **GATE-004** Playback and scanning soak tests pass without unbounded memory growth or audio underruns.
 - [ ] **GATE-005** Core audio paths pass the clean-machine format matrix; exclusive/DoP claims pass the available hardware matrix.
 - [ ] **GATE-006** Database upgrade, backup/restore, offline-source, crash-recovery, installer-upgrade, and uninstall flows pass.

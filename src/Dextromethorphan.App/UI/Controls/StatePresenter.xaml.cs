@@ -76,6 +76,7 @@ public partial class StatePresenter : UserControl
 
     public StatePresenter()
     {
+        StandaloneResourceFallback.Ensure(Resources);
         InitializeComponent();
         AutomationProperties.SetLiveSetting(this, AutomationLiveSetting.Polite);
         UpdateAccessibleName();

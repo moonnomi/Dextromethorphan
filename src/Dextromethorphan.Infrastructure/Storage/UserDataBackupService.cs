@@ -138,9 +138,10 @@ public sealed class UserDataBackupService(
                     cancellationToken: cancellationToken);
 
             SqliteConnection.ClearAllPools();
+            var hadDatabase = File.Exists(paths.DatabaseFile);
             var databaseTemporary = paths.DatabaseFile + ".user-restore.tmp";
             File.Copy(stagedDatabase, databaseTemporary, overwrite: true);
-            if (File.Exists(paths.DatabaseFile))
+            if (hadDatabase)
                 File.Replace(
                     databaseTemporary,
                     paths.DatabaseFile,
@@ -151,10 +152,12 @@ public sealed class UserDataBackupService(
             DeleteSidecars(paths.DatabaseFile);
             try
             {
+                // Validate the transplanted database against the application's schema before
+                // publishing preferences. SQLite quick_check alone cannot check that schema.
+                await library.InitializeAsync(cancellationToken);
                 await settings.ImportAsync(
                     stagedSettings,
                     cancellationToken);
-                await library.InitializeAsync(cancellationToken);
             }
             catch
             {
@@ -163,6 +166,16 @@ public sealed class UserDataBackupService(
                         paths,
                         preRestoreBackup,
                         CancellationToken.None);
+                else
+                {
+                    // There may have been no database to back up, or just an empty file.
+                    SqliteConnection.ClearAllPools();
+                    DeleteSidecars(paths.DatabaseFile);
+                    if (hadDatabase)
+                        File.Move(paths.DatabaseFile + ".before-user-restore", paths.DatabaseFile, overwrite: true);
+                    else
+                        File.Delete(paths.DatabaseFile);
+                }
                 throw;
             }
         }

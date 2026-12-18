@@ -4,14 +4,50 @@
              xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
              xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
              xmlns:ui="clr-namespace:Dextromethorphan.App.UI"
+             xmlns:views="clr-namespace:Dextromethorphan.App.UI.Views"
              mc:Ignorable="d"
              d:DesignHeight="420"
              d:DesignWidth="900"
              KeyboardNavigation.TabNavigation="Continue">
-    <ListBox x:Name="TrackList"
+    <UserControl.Resources>
+        <Style x:Key="ColumnCaption" TargetType="TextBlock">
+            <Setter Property="FontSize" Value="11"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+            <Setter Property="Foreground" Value="{DynamicResource TextMutedBrush}"/>
+            <Setter Property="Margin" Value="8,0,10,0"/>
+            <Setter Property="VerticalAlignment" Value="Center"/>
+            <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
+        </Style>
+    </UserControl.Resources>
+    <Grid>
+        <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+        <!-- Labels share the row layout, even across horizontal scroll, user widths, and reordering. -->
+        <Border BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0,0,0,1"
+                Margin="0,0,0,3" Background="{DynamicResource SurfaceBrush}">
+            <Canvas x:Name="HeaderViewport" ClipToBounds="True" Height="32"
+                    ToolTip="Column order, widths and visibility are available in the track context menu.">
+                <Grid x:Name="ColumnHeaderGrid" Height="32" Canvas.Left="6"
+                      Width="{Binding RowContentWidth, RelativeSource={RelativeSource AncestorType=views:TrackListView}}"
+                      ClipToBounds="True">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition/><ColumnDefinition/><ColumnDefinition/><ColumnDefinition/><ColumnDefinition/>
+                        <ColumnDefinition/><ColumnDefinition/><ColumnDefinition/><ColumnDefinition/><ColumnDefinition/>
+                    </Grid.ColumnDefinitions>
+                    <TextBlock Grid.Column="0" Tag="Track" Text="#" Style="{StaticResource ColumnCaption}" HorizontalAlignment="Center" Margin="0" AutomationProperties.Name="Track number"/>
+                    <TextBlock Grid.Column="1" Tag="Title" Text="Title" Style="{StaticResource ColumnCaption}" Margin="10,0,12,0"/>
+                    <TextBlock Grid.Column="2" Tag="Artist" Text="Artist" Style="{StaticResource ColumnCaption}"/>
+                    <TextBlock Grid.Column="3" Tag="Album" Text="Album" Style="{StaticResource ColumnCaption}"/>
+                    <TextBlock Grid.Column="4" Tag="Quality" Text="Audio quality" Style="{StaticResource ColumnCaption}"/>
+                    <TextBlock Grid.Column="5" Tag="Rating" Text="Rating" Style="{StaticResource ColumnCaption}" HorizontalAlignment="Center" Margin="0"/>
+                    <TextBlock Grid.Column="6" Tag="Duration" Text="Time" Style="{StaticResource ColumnCaption}" HorizontalAlignment="Right" Margin="0,0,12,0"/>
+                    <TextBlock Grid.Column="7" Tag="Year" Text="Year" Style="{StaticResource ColumnCaption}" HorizontalAlignment="Center" Margin="0"/>
+                    <TextBlock Grid.Column="8" Tag="Codec" Text="Codec" Style="{StaticResource ColumnCaption}"/>
+                    <TextBlock Grid.Column="9" Tag="Source" Text="File location" Style="{StaticResource ColumnCaption}"/>
+                </Grid>
+            </Canvas>
+        </Border>
+    <ListBox x:Name="TrackList" ui:ScrollTail.Inset="{x:Static ui:ScrollTail.TransportInset}" Grid.Row="1" Padding="0"
              Style="{StaticResource TrackListStyle}"
-             ItemsSource="{Binding BrowseTracks}"
-             SelectedItem="{Binding SelectedTrack}"
              SelectionMode="Extended"
              SelectionChanged="TrackList_SelectionChanged"
              MouseDoubleClick="TrackList_MouseDoubleClick"
@@ -24,6 +60,7 @@
              Drop="TrackList_Drop"
               Loaded="TrackList_Loaded"
               ScrollViewer.HorizontalScrollBarVisibility="Auto"
+              ScrollViewer.CanContentScroll="True"
               ScrollViewer.PanningMode="VerticalOnly"
               ScrollViewer.ScrollChanged="TrackList_ScrollChanged"
              AutomationProperties.Name="Track library"
@@ -114,6 +151,7 @@
         <ListBox.ItemTemplate>
             <DataTemplate>
                 <Grid x:Name="TrackRow"
+                      Width="{Binding RowContentWidth, RelativeSource={RelativeSource AncestorType=views:TrackListView}}"
                       Height="{Binding DataContext.TrackRowHeight, RelativeSource={RelativeSource AncestorType=Window}}"
                       Margin="6,0"
                       ClipToBounds="True"
@@ -132,12 +170,27 @@
                         <ColumnDefinition Width="82"/>
                         <ColumnDefinition Width="1.35*"/>
                     </Grid.ColumnDefinitions>
-                    <TextBlock Tag="Track"
-                               Text="{Binding DiscTrackText}"
-                               Foreground="{DynamicResource TextMutedBrush}"
-                               FontSize="11"
-                               HorizontalAlignment="Center"
-                               VerticalAlignment="Center"/>
+                    <Grid Tag="Track" HorizontalAlignment="Center" VerticalAlignment="Center">
+                        <TextBlock Text="{Binding DiscTrackText}" Typography.NumeralAlignment="Tabular"
+                                   Foreground="{DynamicResource TextMutedBrush}"
+                                   FontSize="11"
+                                   HorizontalAlignment="Center"
+                                   VerticalAlignment="Center"
+                                   Visibility="{Binding ElementName=RowPlaybackGlyph, Path=State, Converter={StaticResource InactiveGlyphVisibility}}"/>
+                        <ui:PlaybackStateGlyph x:Name="RowPlaybackGlyph"
+                                               HorizontalAlignment="Center"
+                                               VerticalAlignment="Center"
+                                               AnimationsEnabled="{Binding DataContext.AnimationsEnabled, RelativeSource={RelativeSource AncestorType=Window}}">
+                            <ui:PlaybackStateGlyph.State>
+                                <MultiBinding Converter="{StaticResource PlaybackGlyphState}">
+                                    <Binding Path="Path"/>
+                                    <Binding Path="DataContext.CurrentTrack.Path" RelativeSource="{RelativeSource AncestorType=Window}"/>
+                                    <Binding Path="DataContext.IsPlaybackPlaying" RelativeSource="{RelativeSource AncestorType=Window}"/>
+                                    <Binding Path="DataContext.IsPlaybackPaused" RelativeSource="{RelativeSource AncestorType=Window}"/>
+                                </MultiBinding>
+                            </ui:PlaybackStateGlyph.State>
+                        </ui:PlaybackStateGlyph>
+                    </Grid>
                     <ui:HighlightTextBlock Grid.Column="1"
                                            Tag="Title"
                                            SourceText="{Binding Title}"
@@ -148,16 +201,16 @@
                                            TextTrimming="CharacterEllipsis"/>
                     <ui:HighlightTextBlock Grid.Column="2"
                                            Tag="Artist"
-                                           SourceText="{Binding Artist}"
+                                           SourceText="{Binding DisplayArtist}"
                                            Query="{Binding DataContext.SearchText, RelativeSource={RelativeSource AncestorType=Window}}"
                                            Margin="8,0,12,0"
                                            Foreground="{DynamicResource TextMutedBrush}"
-                                           FontSize="11"
+                                           FontSize="12"
                                            VerticalAlignment="Center"
                                            TextTrimming="CharacterEllipsis"/>
                     <TextBlock Grid.Column="3"
                                Tag="Album"
-                               Text="{Binding Album}"
+                               Text="{Binding DisplayAlbum}"
                                Margin="8,0,12,0"
                                Foreground="{DynamicResource TextBrush}"
                                FontSize="12"
@@ -168,7 +221,7 @@
                                Text="{Binding QualityText}"
                                ToolTip="{Binding ReplayGainText}"
                                Foreground="{DynamicResource TextMutedBrush}"
-                               FontSize="10"
+                               FontSize="11"
                                Margin="8,0,12,0"
                                TextTrimming="CharacterEllipsis"
                                VerticalAlignment="Center"/>
@@ -188,7 +241,7 @@
                     </StackPanel>
                     <TextBlock Grid.Column="6"
                                Tag="Duration"
-                               Text="{Binding DurationText}"
+                               Text="{Binding DurationText}" Typography.NumeralAlignment="Tabular"
                                Foreground="{DynamicResource TextMutedBrush}"
                                FontSize="11"
                                HorizontalAlignment="Right"
@@ -196,7 +249,7 @@
                                Margin="0,0,12,0"/>
                     <TextBlock Grid.Column="7"
                                Tag="Year"
-                               Text="{Binding Year}"
+                               Text="{Binding YearText}" Typography.NumeralAlignment="Tabular"
                                Foreground="{DynamicResource TextMutedBrush}"
                                FontSize="11"
                                HorizontalAlignment="Center"
@@ -205,7 +258,7 @@
                                Tag="Codec"
                                Text="{Binding Codec}"
                                Foreground="{DynamicResource TextMutedBrush}"
-                               FontSize="10"
+                               FontSize="11"
                                Margin="8,0"
                                TextTrimming="CharacterEllipsis"
                                VerticalAlignment="Center"/>
@@ -214,7 +267,7 @@
                                Text="{Binding Path}"
                                ToolTip="{Binding Path}"
                                Foreground="{DynamicResource TextMutedBrush}"
-                               FontSize="10"
+                               FontSize="11"
                                Margin="8,0,12,0"
                                TextTrimming="CharacterEllipsis"
                                VerticalAlignment="Center"/>
@@ -222,4 +275,5 @@
             </DataTemplate>
         </ListBox.ItemTemplate>
     </ListBox>
+    </Grid>
 </UserControl>

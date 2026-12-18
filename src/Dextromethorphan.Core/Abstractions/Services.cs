@@ -1,3 +1,4 @@
+using Dextromethorphan.Core.Library;
 using Dextromethorphan.Core.Models;
 
 namespace Dextromethorphan.Core.Abstractions;
@@ -38,10 +39,18 @@ public interface ILibraryRepository
 {
     Task InitializeAsync(CancellationToken cancellationToken = default);
     Task<Track?> GetByPathAsync(string path, CancellationToken cancellationToken = default);
+    Task<IReadOnlyDictionary<string, Track>> GetByPathsAsync(IReadOnlyCollection<string> paths, CancellationToken cancellationToken = default);
     Task<IReadOnlyDictionary<string, LibraryFileStamp>> GetFileIndexAsync(CancellationToken cancellationToken = default);
     Task UpsertAsync(Track track, CancellationToken cancellationToken = default);
     Task UpsertBatchAsync(IReadOnlyCollection<Track> tracks, CancellationToken cancellationToken = default);
     Task ReconcileCueSheetAsync(string cueSheetPath, IReadOnlyCollection<Track> tracks, CancellationToken cancellationToken = default);
+    async Task<IReadOnlyList<string>> GetActiveCueMediaPathsAsync(string cueSheetPath, CancellationToken cancellationToken = default) =>
+        (await GetAllAsync(cancellationToken))
+            .Where(track => !track.IsMissing && track.MediaPath is not null
+                && string.Equals(track.CueSheetPath, cueSheetPath, StringComparison.OrdinalIgnoreCase))
+            .Select(track => track.MediaPath!)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToArray();
     Task RemoveMissingAsync(IReadOnlyCollection<string> roots, CancellationToken cancellationToken = default);
     Task MarkMissingAsync(IReadOnlyCollection<string> paths, CancellationToken cancellationToken = default);
     Task RelinkAsync(string previousPath, Track replacement, CancellationToken cancellationToken = default);
@@ -51,6 +60,7 @@ public interface ILibraryRepository
     Task<long> CountUnderRootAsync(string root, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<Track>> GetAllAsync(CancellationToken cancellationToken = default);
     Task<IReadOnlyList<Track>> SearchAsync(string query, int limit = 250, CancellationToken cancellationToken = default);
+    Task<IReadOnlyList<Track>> SearchStructuredAsync(LibrarySearchQuery query, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<Track>> GetRecentlyAddedAsync(int limit = 100, CancellationToken cancellationToken = default);
     Task<LibraryStats> GetStatsAsync(CancellationToken cancellationToken = default);
     Task SetRatingAsync(long trackId, int rating, bool loved, CancellationToken cancellationToken = default);
@@ -61,6 +71,10 @@ public interface ILibraryRepository
     Task<PlaybackBookmark> CreateBookmarkAsync(long trackId, string name, TimeSpan position, CancellationToken cancellationToken = default);
     Task RenameBookmarkAsync(long bookmarkId, string name, CancellationToken cancellationToken = default);
     Task DeleteBookmarkAsync(long bookmarkId, CancellationToken cancellationToken = default);
+    Task<StoredTrackLyrics?> GetLyricsAsync(string path, CancellationToken cancellationToken = default) =>
+        Task.FromResult<StoredTrackLyrics?>(null);
+    Task UpdateTrackLyricsAsync(string path, string lyrics, LyricsOrigin source, CancellationToken cancellationToken = default) =>
+        Task.CompletedTask;
 }
 
 public interface IPlaylistRepository
@@ -79,6 +93,7 @@ public interface IPlaylistRepository
     Task AddTracksAsync(long playlistId, IReadOnlyList<long> trackIds, CancellationToken cancellationToken = default);
     Task MoveTracksAsync(long playlistId, IReadOnlyList<long> trackIds, int destinationIndex, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<Track>> GetTracksAsync(long playlistId, CancellationToken cancellationToken = default);
+    Task<IReadOnlyList<long>> GetTrackIdsAsync(Playlist playlist, CancellationToken cancellationToken = default);
 }
 
 public interface IPlaylistInterchangeService
@@ -102,6 +117,8 @@ public interface IPlaylistBackupService
 public interface ITrackMetadataReader
 {
     Task<Track> ReadAsync(string path, CancellationToken cancellationToken = default);
+    Task<string?> ReadEmbeddedLyricsAsync(string path, CancellationToken cancellationToken = default) =>
+        Task.FromResult<string?>(null);
 }
 
 public interface IMetadataEditService
@@ -153,7 +170,7 @@ public interface ILibraryScanner : IAsyncDisposable
     void Pause();
     void Resume();
     void Cancel();
-    void StartWatching(IEnumerable<string> roots);
+    void StartWatching(IEnumerable<string> roots, IEnumerable<string>? excluded = null);
     void StopWatching();
 }
 
@@ -172,6 +189,8 @@ public interface IAudioEngine : IAsyncDisposable
     Task PlayAsync(CancellationToken cancellationToken = default);
     Task PauseAsync(CancellationToken cancellationToken = default);
     Task StopAsync(CancellationToken cancellationToken = default);
+    // Unlike Stop, discard the loaded occurrence and its staged successor.
+    Task UnloadAsync(CancellationToken cancellationToken = default) => StopAsync(cancellationToken);
     Task SeekAsync(TimeSpan position, CancellationToken cancellationToken = default);
     Task SetVolumeAsync(double volume, CancellationToken cancellationToken = default);
     Task SetPlaybackOptionsAsync(AudioPlaybackOptions options, CancellationToken cancellationToken = default);
@@ -181,20 +200,62 @@ public interface IAudioEngine : IAsyncDisposable
         AudioVisualizationSnapshot.Empty(bandCount);
 }
 
+public enum QueueChangeKind
+{
+    Advance,
+    Previous,
+    Select,
+    Insert,
+    Remove,
+    Move,
+    Replace,
+    Clear,
+    ShuffleChanged,
+    RepeatChanged,
+    TrackUpdated,
+    UndoRedo,
+    Restore
+}
+
+public sealed class QueueChangedEventArgs(
+    QueueChangeKind kind,
+    Guid? previousCurrentId = null,
+    Guid? currentId = null,
+    IReadOnlyCollection<Guid>? affectedIds = null) : EventArgs
+{
+    public QueueChangeKind Kind { get; } = kind;
+    public Guid? PreviousCurrentId { get; } = previousCurrentId;
+    public Guid? CurrentId { get; } = currentId;
+    public IReadOnlyCollection<Guid> AffectedIds { get; } = affectedIds ?? [];
+}
+
 public interface IPlaybackQueue
 {
     IReadOnlyList<QueueEntry> Items { get; }
     IReadOnlyList<QueueEntry> PlaybackOrder { get; }
     IReadOnlyList<QueueEntry> TimelineOrder { get; }
     int CurrentIndex { get; }
+    Guid? CurrentEntryId { get; }
+    QueueEntry? CurrentEntry { get; }
+    int PlaybackCount { get; }
+    int UpcomingCount { get; }
+    bool HasNext { get; }
+    bool HasPrevious { get; }
     RepeatMode RepeatMode { get; set; }
     bool Shuffle { get; set; }
     IReadOnlyList<string> ShuffleUpcomingPaths { get; }
     event EventHandler? Changed;
+    event EventHandler<QueueChangedEventArgs>? QueueChanged;
+    QueueEntry? PeekNextEntry();
+    QueueEntry? PeekSuccessor(bool manual = false);
+    QueueEntry? GetEntry(Guid id);
+    int IndexOf(Guid id);
     void Replace(IEnumerable<Track> tracks, int startIndex = 0);
     void Add(IEnumerable<Track> tracks);
     void InsertAtPlaybackIndex(IEnumerable<Track> tracks, int playbackIndex);
     void PlayNext(IEnumerable<Track> tracks);
+    int ScheduleTracksNext(IEnumerable<Track> tracks);
+    void MoveToPlayNext(Guid id);
     void Move(int fromIndex, int toIndex);
     void MoveMany(IReadOnlyCollection<Guid> ids, int toIndex);
     void MoveInPlaybackOrder(IReadOnlyCollection<Guid> ids, int toIndex);
@@ -203,11 +264,16 @@ public interface IPlaybackQueue
     void MoveToTop(IReadOnlyCollection<Guid> ids);
     void MoveToBottom(IReadOnlyCollection<Guid> ids);
     void ReplaceTrack(string path, Track replacement);
+    // Returning null leaves an entry alone. Content edits keep the playback order and cursor.
+    // Durable file/tag/feedback edits outlive structural queue undo. Decoder-only enrichment need not.
+    void UpdateMatchingTracks(Func<Track, Track?> update, bool includeHistory = true);
     Track? Current { get; }
     Track? Select(Guid id);
-    Track? Advance();
+    Track? Advance(bool manual = false);
     Track? Previous();
     void RestoreShuffleUpcoming(IEnumerable<string> paths);
+    IReadOnlyList<int> ShuffleUpcomingIndices { get; }
+    void RestoreShuffleUpcomingIndices(IEnumerable<int> indices);
     bool Undo();
     bool Redo();
 }
@@ -239,4 +305,18 @@ public interface ISystemMediaTransportService : IDisposable
     string? Error { get; }
     void Attach(nint windowHandle);
     void Update(PlaybackSnapshot snapshot, bool hasPrevious, bool hasNext);
+}
+
+public sealed record WaveformPeaks(
+    float[] Peaks,
+    int BarCount,
+    string CacheKey);
+
+public interface IWaveformService : IDisposable
+{
+    Task<WaveformPeaks?> GetWaveformAsync(
+        Track track,
+        int barCount,
+        CancellationToken cancellationToken = default);
+    void InvalidateCache();
 }

@@ -23,8 +23,9 @@ public partial class SettingsWindow : Window
     [
         new("Output device", "WASAPI endpoint, mode, format, buffer, DSD, and recovery", "Audio"),
         new("Bit-perfect playback", "Exclusive mode, direct path, and reported endpoint formats", "Audio"),
-        new("Resume playback", "Startup session and per-track bookmark behavior", "Playback"),
-        new("Crossfade and fades", "Gapless, crossfade, fade-in, and fade-out", "Playback"),
+        new("Resume playback", "Restore the current song and position when reopening the app", "Playback"),
+        new("Crossfade and fades", "Smart Fade, Dynamic crossfade, fixed, gapless, fade-in, and fade-out", "Playback"),
+        new("Discord Rich Presence", "Share listening activity, public album covers, synced lyrics, update delay, and the GitHub button", "Playback"),
         new("ReplayGain", "Track or album normalization, preamp, and clipping guard", "Playback"),
         new("Speed and pitch", "Tempo, pitch preservation, seek, and volume steps", "Playback"),
         new("Music sources", "Local, mounted, network, SMB, watchers, and exclusions", "Library"),
@@ -35,6 +36,7 @@ public partial class SettingsWindow : Window
         new("Lyrics display", "Mode, alignment, typography, blur, and karaoke", "Lyrics"),
         new("Online lyrics", "Manual LRCLIB lookup and local cache", "Lyrics"),
         new("Theme and accent", "Dark, Light, AMOLED, accent color, and contrast", "Appearance"),
+        new("Liquid glass", "Navigation and playback glass, refraction strength, tint density, transparency", "Appearance"),
         new("Font and opacity", "Interface font, size, and surface opacity", "Appearance"),
         new("Queue and fullscreen", "Panel width, visualizer, animations, and navigation", "Appearance"),
         new("Per-view settings", "Sort, density, cover size, quick filter, and columns", "Views"),
@@ -44,7 +46,12 @@ public partial class SettingsWindow : Window
         new("Version and privacy", "Build, runtime, local paths, licenses, and project link", "About")
     ];
 
-    public SettingsWindow() => InitializeComponent();
+    public SettingsWindow()
+    {
+        InitializeComponent();
+        if (Application.Current is { } application)
+            ThemeManager.ApplyCurrentToWindow(application, this);
+    }
 
     protected override void OnSourceInitialized(EventArgs e)
     {
@@ -133,6 +140,37 @@ public partial class SettingsWindow : Window
             SettingsSearchBox.Focus();
             SettingsSearchBox.SelectAll();
             e.Handled = true;
+            return;
+        }
+        // Popup content has a separate presentation source. Normal directional
+        // navigation from an editable TextBox cannot reach its suggestions.
+        if (!ReferenceEquals(e.OriginalSource, SettingsSearchBox)
+            || Keyboard.Modifiers != ModifierKeys.None) return;
+        if (!SettingsSearchPopup.IsOpen)
+        {
+            // Escape or clicking outside dismisses suggestions, not the query.
+            // Down lets a keyboard user reopen them without retyping.
+            if (e.Key != Key.Down || SettingsSearchResults.Items.Count == 0) return;
+            SettingsSearchPopup.IsOpen = true;
+        }
+        if (e.Key == Key.Escape)
+        {
+            SettingsSearchPopup.IsOpen = false;
+            e.Handled = true;
+        }
+        else if (e.Key is Key.Down or Key.Enter && SettingsSearchResults.Items.Count > 0)
+        {
+            SettingsSearchResults.SelectedIndex = 0;
+            if (e.Key == Key.Enter)
+                SettingsSearchResult_Click(SettingsSearchResults, e);
+            else
+            {
+                SettingsSearchResults.ScrollIntoView(SettingsSearchResults.SelectedItem);
+                SettingsSearchResults.UpdateLayout();
+                if (SettingsSearchResults.ItemContainerGenerator.ContainerFromIndex(0) is ListBoxItem item)
+                    item.Focus();
+            }
+            e.Handled = true;
         }
     }
 
@@ -142,6 +180,7 @@ public partial class SettingsWindow : Window
         var query = SettingsSearchBox.Text.Trim();
         if (query.Length < 2)
         {
+            SettingsSearchResults.ItemsSource = null;
             SettingsSearchPopup.IsOpen = false;
             return;
         }
@@ -155,6 +194,21 @@ public partial class SettingsWindow : Window
         SettingsSearchPopup.IsOpen = results.Length > 0;
     }
 
+    private void SettingsSearchResults_PreviewKeyDown(object sender, KeyEventArgs e)
+    {
+        if (Keyboard.Modifiers != ModifierKeys.None) return;
+        if (e.Key == Key.Escape)
+        {
+            SettingsSearchPopup.IsOpen = false;
+            SettingsSearchBox.Focus();
+            e.Handled = true;
+            return;
+        }
+        if (e.Key != Key.Enter) return;
+        SettingsSearchResult_Click(SettingsSearchResults, e);
+        e.Handled = true;
+    }
+
     private void SettingsSearchResult_Click(object sender, RoutedEventArgs e)
     {
         var result = sender switch
@@ -163,15 +217,26 @@ public partial class SettingsWindow : Window
             _ => SettingsSearchResults.SelectedItem as SettingsSearchEntry
         };
         if (result is null) return;
-        var tab = SettingsTabs.Items.OfType<TabItem>().FirstOrDefault(item =>
-            string.Equals(item.Header?.ToString(), result.TabHeader, StringComparison.Ordinal));
-        if (tab is not null)
-        {
-            SettingsTabs.SelectedItem = tab;
-            tab.Focus();
-        }
         SettingsSearchPopup.IsOpen = false;
+        SelectSettingsTab(result.TabHeader);
     }
+
+    internal bool SelectSettingsTab(string tabHeader)
+    {
+        var tab = SettingsTabs.Items.OfType<TabItem>().FirstOrDefault(item =>
+            string.Equals(StripAccessKey(item.Header?.ToString()), tabHeader, StringComparison.OrdinalIgnoreCase));
+        if (tab is null) return false;
+        SettingsTabs.SelectedItem = tab;
+        tab.Focus();
+        return true;
+    }
+
+    internal static string StripAccessKey(string? header) =>
+        string.IsNullOrEmpty(header)
+            ? string.Empty
+            : header.Replace("__", "\0", StringComparison.Ordinal)
+                .Replace("_", string.Empty, StringComparison.Ordinal)
+                .Replace("\0", "_", StringComparison.Ordinal);
 
     private async void CheckDecoders_Click(
         object sender,
@@ -239,6 +304,11 @@ public partial class SettingsWindow : Window
     {
         if (DataContext is MainViewModel viewModel)
             viewModel.SettingsWorkspace.RevertMetadata();
+    }
+
+    private void ResetGlass_Click(object sender, RoutedEventArgs e)
+    {
+        if (DataContext is MainViewModel viewModel) viewModel.SettingsWorkspace.ResetGlass();
     }
 
     private void AccentSwatch_Click(object sender, RoutedEventArgs e)
@@ -597,14 +667,7 @@ public partial class SettingsWindow : Window
 
     private static T? FindAncestor<T>(DependencyObject? current)
         where T : DependencyObject
-    {
-        while (current is not null)
-        {
-            if (current is T match) return match;
-            current = VisualTreeHelper.GetParent(current);
-        }
-        return null;
-    }
+        => DependencyObjectTree.FindAncestor<T>(current);
 
     private async Task RunAsync(Func<Task> operation, string? successMessage = null)
     {

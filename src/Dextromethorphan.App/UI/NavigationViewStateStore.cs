@@ -22,6 +22,13 @@ internal sealed class NavigationViewStateStore
             DateTimeOffset.UtcNow);
     }
 
+    // Stored entries are immutable. A duplicate starts at the same anchors, but neither
+    // dictionary is shared when the user subsequently scrolls or trims the other tab.
+    public void CopyFrom(NavigationViewStateStore source)
+    {
+        foreach (var pair in source._states) _states[pair.Key] = pair.Value;
+    }
+
     public NavigationViewState Get(string key) =>
         !string.IsNullOrWhiteSpace(key)
         && _states.TryGetValue(key, out var stored)

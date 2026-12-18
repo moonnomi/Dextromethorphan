@@ -18,6 +18,7 @@
     <Resource Include="Assets\Brand\dextromethorphan-128.png" />
     <Resource Include="Assets\Brand\dextromethorphan-256.png" />
     <Resource Include="Assets\Brand\dextromethorphan.ico" />
+    <Resource Include="UI\TransportOptics.ps" />
     <Content Include="..\..\docs\THIRD-PARTY-NOTICES.md">
       <Link>licenses\THIRD-PARTY-NOTICES.md</Link>
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
@@ -28,11 +29,15 @@
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
       <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
     </Content>
+    <None Include="..\Dextromethorphan.Infrastructure\runtimes\win-x64\native\dextromethorphan_dst.dll"
+          Link="dextromethorphan_dst.dll"
+          Condition="('$(RuntimeIdentifier)' == '' and '$(Platform)' != 'ARM64') or '$(RuntimeIdentifier)' == 'win-x64'"
+          CopyToOutputDirectory="Never"
+          CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="../Dextromethorphan.Core/Dextromethorphan.Core.csproj" />
     <ProjectReference Include="../Dextromethorphan.Infrastructure/Dextromethorphan.Infrastructure.csproj" />
     <PackageReference Include="Microsoft.Extensions.DependencyInjection" />
-    <PackageReference Include="Microsoft.Extensions.Hosting" />
   </ItemGroup>
 </Project>

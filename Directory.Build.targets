@@ -1,0 +1,6 @@
+<Project>
+  <PropertyGroup>
+    <TreatWarningsAsErrors Condition="'$(ContinuousIntegrationBuild)' == 'true' and '$(IsTestProject)' != 'true'">true</TreatWarningsAsErrors>
+    <WarningsAsErrors Condition="'$(ContinuousIntegrationBuild)' == 'true'">$(WarningsAsErrors);Nullable</WarningsAsErrors>
+  </PropertyGroup>
+</Project>

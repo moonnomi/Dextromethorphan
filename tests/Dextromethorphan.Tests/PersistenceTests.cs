@@ -49,7 +49,7 @@ public sealed class PersistenceTests : IDisposable
         Assert.True(reloaded.Current.PlaybackSession.Shuffle);
         Assert.Equal(RepeatMode.All, reloaded.Current.PlaybackSession.RepeatMode);
         Assert.Equal("Songs", reloaded.Current.PlaybackSession.LastView);
-        Assert.Equal(2, reloaded.Current.PlaybackSession.ShuffleUpcomingPaths.Count);
+        Assert.Equal(2, reloaded.Current.PlaybackSession.ShuffleUpcomingPaths!.Count);
         Assert.Single(reloaded.Current.PlaybackSession.QueueHistoryPaths);
         Assert.True(reloaded.Current.StopAfterQueue);
         var trackOverride = Assert.Single(reloaded.Current.TrackPlaybackOverrides).Value;
@@ -126,7 +126,7 @@ public sealed class PersistenceTests : IDisposable
                 QueuePaths = [Path.Combine(offline, "missing.flac")],
                 CurrentIndex = 900,
                 PositionSeconds = double.NaN,
-                LastView = "Missing"
+                LastView = "UnsupportedView"
             }
         };
 
@@ -216,6 +216,94 @@ public sealed class PersistenceTests : IDisposable
         JsonSettingsService.Normalize(settings);
 
         Assert.Equal(2, settings.LibrarySources.Count);
+    }
+
+    [Theory]
+    [InlineData("Albums", "Albums")]
+    [InlineData("Artists", "Artists")]
+    [InlineData("Genres", "Genres")]
+    [InlineData("Songs", "Songs")]
+    [InlineData("Folders", "Folders")]
+    [InlineData("Playlists", "Playlists")]
+    [InlineData("Favorites", "Favorites")]
+    [InlineData("Missing", "Missing")]
+    [InlineData("Recently Added", "Recently Added")]
+    [InlineData("Recently Played", "Recently Played")]
+    [InlineData("Most Played", "Most Played")]
+    [InlineData("Never Played", "Never Played")]
+    [InlineData("History", "History")]
+    [InlineData("Now Playing", "Now Playing")]
+    [InlineData("  recently added  ", "Recently Added")]
+    [InlineData("UnsupportedView", "Albums")]
+    [InlineData("", "Albums")]
+    public void NormalizePreservesAllSupportedLastViews(string input, string expected)
+    {
+        var settings = new AppSettings
+        {
+            PlaybackSession = new() { LastView = input }
+        };
+
+        JsonSettingsService.Normalize(settings);
+
+        Assert.Equal(expected, settings.PlaybackSession.LastView);
+    }
+
+    [Fact]
+    public void LibrarySourcesAndFoldersCanonicalizeTrailingSlashesWithoutDuplication()
+    {
+        var folder = Path.GetFullPath(Path.Combine(_root, "music"));
+        var second = Path.GetFullPath(Path.Combine(_root, "lossless"));
+        var settings = new AppSettings
+        {
+            LibrarySources =
+            [
+                new() { Path = folder + Path.DirectorySeparatorChar, Enabled = true, WatchEnabled = false },
+                new() { Path = second, Enabled = true, WatchEnabled = true },
+                new() { Path = "relative-source", Enabled = true, WatchEnabled = true }
+            ],
+            LibraryFolders =
+            [
+                folder,
+                folder + Path.AltDirectorySeparatorChar,
+                second + Path.DirectorySeparatorChar
+            ]
+        };
+
+        JsonSettingsService.Normalize(settings);
+
+        Assert.Equal(2, settings.LibrarySources.Count);
+        Assert.Equal(folder, settings.LibrarySources[0].Path);
+        Assert.False(settings.LibrarySources[0].WatchEnabled);
+        Assert.Equal(second, settings.LibrarySources[1].Path);
+        Assert.Equal([folder, second], settings.LibraryFolders);
+    }
+
+    [Fact]
+    public void LibrarySourcesCanonicalizationPreservesDriveAndUncRoots()
+    {
+        var settings = new AppSettings
+        {
+            LibrarySources =
+            [
+                new() { Path = @"C:/", Enabled = true, WatchEnabled = false },
+                new() { Path = @"\\server\share\", Enabled = true, WatchEnabled = false },
+                new() { Path = @"\\server\share\Music/", Enabled = true, WatchEnabled = true }
+            ],
+            LibraryFolders =
+            [
+                @"C:\",
+                @"\\server\share",
+                @"\\server\share\Music"
+            ]
+        };
+
+        JsonSettingsService.Normalize(settings);
+
+        Assert.Equal(3, settings.LibrarySources.Count);
+        Assert.Equal(@"C:\", settings.LibrarySources[0].Path);
+        Assert.Equal(@"\\server\share", settings.LibrarySources[1].Path);
+        Assert.Equal(@"\\server\share\Music", settings.LibrarySources[2].Path);
+        Assert.Equal([@"C:\", @"\\server\share", @"\\server\share\Music"], settings.LibraryFolders);
     }
 
     [Fact]
@@ -346,8 +434,10 @@ public sealed class PersistenceTests : IDisposable
         Assert.Equal(validFolder, selected);
     }
 
-    [Fact]
-    public async Task ScannerUpdatesExternalArtworkWithoutReparsingUnchangedMedia()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ScannerUpdatesExternalArtworkWithoutReparsingUnchangedMedia(bool coverBecameUnreadable)
     {
         var cancellationToken = TestContext.Current.CancellationToken;
         var mediaRoot = Path.Combine(_root, "music");
@@ -370,8 +460,12 @@ public sealed class PersistenceTests : IDisposable
             paths);
 
         await scanner.ScanAsync([mediaRoot], cancellationToken: cancellationToken);
-        Assert.Equal(coverPng, (await repository.GetByPathAsync(media, cancellationToken))?.ArtworkPath);
+        var indexed = Assert.IsType<Track>(await repository.GetByPathAsync(media, cancellationToken));
+        Assert.Equal(coverPng, indexed.ArtworkPath);
         Assert.Equal(1, reader.Reads);
+        // A library-only metadata edit is not present in the audio file's tags.
+        var edited = indexed with { Title = "My corrected title", Comment = "My listening note" };
+        await repository.UpsertAsync(edited, cancellationToken);
 
         await File.WriteAllBytesAsync(coverJpeg, ValidPng(), cancellationToken);
         await scanner.ScanAsync([mediaRoot], cancellationToken: cancellationToken);
@@ -384,11 +478,20 @@ public sealed class PersistenceTests : IDisposable
         Assert.Equal(coverPng, (await repository.GetByPathAsync(media, cancellationToken))?.ArtworkPath);
         Assert.Equal(1, reader.Reads);
 
-        File.Delete(coverPng);
+        if (coverBecameUnreadable)
+            await File.WriteAllTextAsync(coverPng, "not an image anymore", cancellationToken);
+        else
+            File.Delete(coverPng);
         await scanner.ScanAsync([mediaRoot], cancellationToken: cancellationToken);
-        var embedded = (await repository.GetByPathAsync(media, cancellationToken))?.ArtworkPath;
+        var restored = Assert.IsType<Track>(await repository.GetByPathAsync(media, cancellationToken));
+        Assert.Equal((edited.Id, edited.Title, edited.Comment), (restored.Id, restored.Title, restored.Comment));
+        var embedded = restored.ArtworkPath;
         Assert.NotNull(embedded);
+        Assert.NotEqual(coverPng, embedded);
         Assert.True(File.Exists(embedded));
+        Assert.Equal(2, reader.Reads);
+        // Once the embedded copy is restored, an unchanged scan should skip tag reads.
+        await scanner.ScanAsync([mediaRoot], cancellationToken: cancellationToken);
         Assert.Equal(2, reader.Reads);
     }
 

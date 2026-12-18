@@ -88,6 +88,30 @@ public sealed class PlaybackQueueTests
     }
 
     [Fact]
+    public void RestoredShuffleKeepsRepeatedPathsAsDistinctEntries()
+    {
+        var first = NewTrack(1);
+        var repeated = NewTrack(2);
+        var other = NewTrack(3);
+        var queue = new PlaybackQueue { Shuffle = true };
+        queue.Replace([first, repeated, other, repeated]);
+        var entries = queue.Items.ToArray();
+
+        queue.RestoreShuffleUpcoming([repeated.Path.ToUpperInvariant(), other.Path, repeated.Path]);
+
+        Assert.Equal(new[] { entries[0].Id, entries[1].Id, entries[2].Id, entries[3].Id },
+            queue.PlaybackOrder.Select(entry => entry.Id));
+        queue.Select(entries[2].Id);
+        queue.Select(entries[1].Id);
+        queue.Select(entries[2].Id);
+        queue.Select(entries[3].Id);
+
+        Assert.Equal(new[] { entries[0].Id, entries[1].Id, entries[2].Id, entries[3].Id },
+            queue.TimelineOrder.Select(entry => entry.Id));
+        Assert.Single(queue.TimelineOrder, entry => entry.IsPlaying);
+    }
+
+    [Fact]
     public void ShuffleDeckSurvivesAddRemoveAndPrevious()
     {
         var queue = new PlaybackQueue { Shuffle = true };
@@ -103,6 +127,30 @@ public sealed class PlaybackQueueTests
         Assert.Equal(tracks[0], queue.Previous());
         Assert.Equal(firstAdvance, queue.Advance());
         Assert.DoesNotContain(removed.Track.Path, queue.ShuffleUpcomingPaths);
+    }
+
+    [Fact]
+    public void RemovingCurrentShuffleEntryDoesNotDuplicatePromotedTrack()
+    {
+        var queue = new PlaybackQueue { Shuffle = true };
+        queue.Replace(Enumerable.Range(1, 5).Select(NewTrack), 0);
+        var removed = Assert.Single(queue.Items, item => item.IsPlaying);
+
+        Assert.True(queue.Remove(removed.Id));
+
+        Assert.NotNull(queue.Current);
+        Assert.Equal(
+            queue.PlaybackOrder.Count,
+            queue.PlaybackOrder.Select(item => item.Id).Distinct().Count());
+        Assert.DoesNotContain(
+            queue.Items.Single(item => item.IsPlaying).Id,
+            queue.PlaybackOrder.Skip(1).Select(item => item.Id));
+
+        queue.Previous();
+
+        Assert.Equal(
+            queue.PlaybackOrder.Count,
+            queue.PlaybackOrder.Select(item => item.Id).Distinct().Count());
     }
 
     [Fact]

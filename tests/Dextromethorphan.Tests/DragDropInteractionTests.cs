@@ -1,4 +1,6 @@
+using System.Windows;
 using System.Xml.Linq;
+using Dextromethorphan.App.UI.Views;
 using Dextromethorphan.App.ViewModels;
 using Dextromethorphan.Core.Models;
 
@@ -15,19 +17,27 @@ public sealed class DragDropInteractionTests
         var template = Assert.Single(
             document.Descendants(),
             element => Attribute(element, "Key") == "GroupCardTemplate");
-        var headers = template
+        var menu = Assert.Single(document.Descendants(), element => Attribute(element, "Key") == "GroupCardMenu");
+        var headers = menu
             .Descendants()
             .Where(element => element.Name.LocalName == "MenuItem")
             .Select(element => Attribute(element, "Header"))
             .ToArray();
 
         Assert.Contains("_Open collection", headers);
+        Assert.Contains("Open in _new tab", headers);
         Assert.Contains("_Play collection", headers);
         Assert.Contains("Play _next", headers);
         Assert.Contains("Add to _queue", headers);
         Assert.Contains(
             template.Descendants(),
-            element => element.Name.LocalName == "Grid.ContextMenu");
+            element => Attribute(element, "ContextMenu") == "{StaticResource GroupCardMenu}");
+        Assert.Equal("GalleryContextMenu_Opened", Attribute(menu, "Opened"));
+        Assert.Equal(["Open", "NewTab", "Play", "Next", "Enqueue"], menu.Descendants()
+            .Where(element => element.Name.LocalName == "MenuItem")
+            .Select(element => Attribute(element, "Tag")));
+        var actions = File.ReadAllText(Path.Combine(RepositoryRoot(), "src/Dextromethorphan.App/MainWindow.xaml.cs"));
+        Assert.Contains("\"NewTab\" => ViewModel.NewBrowserTabCommand", actions);
     }
 
     [Fact]
@@ -124,6 +134,24 @@ public sealed class DragDropInteractionTests
         Assert.Contains("CreateMusicCard", previewSource);
         Assert.Contains("MusicCardWidth = 292", previewSource);
         Assert.Contains("MusicCardHeight = 68", previewSource);
+    }
+
+    [Theory]
+    [InlineData(false, DragDropEffects.Copy | DragDropEffects.Move, true, DragDropEffects.None)]
+    [InlineData(true, DragDropEffects.Copy, true, DragDropEffects.Copy)]
+    [InlineData(true, DragDropEffects.Copy | DragDropEffects.Move, true, DragDropEffects.Move)]
+    [InlineData(true, DragDropEffects.Copy | DragDropEffects.Move, false, DragDropEffects.Copy)]
+    [InlineData(true, DragDropEffects.Move, false, DragDropEffects.Move)]
+    [InlineData(true, DragDropEffects.None, true, DragDropEffects.None)]
+    public void TrackListDropEffectRespectsAllowedEffectsForCardAndPlaylistDrags(
+        bool hasTrackPaths,
+        DragDropEffects allowedEffects,
+        bool isPlaylistTarget,
+        DragDropEffects expected)
+    {
+        Assert.Equal(
+            expected,
+            TrackListView.ResolveDropEffect(hasTrackPaths, allowedEffects, isPlaylistTarget));
     }
 
     private static string? Attribute(XElement element, string localName) =>

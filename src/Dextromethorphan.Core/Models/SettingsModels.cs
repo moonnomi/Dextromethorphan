@@ -9,8 +9,19 @@ public sealed class AppSettings
     public string FontFamily { get; set; } = "Segoe UI Variable Text";
     public double FontSize { get; set; } = 14;
     public double BackgroundOpacity { get; set; } = 1;
+    // Additive appearance preferences: older profiles keep the original transport tuning.
+    public const double DefaultGlassRefraction = 1;
+    public const double DefaultGlassTint = .45;
+    public bool GlassEnabled { get; set; } = true;
+    public double GlassRefraction { get; set; } = DefaultGlassRefraction;
+    public double GlassTint { get; set; } = DefaultGlassTint;
     public bool AnimationsEnabled { get; set; } = true;
     public bool VisualizerEnabled { get; set; }
+    public bool WaveformSeekBarEnabled { get; set; }
+    public bool DebugMode { get; set; }
+    public bool AmbienceEnabled { get; set; }
+    public bool PlayerArtworkGlow { get; set; }
+    public bool NowPlayingArtworkGlow { get; set; }
     public bool ResumeOnStartup { get; set; } = true;
     public bool ResumeTrackBookmarks { get; set; } = true;
     public bool StopAfterCurrent { get; set; }
@@ -20,6 +31,7 @@ public sealed class AppSettings
     public bool PreventClipping { get; set; } = true;
     public TransitionMode TransitionMode { get; set; } = TransitionMode.Gapless;
     public double CrossfadeSeconds { get; set; }
+    public CrossfadeShape CrossfadeShape { get; set; } = new();
     public double FadeInSeconds { get; set; }
     public double FadeOutSeconds { get; set; }
     public double PlaybackSpeed { get; set; } = 1;
@@ -38,7 +50,9 @@ public sealed class AppSettings
     public List<string> SearchHistory { get; set; } = [];
     public int ArtworkCacheMegabytes { get; set; } = 512;
     public bool QueuePanelVisible { get; set; } = true;
+    public const int MinimumQueuePanelWidth = 224;
     public int QueuePanelWidth { get; set; } = 320;
+    public bool LibraryRailCompact { get; set; }
     public bool QueuePanelCompact { get; set; }
     public PanelDockSide QueuePanelDockSide { get; set; } = PanelDockSide.Right;
     public bool FullscreenHideNavigation { get; set; } = true;
@@ -65,6 +79,8 @@ public sealed class AppSettings
     public Dictionary<string, int> LyricOffsetsMilliseconds { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     public Dictionary<string, string> SelectedLyricFiles { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     public Dictionary<string, long> SelectedOnlineLyrics { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+    public Dictionary<string, string> SelectedLyricSources { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+    public DiscordPresenceOptions DiscordPresence { get; set; } = new();
     public bool OnlineLyricsEnabled { get; set; }
     public List<AudioOutputProfile> OutputProfiles { get; set; } = [new()];
     public string ActiveOutputDeviceId { get; set; } = "default";
@@ -170,7 +186,10 @@ public sealed class PlaybackSessionSettings
 {
     public List<string> QueuePaths { get; set; } = [];
     public List<string> QueueHistoryPaths { get; set; } = [];
-    public List<string> ShuffleUpcomingPaths { get; set; } = [];
+    // Paths support older sessions. Indices identify exact occurrences, including duplicate files.
+    // A missing deck predates persistence; an explicitly empty one is exhausted.
+    public List<string>? ShuffleUpcomingPaths { get; set; }
+    public List<int>? ShuffleUpcomingIndices { get; set; }
     public int CurrentIndex { get; set; }
     public double PositionSeconds { get; set; }
     public bool WasPlaying { get; set; }

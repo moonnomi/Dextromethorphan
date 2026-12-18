@@ -148,8 +148,9 @@ public sealed class PerformanceOverlayViewModel : ObservableObject, IDisposable
                 {
                     _uiStallCount++;
                     _lastStallAt = DateTimeOffset.UtcNow;
-                    _diagnostics.RecordDuration("render", "ui-thread-stall", TimeSpan.FromMilliseconds(milliseconds),
-                        new Dictionary<string, object?> { ["view"] = (_owner as MainWindow)?.ViewModel.CurrentView });
+                    if (_diagnostics.Enabled)
+                        _diagnostics.RecordDuration("render", "ui-thread-stall", TimeSpan.FromMilliseconds(milliseconds),
+                            new Dictionary<string, object?> { ["view"] = (_owner as MainWindow)?.ViewModel.CurrentView });
                 }
             }
         }

@@ -11,6 +11,9 @@ internal sealed class AudioVisualizationTapWaveProvider : IWaveProvider
 {
     private const int RingSize = 8192;
     private const int FftSize = 2048;
+    private static readonly double[] Window = Enumerable.Range(0, FftSize)
+        .Select(i => .5 - .5 * Math.Cos(2 * Math.PI * i / (FftSize - 1)))
+        .ToArray();
     private readonly IWaveProvider _source;
     private readonly bool _canAnalyze;
     private readonly float[] _ring = new float[RingSize];
@@ -21,6 +24,38 @@ internal sealed class AudioVisualizationTapWaveProvider : IWaveProvider
     private int _writeIndex;
     private int _sampleCount;
     private volatile bool _enabled;
+    private long _outputFrames, _nonFiniteSamples;
+    private long _measurementSequence;
+    private long _measuredFrames;
+    private double _measuredRms;
+    private double _measuredPeak;
+    private long _measuredNonFiniteSamples;
+    private int _measuredAvailable;
+
+    public AudioOutputMeasurement Measurement
+    {
+        get
+        {
+            SpinWait spinner = default;
+            while (true)
+            {
+                var start = Volatile.Read(ref _measurementSequence);
+                if ((start & 1) != 0)
+                {
+                    spinner.SpinOnce();
+                    continue;
+                }
+                var available = _measuredAvailable != 0;
+                var frames = _measuredFrames;
+                var rms = _measuredRms;
+                var peak = _measuredPeak;
+                var nonFinite = _measuredNonFiniteSamples;
+                Interlocked.MemoryBarrier();
+                if (Volatile.Read(ref _measurementSequence) == start)
+                    return new AudioOutputMeasurement(frames, rms, peak, nonFinite, available);
+            }
+        }
+    }
     private static readonly Guid IeeeFloatSubFormat =
         new("00000003-0000-0010-8000-00AA00389B71");
 
@@ -39,9 +74,41 @@ internal sealed class AudioVisualizationTapWaveProvider : IWaveProvider
     public int Read(byte[] buffer, int offset, int count)
     {
         var read = _source.Read(buffer, offset, count);
+        if (_canAnalyze && read > 0)
+        {
+            double energy = 0, peak = 0;
+            var bytes = WaveFormat.BitsPerSample / 8;
+            var samples = read / bytes;
+            for (var i = 0; i < samples; i++)
+            {
+                var sample = ReadSample(buffer, offset + i * bytes);
+                if (!double.IsFinite(sample)) { _nonFiniteSamples++; continue; }
+                energy += sample * sample;
+                peak = Math.Max(peak, Math.Abs(sample));
+            }
+            _outputFrames += read / WaveFormat.BlockAlign;
+            PublishMeasurement(
+                _outputFrames,
+                Math.Sqrt(energy / Math.Max(1, samples)),
+                peak,
+                _nonFiniteSamples);
+        }
         if (_enabled && _canAnalyze && read > 0)
             Capture(buffer, offset, read);
         return read;
+    }
+
+    private void PublishMeasurement(long frames, double rms, double peak, long nonFiniteSamples)
+    {
+        var sequence = Volatile.Read(ref _measurementSequence);
+        Volatile.Write(ref _measurementSequence, sequence + 1);
+        Interlocked.MemoryBarrier();
+        _measuredFrames = frames;
+        _measuredRms = rms;
+        _measuredPeak = peak;
+        _measuredNonFiniteSamples = nonFiniteSamples;
+        _measuredAvailable = 1;
+        Volatile.Write(ref _measurementSequence, sequence + 2);
     }
 
     public void Reset()
@@ -180,7 +247,7 @@ internal sealed class AudioVisualizationTapWaveProvider : IWaveProvider
     private void ApplyWindow()
     {
         for (var i = 0; i < FftSize; i++)
-            _real[i] *= .5 - .5 * Math.Cos(2 * Math.PI * i / (FftSize - 1));
+            _real[i] *= Window[i];
     }
 
     private void Transform()

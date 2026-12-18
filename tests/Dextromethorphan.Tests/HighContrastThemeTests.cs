@@ -5,6 +5,7 @@ using Dextromethorphan.App.UI;
 
 namespace Dextromethorphan.Tests;
 
+[Collection(WpfTestCollection.Name)]
 public sealed class HighContrastThemeTests
 {
     [Fact]
@@ -42,6 +43,7 @@ public sealed class HighContrastThemeTests
         Assert.Equal(palette.WindowText, BrushColor(resources, "BorderBrush"));
         Assert.Equal(palette.WindowText, BrushColor(resources, "TextBrush"));
         Assert.Equal(palette.GrayText, BrushColor(resources, "TextMutedBrush"));
+        Assert.Equal(palette.WindowText, BrushColor(resources, "ScrollThumbBrush"));
         Assert.Equal(palette.Highlight, BrushColor(resources, "AccentBrush"));
         Assert.Equal(palette.Highlight, BrushColor(resources, "AccentSoftBrush"));
         Assert.Equal(palette.HighlightText, BrushColor(resources, "AccentForegroundBrush"));

@@ -11,17 +11,17 @@ public sealed class MilestoneSevenShellContractTests
     public void QueuePanelSupportsDockCollapseAndSettingsControl()
     {
         var main = Load("src/Dextromethorphan.App/MainWindow.xaml");
+        var queueView = Load("src/Dextromethorphan.App/UI/Views/QueueInspectorView.xaml");
         var queue = NamedElement(main, "QueueInspectorPanel");
 
         Assert.Contains("QueuePanelColumn", AttachedAttribute(queue, "Column"));
         Assert.Contains("QueuePanelExpanded", Attribute(queue, "Visibility"));
+        var transport = NamedElement(main, "FloatingTransport");
+        Assert.Contains("ToggleQueueCommand", Attribute(transport.Descendants().Single(element => Attribute(element, "Name") == "TransportQueueButton"), "Command"));
+        Assert.DoesNotContain(main.Descendants(), element =>
+            Attribute(element, "Visibility")?.Contains("QueuePanelCollapsed", StringComparison.Ordinal) == true);
         Assert.Contains(
-            main.Descendants(),
-            element => Attribute(element, "Visibility")?.Contains(
-                "QueuePanelCollapsed",
-                StringComparison.Ordinal) == true);
-        Assert.Contains(
-            main.Descendants(),
+            main.Descendants().Concat(queueView.Descendants()),
             element => Attribute(element, "Command")?.Contains(
                 "SetQueueDockSideCommand",
                 StringComparison.Ordinal) == true);
@@ -43,7 +43,9 @@ public sealed class MilestoneSevenShellContractTests
     public void NowPlayingInspectorHasMutuallySelectableLyricsAndDetails()
     {
         var main = Load("src/Dextromethorphan.App/MainWindow.xaml");
-        var parameters = main.Descendants()
+        var nowPlaying = Load("src/Dextromethorphan.App/UI/Views/NowPlayingView.xaml");
+        var allElements = main.Descendants().Concat(nowPlaying.Descendants()).ToArray();
+        var parameters = allElements
             .Where(element => element.Name.LocalName == "RadioButton")
             .Select(element => Attribute(element, "CommandParameter"))
             .Where(value => value is not null)
@@ -52,17 +54,17 @@ public sealed class MilestoneSevenShellContractTests
         Assert.Contains("Lyrics", parameters);
         Assert.Contains("Metadata", parameters);
         Assert.Contains(
-            main.Descendants(),
+            allElements,
             element => Attribute(element, "Visibility")?.Contains(
                 "IsLyricsInspectorSelected",
                 StringComparison.Ordinal) == true);
         Assert.Contains(
-            main.Descendants(),
+            allElements,
             element => Attribute(element, "Visibility")?.Contains(
                 "IsMetadataInspectorSelected",
                 StringComparison.Ordinal) == true);
 
-        var bindings = main.Descendants()
+        var bindings = allElements
             .SelectMany(element => element.Attributes())
             .Select(attribute => attribute.Value)
             .ToArray();
@@ -90,6 +92,30 @@ public sealed class MilestoneSevenShellContractTests
         Assert.Equal(0, collapsed.Value);
         Assert.True(visible.IsStar);
         Assert.Equal(0.95, visible.Value, precision: 3);
+    }
+
+    [Fact]
+    public void SidebarPlaylistContextMenuBindsCommandsViaPlacementTargetTag()
+    {
+        var main = Load("src/Dextromethorphan.App/MainWindow.xaml");
+        var template = Assert.Single(
+            main.Descendants(),
+            element => Attribute(element, "Key") == "SidebarCardTemplate");
+        var button = Assert.Single(template.Elements(), element => element.Name.LocalName == "Button");
+        Assert.Contains("AncestorType=ListBox", Attribute(button, "Tag"));
+
+        var menuItems = template.Descendants()
+            .Where(element => element.Name.LocalName == "MenuItem")
+            .ToArray();
+        Assert.Equal(4, menuItems.Length);
+        foreach (var item in menuItems)
+        {
+            var command = Attribute(item, "Command");
+            Assert.NotNull(command);
+            Assert.Contains("PlacementTarget.Tag.", command);
+            Assert.DoesNotContain("PlacementTarget.DataContext.", command);
+            Assert.Contains("PlacementTarget.DataContext", Attribute(item, "CommandParameter"));
+        }
     }
 
     private static XDocument Load(string relativePath) =>

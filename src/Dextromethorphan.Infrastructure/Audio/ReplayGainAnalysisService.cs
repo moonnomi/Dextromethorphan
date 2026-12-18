@@ -135,7 +135,11 @@ public sealed class ReplayGainAnalysisService(
         Track track,
         CancellationToken cancellationToken)
     {
+        if (AudioDecoderFactory.IsDsdPath(track.EffectiveMediaPath))
+            throw new NotSupportedException("DSD tracks cannot be analyzed as PCM for ReplayGain.");
         using var decoded = AudioDecoderFactory.Open(track);
+        if (decoded.IsDsd)
+            throw new NotSupportedException("DSD tracks cannot be analyzed as PCM for ReplayGain.");
         var channels = Math.Clamp(
             decoded.Reader.WaveFormat.Channels,
             1,

@@ -20,7 +20,6 @@ using Dextromethorphan.Infrastructure.Library;
 using Dextromethorphan.Infrastructure.Settings;
 using Dextromethorphan.Infrastructure.Storage;
 using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Hosting;
 
 namespace Dextromethorphan.App;
 
@@ -31,70 +30,78 @@ public partial class App : Application
     private StartupRecoveryGuard? _startupRecoveryGuard;
     private HighContrastThemeCoordinator? _highContrastThemeCoordinator;
     private bool _restartRequested;
-    private readonly IHost _host = Host.CreateDefaultBuilder()
-        .ConfigureServices(services =>
+    private PerformanceBenchmarkOptions? _benchmark;
+    private readonly ServiceProvider _services = CreateServices();
+
+    private static ServiceProvider CreateServices()
+    {
+        var services = new ServiceCollection();
+        services.AddSingleton<DeveloperDiagnostics>();
+        services.AddSingleton<ArtworkPropertyUpdateBatcher>();
+        services.AddSingleton<PersistentArtworkThumbnailStore>();
+        services.AddSingleton<ArtworkImageService>();
+        services.AddSingleton<PerformanceOverlayViewModel>();
+        services.AddSingleton<WindowPlacementService>();
+        services.AddSingleton<DiagnosticsBundleExporter>();
+        services.AddSingleton<UserDataBackupService>();
+        services.AddSingleton<DatabaseRecoveryService>();
+        services.AddSingleton<DuplicateDetectionService>();
+        services.AddSingleton<AudioDecoderCapabilityService>();
+        services.AddSingleton<ReplayGainAnalysisService>();
+        services.AddSingleton<LyricsDocumentService>();
+        services.AddSingleton(_ => new HttpClient { Timeout = TimeSpan.FromSeconds(20) });
+        services.AddSingleton<LrclibLyricsProvider>();
+        services.AddSingleton<AppPaths>();
+        services.AddSingleton<IApplicationLog>(x =>
+            new StructuredApplicationLog(x.GetRequiredService<AppPaths>()));
+        services.AddSingleton<ISettingsService, JsonSettingsService>();
+        services.AddSingleton<SqliteLibraryRepository>();
+        services.AddSingleton<ILibraryRepository>(x => new DiagnosticLibraryRepository(
+            x.GetRequiredService<SqliteLibraryRepository>(),
+            x.GetRequiredService<DeveloperDiagnostics>()));
+        services.AddSingleton<SqlitePlaylistRepository>();
+        services.AddSingleton<IPlaylistRepository>(x => new DiagnosticPlaylistRepository(
+            x.GetRequiredService<SqlitePlaylistRepository>(),
+            x.GetRequiredService<DeveloperDiagnostics>()));
+        services.AddSingleton<IPlaylistInterchangeService, PlaylistInterchangeService>();
+        services.AddSingleton<IPlaylistFileService, PlaylistFileService>();
+        services.AddSingleton<IPlaylistBackupService, PlaylistBackupService>();
+        services.AddSingleton<ITrackMetadataReader, TagLibMetadataReader>();
+        services.AddSingleton<IMetadataEditService, TagLibMetadataEditService>();
+        services.AddSingleton<IMetadataMatchService, MetadataMatchService>();
+        services.AddSingleton<ArtworkCache>();
+        services.AddSingleton<IArtworkCache>(x => new DiagnosticArtworkCache(
+            x.GetRequiredService<ArtworkCache>(),
+            x.GetRequiredService<DeveloperDiagnostics>()));
+        services.AddSingleton<ILibraryScanner, LibraryScanner>();
+        services.AddSingleton<IAudioEngine, WasapiAudioEngine>();
+        services.AddSingleton<IPlaybackQueue, PlaybackQueue>();
+        services.AddSingleton<ISleepTimerService, SleepTimerService>();
+        services.AddSingleton<IShortcutService, WindowsShortcutService>();
+        services.AddSingleton<ISystemMediaTransportService, SystemMediaTransportService>();
+        services.AddSingleton<WaveformCacheStore>();
+        services.AddSingleton<IWaveformService, WaveformPeakService>();
+        services.AddSingleton<MainViewModel>();
+        services.AddSingleton<MainWindow>();
+        return services.BuildServiceProvider(new ServiceProviderOptions
         {
-            services.AddSingleton<DeveloperDiagnostics>();
-            services.AddSingleton<ArtworkPropertyUpdateBatcher>();
-            services.AddSingleton<PersistentArtworkThumbnailStore>();
-            services.AddSingleton<ArtworkImageService>();
-            services.AddSingleton<PerformanceOverlayViewModel>();
-            services.AddSingleton<WindowPlacementService>();
-            services.AddSingleton<DiagnosticsBundleExporter>();
-            services.AddSingleton<UserDataBackupService>();
-            services.AddSingleton<DatabaseRecoveryService>();
-            services.AddSingleton<DuplicateDetectionService>();
-            services.AddSingleton<AudioDecoderCapabilityService>();
-            services.AddSingleton<ReplayGainAnalysisService>();
-            services.AddSingleton<LyricsDocumentService>();
-            services.AddSingleton(new HttpClient { Timeout = TimeSpan.FromSeconds(20) });
-            services.AddSingleton<LrclibLyricsProvider>();
-            services.AddSingleton<AppPaths>();
-            services.AddSingleton<IApplicationLog>(x =>
-                new StructuredApplicationLog(x.GetRequiredService<AppPaths>()));
-            services.AddSingleton<ISettingsService, JsonSettingsService>();
-            services.AddSingleton<SqliteLibraryRepository>();
-            services.AddSingleton<ILibraryRepository>(x => new DiagnosticLibraryRepository(
-                x.GetRequiredService<SqliteLibraryRepository>(),
-                x.GetRequiredService<DeveloperDiagnostics>()));
-            services.AddSingleton<SqlitePlaylistRepository>();
-            services.AddSingleton<IPlaylistRepository>(x => new DiagnosticPlaylistRepository(
-                x.GetRequiredService<SqlitePlaylistRepository>(),
-                x.GetRequiredService<DeveloperDiagnostics>()));
-            services.AddSingleton<IPlaylistInterchangeService, PlaylistInterchangeService>();
-            services.AddSingleton<IPlaylistFileService, PlaylistFileService>();
-            services.AddSingleton<IPlaylistBackupService, PlaylistBackupService>();
-            services.AddSingleton<ITrackMetadataReader, TagLibMetadataReader>();
-            services.AddSingleton<IMetadataEditService, TagLibMetadataEditService>();
-            services.AddSingleton<IMetadataMatchService, MetadataMatchService>();
-            services.AddSingleton<ArtworkCache>();
-            services.AddSingleton<IArtworkCache>(x => new DiagnosticArtworkCache(
-                x.GetRequiredService<ArtworkCache>(),
-                x.GetRequiredService<DeveloperDiagnostics>()));
-            services.AddSingleton<ILibraryScanner, LibraryScanner>();
-            services.AddSingleton<IAudioEngine, WasapiAudioEngine>();
-            services.AddSingleton<IPlaybackQueue, PlaybackQueue>();
-            services.AddSingleton<ISleepTimerService, SleepTimerService>();
-            services.AddSingleton<IShortcutService, WindowsShortcutService>();
-            services.AddSingleton<ISystemMediaTransportService, SystemMediaTransportService>();
-            services.AddSingleton<MainViewModel>();
-            services.AddSingleton<MainWindow>();
-        })
-        .Build();
+            ValidateScopes = true
+        });
+    }
 
     protected override async void OnStartup(StartupEventArgs e)
     {
         base.OnStartup(e);
         _highContrastThemeCoordinator = new HighContrastThemeCoordinator(this);
         _highContrastThemeCoordinator.Start();
-        var benchmark = PerformanceBenchmarkOptions.Parse(e.Args);
+        var benchmark = _benchmark = PerformanceBenchmarkOptions.Parse(e.Args);
         var windowingSmokeOutput = WindowingSmokeOptions.ParseOutputDirectory(e.Args);
         var openSettings = e.Args.Any(argument => argument.Equals(
             "--open-settings",
             StringComparison.OrdinalIgnoreCase));
-        var paths = _host.Services.GetRequiredService<AppPaths>();
-        var diagnostics = _host.Services.GetRequiredService<DeveloperDiagnostics>();
-        var applicationLog = _host.Services.GetRequiredService<IApplicationLog>();
+        var paths = _services.GetRequiredService<AppPaths>();
+        var diagnostics = _services.GetRequiredService<DeveloperDiagnostics>();
+        var applicationLog = _services.GetRequiredService<IApplicationLog>();
         var startupRecoveryGuard =
             _startupRecoveryGuard = new StartupRecoveryGuard(paths);
         var safeMode = startupRecoveryGuard.Begin(
@@ -194,12 +201,12 @@ public partial class App : Application
                     break;
             }
         };
-        await _host.StartAsync();
-        var window = _host.Services.GetRequiredService<MainWindow>();
-        MainWindow = window;
+        var viewModel = _services.GetRequiredService<MainViewModel>();
         if (safeMode)
-            window.ViewModel.EnableSafeMode();
-        await window.ViewModel.InitializeShellAsync();
+            viewModel.EnableSafeMode();
+        await viewModel.InitializeShellAsync();
+        var window = _services.GetRequiredService<MainWindow>();
+        MainWindow = window;
         window.ApplySafeModePresentation();
         applicationLog.Write(ApplicationLogLevel.Information, "startup", "shell-ready");
         var firstContentRendered = new TaskCompletionSource<DateTimeOffset>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -266,7 +273,7 @@ public partial class App : Application
                 diagnostics,
                 applicationLog,
                 startupRecoveryGuard,
-                _host.Services.GetRequiredService<DatabaseRecoveryService>(),
+                _services.GetRequiredService<DatabaseRecoveryService>(),
                 processStartedAt);
             return;
         }
@@ -288,8 +295,8 @@ public partial class App : Application
                 window,
                 benchmark,
                 new StartupPerformanceTimestamps(processStartedAt, windowShownAt, firstRenderedAt, libraryReadyAt, interactiveAt),
-                _host.Services.GetRequiredService<IAudioEngine>(),
-                _host.Services.GetRequiredService<ISettingsService>());
+                _services.GetRequiredService<IAudioEngine>(),
+                _services.GetRequiredService<ISettingsService>());
         }
         catch (Exception exception)
         {
@@ -342,7 +349,7 @@ public partial class App : Application
         }
         catch (Exception exception)
         {
-            _host.Services.GetRequiredService<IApplicationLog>().Write(
+            _services.GetRequiredService<IApplicationLog>().Write(
                 ApplicationLogLevel.Warning,
                 "launch",
                 "forwarded-arguments-failed",
@@ -440,19 +447,26 @@ public partial class App : Application
     {
         try
         {
-            _host.Services.GetRequiredService<DeveloperDiagnostics>().CompleteAsync().GetAwaiter().GetResult();
-            _host.Services.GetRequiredService<IApplicationLog>().CompleteAsync().GetAwaiter().GetResult();
+            _services.GetRequiredService<DeveloperDiagnostics>().CompleteAsync().GetAwaiter().GetResult();
+            _services.GetRequiredService<IApplicationLog>().CompleteAsync().GetAwaiter().GetResult();
             if (_singleInstance is not null)
             {
                 _singleInstance.ArgumentsReceived -= SingleInstanceOnArgumentsReceived;
                 _singleInstance.DisposeAsync().AsTask().GetAwaiter().GetResult();
             }
-            _host.StopAsync(TimeSpan.FromSeconds(3)).GetAwaiter().GetResult();
         }
         finally
         {
             _highContrastThemeCoordinator?.Dispose();
-            _host.Dispose();
+            _services.DisposeAsync().AsTask().GetAwaiter().GetResult();
+            if (_benchmark is { MeasureWorkloads: true } benchmark)
+            {
+                try { PerformanceBenchmarkRunner.ReleaseWorkload(benchmark); }
+                catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+                {
+                    Trace.TraceWarning($"Benchmark scratch retained: {exception.Message}");
+                }
+            }
             base.OnExit(e);
         }
         if (_restartRequested)

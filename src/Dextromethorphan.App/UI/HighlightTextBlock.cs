@@ -1,7 +1,6 @@
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Documents;
-using System.Windows.Media;
 
 namespace Dextromethorphan.App.UI;
 
@@ -15,16 +14,23 @@ public sealed class HighlightTextBlock : TextBlock
     private static void OnHighlightChanged(DependencyObject dependencyObject, DependencyPropertyChangedEventArgs args)
     {
         if (dependencyObject is not HighlightTextBlock block) return;
-        block.Inlines.Clear();
         var source = block.SourceText ?? string.Empty; var query = block.Query?.Trim() ?? string.Empty;
-        if (query.Length == 0) { block.Inlines.Add(new Run(source)); return; }
+        if (query.Length == 0 || source.IndexOf(query, StringComparison.CurrentCultureIgnoreCase) < 0)
+        {
+            block.Text = source;
+            return;
+        }
+        block.Inlines.Clear();
         var start = 0;
         while (start < source.Length)
         {
             var index = source.IndexOf(query, start, StringComparison.CurrentCultureIgnoreCase);
             if (index < 0) { block.Inlines.Add(new Run(source[start..])); break; }
             if (index > start) block.Inlines.Add(new Run(source[start..index]));
-            block.Inlines.Add(new Run(source.Substring(index, query.Length)) { Background = new SolidColorBrush(Color.FromArgb(90, 138, 61, 255)), Foreground = Brushes.White });
+            var match = new Run(source.Substring(index, query.Length));
+            match.SetResourceReference(TextElement.BackgroundProperty, "AccentBrush");
+            match.SetResourceReference(TextElement.ForegroundProperty, ThemeManager.AccentForegroundBrushResourceKey);
+            block.Inlines.Add(match);
             start = index + query.Length;
         }
     }

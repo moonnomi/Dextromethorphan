@@ -9,6 +9,7 @@ public static partial class LrcParser
     public const int MaximumContentLength = 2 * 1024 * 1024;
     public const int MaximumLineLength = 16 * 1024;
     public const int MaximumLines = 20_000;
+    public const int MaximumTimedWords = 100_000;
 
     [GeneratedRegex(@"\[(?:(?<hours>\d{1,2}):)?(?<minutes>\d{1,3}):(?<seconds>\d{1,2})(?:[\.:](?<fraction>\d{1,3}))?\]", RegexOptions.Compiled | RegexOptions.CultureInvariant)]
     private static partial Regex TimeTagRegex();
@@ -26,11 +27,13 @@ public static partial class LrcParser
         content = content.TrimStart('\uFEFF');
         var metadata = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         var lines = new List<LyricLine>();
+        var timedWordCount = 0;
         var offset = TimeSpan.Zero;
         var rawLines = content.Replace("\r\n", "\n", StringComparison.Ordinal).Replace('\r', '\n').Split('\n');
 
         foreach (var sourceLine in rawLines.Take(MaximumLines))
         {
+            if (lines.Count >= MaximumLines) break;
             var raw = sourceLine.Length > MaximumLineLength ? sourceLine[..MaximumLineLength] : sourceLine;
             var line = raw.TrimEnd().TrimStart('\uFEFF');
             var metadataMatch = MetadataRegex().Match(line);
@@ -51,7 +54,7 @@ public static partial class LrcParser
             var textStart = tags[^1].Index + tags[^1].Length;
             var taggedText = line[textStart..].Trim();
             var role = ParseRole(ref taggedText);
-            var words = ParseWords(taggedText, offset);
+            var words = ParseWords(taggedText);
             var cleanText = WordTagRegex().Replace(taggedText, string.Empty).Trim();
             if (cleanText.Length == 0)
             {
@@ -59,24 +62,50 @@ public static partial class LrcParser
                 role = LyricLineRole.Instrumental;
             }
             foreach (Match tag in tags)
-                if (TryParseTime(tag, out var timestamp))
-                    lines.Add(new LyricLine(ClampTime(timestamp + offset), null, cleanText, words) { Role = role });
+            {
+                if (lines.Count >= MaximumLines) break;
+                if (!TryParseTime(tag, out var timestamp)) continue;
+                var timedWords = words.Count <= MaximumTimedWords - timedWordCount ? words : [];
+                timedWordCount += timedWords.Count;
+                lines.Add(new LyricLine(timestamp, null, cleanText, timedWords) { Role = role });
+            }
+        }
+
+        // LRC offset is document metadata, not an instruction that starts at its physical line.
+        // Apply it before ordering and assigning ends so clamped simultaneous cues stay grouped.
+        if (offset != TimeSpan.Zero)
+        {
+            for (var i = 0; i < lines.Count; i++)
+            {
+                var line = lines[i];
+                lines[i] = line with
+                {
+                    Start = ClampTime(line.Start + offset),
+                    Words = line.Words.Count == 0 ? line.Words
+                        : line.Words.Select(word => word with { Start = ClampTime(word.Start + offset) }).ToArray()
+                };
+            }
         }
 
         lines = lines
             .OrderBy(line => line.Start)
             .ThenBy(line => RoleOrder(line.Role))
             .ToList();
-        var starts = lines.Select(line => line.Start).Distinct().ToArray();
-        for (var index = 0; index < lines.Count; index++)
+        for (var startIndex = 0; startIndex < lines.Count;)
         {
-            var startIndex = Array.BinarySearch(starts, lines[index].Start);
-            TimeSpan? end = startIndex >= 0 && startIndex + 1 < starts.Length ? starts[startIndex + 1] : null;
-            var words = lines[index].Words.Select((word, wordIndex) => word with
+            var next = startIndex + 1;
+            while (next < lines.Count && lines[next].Start == lines[startIndex].Start) next++;
+            TimeSpan? end = next < lines.Count ? lines[next].Start : null;
+            for (var index = startIndex; index < next; index++)
             {
-                End = wordIndex + 1 < lines[index].Words.Count ? lines[index].Words[wordIndex + 1].Start : end
-            }).ToArray();
-            lines[index] = lines[index] with { End = end, Words = words };
+                var line = lines[index];
+                var words = line.Words.Select((word, wordIndex) => word with
+                {
+                    End = wordIndex + 1 < line.Words.Count ? line.Words[wordIndex + 1].Start : end
+                }).ToArray();
+                lines[index] = line with { End = end, Words = words };
+            }
+            startIndex = next;
         }
         return new SyncedLyrics(lines, metadata);
     }
@@ -102,7 +131,7 @@ public static partial class LrcParser
         _ => 3
     };
 
-    private static IReadOnlyList<LyricWord> ParseWords(string text, TimeSpan offset)
+    private static IReadOnlyList<LyricWord> ParseWords(string text)
     {
         var matches = WordTagRegex().Matches(text);
         if (matches.Count == 0) return [];
@@ -112,7 +141,7 @@ public static partial class LrcParser
             if (!TryParseTime(matches[index], out var timestamp)) continue;
             var start = matches[index].Index + matches[index].Length;
             var end = index + 1 < matches.Count ? matches[index + 1].Index : text.Length;
-            words.Add(new LyricWord(ClampTime(timestamp + offset), null, text[start..end]));
+            words.Add(new LyricWord(timestamp, null, text[start..end]));
         }
         return words;
     }

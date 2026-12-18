@@ -15,8 +15,13 @@ OutputDir={#Root}\artifacts
 OutputBaseFilename=Dextromethorphan-{#Runtime}-Setup
 Compression=lzma2
 SolidCompression=yes
-ArchitecturesAllowed=x64compatible arm64
-ArchitecturesInstallIn64BitMode=x64compatible arm64
+#if Runtime == "win-arm64"
+ArchitecturesAllowed=arm64
+ArchitecturesInstallIn64BitMode=arm64
+#else
+ArchitecturesAllowed=x64compatible
+ArchitecturesInstallIn64BitMode=x64compatible
+#endif
 PrivilegesRequired=lowest
 WizardStyle=modern
 

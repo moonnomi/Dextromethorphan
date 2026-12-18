@@ -3,6 +3,7 @@ using Dextromethorphan.App.ViewModels;
 using Dextromethorphan.Core.Library;
 using Dextromethorphan.Core.Models;
 using Dextromethorphan.Infrastructure.Library;
+using Dextromethorphan.Infrastructure.Storage;
 
 namespace Dextromethorphan.Tests;
 
@@ -82,6 +83,88 @@ public sealed class MetadataAndSearchTests
         var result = tracks.Where(query.Matches).ToArray();
         Assert.Single(result);
         Assert.Equal(20_000, tracks.Length);
+    }
+
+    [Theory]
+    [InlineData("year:>=2020 -year:>2024 rating:<=5")]
+    [InlineData("artist:beyonce year:2020 loved:yes codec:flac")]
+    [InlineData("artist:beyonce -rating:>=2 -loved:true")]
+    [InlineData("-year:<2020 rating:>0 title:夜")]
+    [InlineData("-playlist:Radio artist:beyonce")]
+    public async Task StructuredSqlPrefilterPreservesDocumentMatchingAndOrdering(string text)
+    {
+        var token = TestContext.Current.CancellationToken;
+        var root = Path.Combine(Path.GetTempPath(), $"dextro-structured-search-{Guid.NewGuid():N}");
+        var repository = new SqliteLibraryRepository(new AppPaths(root));
+        try
+        {
+            await repository.InitializeAsync(token);
+            await repository.UpsertBatchAsync([
+                new Track { Path = Path.Combine(root, "b.flac"), Title = "Hello 夜", Artist = "Beyoncé", Year = 2020, Rating = 5, IsLoved = true, Codec = "FLAC" },
+                new Track { Path = Path.Combine(root, "a.flac"), Title = "Bye 夜", Artist = "Beyoncé", Year = 2024, Rating = 1, Codec = "FLAC" },
+                new Track { Path = Path.Combine(root, "c.mp3"), Title = "Night", Artist = "Nina", Year = 2025, Rating = 3, Codec = "MP3" },
+                new Track { Path = Path.Combine(root, "d.mp3"), Title = "Early", Artist = "Beyoncé", Year = 2019, Rating = 2, Codec = "MP3" }
+            ], token);
+            var query = LibrarySearchQuery.Parse(text);
+            var expected = (await repository.GetAllAsync(token)).Where(query.Matches).Select(track => track.Id).ToArray();
+            Assert.NotEmpty(expected);
+            Assert.Equal(expected, (await repository.SearchStructuredAsync(query, token)).Select(track => track.Id));
+        }
+        finally
+        {
+            using var connection = new Microsoft.Data.Sqlite.SqliteConnection(repository.ConnectionString);
+            Microsoft.Data.Sqlite.SqliteConnection.ClearPool(connection);
+            if (Directory.Exists(root)) Directory.Delete(root, true);
+        }
+    }
+
+    [Fact]
+    public async Task ExclusionsAndCompilationFiltersReturnTheExpectedRecordings()
+    {
+        var token = TestContext.Current.CancellationToken;
+        var root = Directory.CreateTempSubdirectory("dextro-search-").FullName;
+        var repository = new SqliteLibraryRepository(new AppPaths(root));
+        try
+        {
+            await repository.InitializeAsync(token);
+            // Neutral paths ensure -flac actually checks the codec, not a filename extension.
+            Track[] tracks =
+            [
+                new() { Path = Path.Combine(root, "a.audio"), Title = "Studio cut", Artist = "Muse", Codec = "FLAC" },
+                new() { Path = Path.Combine(root, "b.audio"), Title = "Live cut", Artist = "Muse", Codec = "MP3", IsCompilation = true },
+                new() { Path = Path.Combine(root, "c.audio"), Title = "Anthology", AlbumArtist = "Various Artists", Codec = "AAC" },
+                new() { Path = Path.Combine(root, "d.audio"), Title = "Live session", Codec = "MP3" }
+            ];
+            await repository.UpsertBatchAsync(tracks, token);
+
+            (string Query, string[] Titles)[] cases =
+            [
+                ("-live", ["Anthology", "Studio cut"]),
+                ("-\"live cut\"", ["Anthology", "Live session", "Studio cut"]),
+                ("artist:muse -live", ["Studio cut"]),
+                ("-flac", ["Anthology", "Live cut", "Live session"]),
+                ("compilation:yes", ["Anthology", "Live cut"]),
+                ("compilation:1", ["Anthology", "Live cut"]),
+                ("compilation:false", ["Live session", "Studio cut"]),
+                ("compilation:0", ["Live session", "Studio cut"]),
+                ("compilation:no", ["Live session", "Studio cut"]),
+                ("-compilation:false", ["Anthology", "Live cut"]),
+                ("-compilation:true", ["Live session", "Studio cut"])
+            ];
+            foreach (var (text, expected) in cases)
+            {
+                var query = LibrarySearchQuery.Parse(text);
+                Assert.Equal(expected, tracks.Where(query.Matches).Select(t => t.Title).Order(StringComparer.Ordinal));
+                var actual = await repository.SearchStructuredAsync(query, token);
+                Assert.Equal(expected, actual.Select(t => t.Title).Order(StringComparer.Ordinal));
+            }
+        }
+        finally
+        {
+            using var pool = new Microsoft.Data.Sqlite.SqliteConnection(repository.ConnectionString);
+            Microsoft.Data.Sqlite.SqliteConnection.ClearPool(pool);
+            Directory.Delete(root, recursive: true);
+        }
     }
 
     [Fact]

@@ -6,6 +6,34 @@ namespace Dextromethorphan.Tests;
 public sealed class LrcParserTests
 {
     [Fact]
+    public void RepeatedTagsCannotExpandBeyondLyricAndKaraokeBudgets()
+    {
+        var timed = "[00:01][00:02]" + string.Concat(Enumerable.Repeat("<00:01>word ", 12)) + "\n";
+        var document = LrcParser.Parse(string.Concat(Enumerable.Repeat(timed, LrcParser.MaximumLines)));
+
+        Assert.Equal(LrcParser.MaximumLines, document.Lines.Count);
+        Assert.InRange(document.Lines.Sum(line => line.Words.Count),
+            LrcParser.MaximumTimedWords - 11, LrcParser.MaximumTimedWords);
+        Assert.Contains(document.Lines, line => line.Words.Count == 0 && line.Text.Contains("word"));
+        Assert.All(document.Lines.Where(line => line.Start == TimeSpan.FromSeconds(1)),
+            line => Assert.Equal(TimeSpan.FromSeconds(2), line.End));
+    }
+
+    [Theory]
+    [InlineData(500)]
+    [InlineData(-1500)]
+    public void TrailingOffsetAlsoShiftsEarlierTranslationsInstrumentalsAndKaraoke(int offset)
+    {
+        const string cues = "[00:01.00]<00:01.00>ka<00:01.50>na\n[00:01.00][tr]meaning\n[00:03.00][inst]";
+        var expected = LrcParser.Parse($"[offset:{offset}]\n" + cues);
+        var actual = LrcParser.Parse(cues + $"\n[offset:{offset}]");
+        Assert.Equal(expected.Lines.Select(line => (line.Start, line.End, line.Role)), actual.Lines.Select(line => (line.Start, line.End, line.Role)));
+        Assert.Equal(expected.Lines.SelectMany(line => line.Words), actual.Lines.SelectMany(line => line.Words));
+        Assert.Equal(TimeSpan.FromMilliseconds(Math.Max(0, 1000 + offset)), actual.Lines[0].Start);
+        Assert.Equal(TimeSpan.FromMilliseconds(Math.Max(0, 1500 + offset)), actual.Lines[0].Words[1].Start);
+    }
+
+    [Fact]
     public void ParsesMultipleTimestampsOffsetAndEnhancedWords()
     {
         const string source = """

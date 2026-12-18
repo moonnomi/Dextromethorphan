@@ -38,6 +38,23 @@ public sealed class ScannerControlTests : IDisposable
     }
 
     [Fact]
+    public async Task InvalidInputDoesNotLeaveScannerPermanentlyBusy()
+    {
+        var cancellationToken = TestContext.Current.CancellationToken;
+        var (paths, repository, settings, media) = await CreateFixtureAsync(1, cancellationToken);
+        await using var scanner = new LibraryScanner(
+            repository, new SyntheticMetadataReader(), new ArtworkCache(paths, settings), paths);
+
+        await Assert.ThrowsAnyAsync<ArgumentException>(() =>
+            scanner.ScanAsync([media], ["\0"], cancellationToken));
+        Assert.False(scanner.IsScanning);
+        Assert.Equal(ScanLifecycleState.Idle, scanner.State);
+
+        await scanner.ScanAsync([media], cancellationToken: cancellationToken);
+        Assert.Equal(1, (await repository.GetStatsAsync(cancellationToken)).TrackCount);
+    }
+
+    [Fact]
     public async Task CancelLeavesCheckpointAndNextScanResumesSafely()
     {
         var cancellationToken = TestContext.Current.CancellationToken;
@@ -172,6 +189,60 @@ public sealed class ScannerControlTests : IDisposable
         Assert.Equal(media, failure.SourceRoot);
         Assert.EndsWith("track-0000.flac", failure.Path);
         Assert.Contains("synthetic failure", failure.Message);
+    }
+
+    [Fact]
+    public async Task RestoredMissingFileWithUnchangedStampClearsMissingFlagOnRescan()
+    {
+        var cancellationToken = TestContext.Current.CancellationToken;
+        var (paths, repository, settings, media) = await CreateFixtureAsync(1, cancellationToken);
+        var filePath = Path.Combine(media, "track-0000.flac");
+        var originalWriteTime = new DateTime(2025, 4, 5, 6, 7, 8, DateTimeKind.Utc);
+        File.SetLastWriteTimeUtc(filePath, originalWriteTime);
+        var displacedPath = Path.Combine(_root, "track-0000.flac");
+
+        await using var scanner = new LibraryScanner(
+            repository,
+            new SyntheticMetadataReader(),
+            new ArtworkCache(paths, settings),
+            paths);
+
+        await scanner.ScanAsync([media], cancellationToken: cancellationToken);
+        var indexed = await repository.GetByPathAsync(filePath, cancellationToken);
+        Assert.NotNull(indexed);
+        Assert.False(indexed.IsMissing);
+        await repository.SetRatingAsync(indexed.Id, 4, true, cancellationToken);
+
+        File.Move(filePath, displacedPath);
+        await scanner.ScanAsync([media], cancellationToken: cancellationToken);
+
+        var missing = Assert.Single(await repository.GetMissingAsync(cancellationToken));
+        Assert.Equal(indexed.Id, missing.Id);
+        Assert.True(missing.IsMissing);
+        Assert.True((await repository.GetFileIndexAsync(cancellationToken))[filePath].IsMissing);
+        Assert.Equal(0, await repository.CountUnderRootAsync(media, cancellationToken));
+
+        File.Move(displacedPath, filePath);
+        File.SetLastWriteTimeUtc(filePath, originalWriteTime);
+        ScanProgress? final = null;
+        scanner.ProgressChanged += (_, value) =>
+        {
+            if (value.IsComplete) final = value;
+        };
+
+        await scanner.ScanAsync([media], cancellationToken: cancellationToken);
+
+        Assert.NotNull(final);
+        Assert.Equal(0, final.Added);
+        Assert.Equal(1, final.Updated);
+        Assert.Empty(await repository.GetMissingAsync(cancellationToken));
+        Assert.False((await repository.GetFileIndexAsync(cancellationToken))[filePath].IsMissing);
+        Assert.Equal(1, await repository.CountUnderRootAsync(media, cancellationToken));
+        var restored = await repository.GetByPathAsync(filePath, cancellationToken);
+        Assert.NotNull(restored);
+        Assert.False(restored.IsMissing);
+        Assert.Equal(4, restored.Rating);
+        Assert.True(restored.IsLoved);
     }
 
     private async Task<(

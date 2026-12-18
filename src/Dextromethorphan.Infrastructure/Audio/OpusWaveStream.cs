@@ -32,13 +32,21 @@ public sealed class OpusWaveStream : WaveStream
         _channels = header.Channels;
         _preSkipFrames = header.PreSkipFrames;
         WaveFormat = new WaveFormat(OpusSampleRate, 16, _channels);
-        RestartDecoder();
-        var granules = Ogg.GranuleCount;
-        if (granules <= 0)
-            throw Invalid("The Ogg Opus stream has no audio granules.");
-        var audibleFrames = Math.Max(0, granules - _preSkipFrames);
-        Length = checked(audibleFrames * WaveFormat.BlockAlign);
-        SeekToFrame(0);
+        try
+        {
+            RestartDecoder();
+            var granules = Ogg.GranuleCount;
+            if (granules <= 0)
+                throw Invalid("The Ogg Opus stream has no audio granules.");
+            var audibleFrames = Math.Max(0, granules - _preSkipFrames);
+            Length = checked(audibleFrames * WaveFormat.BlockAlign);
+            SeekToFrame(0);
+        }
+        catch
+        {
+            CloseDecoder();
+            throw;
+        }
     }
 
     public override WaveFormat WaveFormat { get; }
@@ -205,22 +213,30 @@ public sealed class OpusWaveStream : WaveStream
     private void RestartDecoder()
     {
         CloseDecoder();
-        _input = new FileStream(
-            _path,
-            FileMode.Open,
-            FileAccess.Read,
-            FileShare.Read | FileShare.Delete,
-            64 * 1024,
-            FileOptions.SequentialScan);
-        var decoder = OpusCodecFactory.CreateDecoder(
-            OpusSampleRate,
-            _channels);
-        _ogg = new OpusOggReadStream(decoder, _input);
-        if (!_ogg.HasNextPacket)
-            throw Invalid(
-                string.IsNullOrWhiteSpace(_ogg.LastError)
-                    ? "The Ogg stream contains no decodable Opus packets."
-                    : _ogg.LastError);
+        try
+        {
+            _input = new FileStream(
+                _path,
+                FileMode.Open,
+                FileAccess.Read,
+                FileShare.Read | FileShare.Delete,
+                64 * 1024,
+                FileOptions.SequentialScan);
+            var decoder = OpusCodecFactory.CreateDecoder(
+                OpusSampleRate,
+                _channels);
+            _ogg = new OpusOggReadStream(decoder, _input);
+            if (!_ogg.HasNextPacket)
+                throw Invalid(
+                    string.IsNullOrWhiteSpace(_ogg.LastError)
+                        ? "The Ogg stream contains no decodable Opus packets."
+                        : _ogg.LastError);
+        }
+        catch
+        {
+            CloseDecoder();
+            throw;
+        }
     }
 
     private void CloseDecoder()

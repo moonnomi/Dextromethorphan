@@ -25,39 +25,55 @@ internal static class AudioDecoderFactory
             ".dff" => new DffDopWaveStream(path),
             _ => new MediaFoundationReader(path)
         };
-        var decoder = reader switch
+        try
         {
-            DffDopWaveStream { IsDstCompressed: true } =>
-                "Apache DST decoder → native DSD → DoP 1.1",
-            DffDopWaveStream => "Native DSDIFF → DoP 1.1",
-            DsfDopWaveStream => "Native DSF → DoP 1.1",
-            _ => extension switch
+            var decoder = reader switch
             {
-                ".flac" => "Managed FLAC decoder",
-                ".ogg" => "NVorbis managed decoder",
-                ".opus" => "Managed Concentus Opus decoder",
-                ".wav" or ".wave" or ".aif" or ".aiff" or ".mp3" =>
-                    "NAudio native",
-                _ => "Windows Media Foundation"
+                DffDopWaveStream { IsDstCompressed: true } =>
+                    "Apache DST decoder → native DSD → DoP 1.1",
+                DffDopWaveStream => "Native DSDIFF → DoP 1.1",
+                DsfDopWaveStream => "Native DSF → DoP 1.1",
+                _ => extension switch
+                {
+                    ".flac" => "Managed FLAC decoder",
+                    ".ogg" => "NVorbis managed decoder",
+                    ".opus" => "Managed Concentus Opus decoder",
+                    ".wav" or ".wave" or ".aif" or ".aiff" or ".mp3" =>
+                        "NAudio native",
+                    _ => "Windows Media Foundation"
+                }
+            };
+            if (track.IsCueTrack)
+            {
+                reader = new SegmentWaveStream(
+                    reader,
+                    track.SegmentStart,
+                    track.SegmentEnd);
+                decoder += " · CUE segment";
             }
-        };
-        if (track.IsCueTrack)
-        {
-            reader = new SegmentWaveStream(
+            var waveSubFormat = extension is ".wav" or ".wave"
+                ? TryReadWaveSubFormat(path)
+                : null;
+            return new DecodedAudio(
+                track,
                 reader,
-                track.SegmentStart,
-                track.SegmentEnd);
-            decoder += " · CUE segment";
+                decoder,
+                waveSubFormat);
         }
-        var waveSubFormat = extension is ".wav" or ".wave"
-            ? TryReadWaveSubFormat(path)
-            : null;
-        return new DecodedAudio(
-            track,
-            reader,
-            decoder,
-            waveSubFormat);
+        catch
+        {
+            reader.Dispose();
+            throw;
+        }
     }
+
+    public static bool IsDsdReader(WaveStream? reader) =>
+        reader is DsfDopWaveStream or DffDopWaveStream
+        || (reader is SegmentWaveStream segment && segment.IsDsd);
+
+    public static bool IsDsdPath(string? path) =>
+        !string.IsNullOrWhiteSpace(path)
+        && Path.GetExtension(path).ToLowerInvariant() is ".dsf" or ".dff";
 
     private static WaveStream OpenFlac(string path)
     {
@@ -135,6 +151,8 @@ internal static class AudioDecoderFactory
 
     public static ISampleProvider Normalize(DecodedAudio decoded, WaveFormat target)
     {
+        if (decoded.IsDsd || IsDsdReader(decoded.Reader))
+            throw new NotSupportedException("DSD DoP streams cannot enter the PCM DSP pipeline.");
         ISampleProvider provider = new PcmWaveToSampleProvider(
             decoded.Reader,
             decoded.WaveSubFormat);
@@ -153,7 +171,7 @@ internal static class AudioDecoderFactory
     }
 
     public static long TotalSamples(DecodedAudio decoded, WaveFormat format) =>
-        (long)Math.Ceiling(decoded.Reader.TotalTime.TotalSeconds * format.SampleRate * format.Channels);
+        (long)Math.Ceiling(decoded.SourceInfo.Duration.TotalSeconds * format.SampleRate * format.Channels);
 
     private static Guid? TryReadWaveSubFormat(string path)
     {
@@ -337,6 +355,10 @@ internal sealed class MultichannelToStereoSampleProvider(
     }
 }
 
+// Captured before staging: a promotion publishes the original decoder metadata, not the
+// normalized mixer format, and never has to inspect a retired stream on the render thread.
+internal sealed record DecodedSourceInfo(AudioFormatInfo Format, string Decoder, TimeSpan Duration);
+
 internal sealed class DecodedAudio(
     Track track,
     WaveStream reader,
@@ -345,7 +367,11 @@ internal sealed class DecodedAudio(
 {
     public Track Track { get; } = track;
     public WaveStream Reader { get; } = reader;
-    public string Decoder { get; } = decoder;
+    public string Decoder => SourceInfo.Decoder;
+    public DecodedSourceInfo SourceInfo { get; } = new(
+        new(reader.WaveFormat.SampleRate, reader.WaveFormat.BitsPerSample, reader.WaveFormat.Channels,
+            reader.WaveFormat.Encoding.ToString()), decoder, reader.TotalTime);
     public Guid? WaveSubFormat { get; } = waveSubFormat;
+    public bool IsDsd { get; } = AudioDecoderFactory.IsDsdReader(reader);
     public void Dispose() => Reader.Dispose();
 }

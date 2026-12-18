@@ -1,13 +1,40 @@
 namespace Dextromethorphan.Core.Models;
 
+public enum LyricsOrigin
+{
+    Legacy = 0,
+    None = 1,
+    Embedded = 2
+}
+
+public readonly record struct StoredTrackLyrics(string Lyrics, LyricsOrigin Source);
+
 public sealed record Track
 {
+    private readonly CueSegment? _segment;
+
     public long Id { get; init; }
     public required string Path { get; init; }
-    public string? MediaPath { get; init; }
-    public string? CueSheetPath { get; init; }
-    public TimeSpan SegmentStart { get; init; }
-    public TimeSpan? SegmentEnd { get; init; }
+    public string? MediaPath
+    {
+        get => _segment?.MediaPath;
+        init { if (value != MediaPath) _segment = KeepSegment((_segment ?? CueSegment.Empty) with { MediaPath = value }); }
+    }
+    public string? CueSheetPath
+    {
+        get => _segment?.CueSheetPath;
+        init { if (value != CueSheetPath) _segment = KeepSegment((_segment ?? CueSegment.Empty) with { CueSheetPath = value }); }
+    }
+    public TimeSpan SegmentStart
+    {
+        get => _segment?.Start ?? TimeSpan.Zero;
+        init { if (value != SegmentStart) _segment = KeepSegment((_segment ?? CueSegment.Empty) with { Start = value }); }
+    }
+    public TimeSpan? SegmentEnd
+    {
+        get => _segment?.End;
+        init { if (value != SegmentEnd) _segment = KeepSegment((_segment ?? CueSegment.Empty) with { End = value }); }
+    }
     public required string Title { get; init; }
     public string Artist { get; init; } = "Unknown artist";
     /// <summary>Optional sort key supplied by the file's artist-sort tag.</summary>
@@ -47,6 +74,8 @@ public sealed record Track
     public byte[]? Artwork { get; init; }
     public string? ArtworkPath { get; init; }
     public string Lyrics { get; init; } = "";
+    public LyricsOrigin LyricsSource { get; init; } = LyricsOrigin.Embedded;
+    public bool HasLoadedLyrics { get; init; } = true;
     public IReadOnlyList<AudioChapter> Chapters { get; init; } = [];
     public bool IsMissing { get; init; }
 
@@ -102,4 +131,11 @@ public sealed record Track
     public string MetadataAutomationText =>
         $"{Title} by {DisplayArtist}, album {DisplayAlbum}, {QualityText}, " +
         $"{BitrateText}, {ChannelText}, duration {DurationText}, source {Path}";
+
+    private static CueSegment? KeepSegment(CueSegment segment) => segment == CueSegment.Empty ? null : segment;
+
+    private sealed record CueSegment(string? MediaPath, string? CueSheetPath, TimeSpan Start, TimeSpan? End)
+    {
+        public static CueSegment Empty { get; } = new(null, null, TimeSpan.Zero, null);
+    }
 }

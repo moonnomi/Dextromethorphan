@@ -22,39 +22,50 @@ public sealed record LyricsDocument(
     string? Attribution = null,
     long? SourceId = null)
 {
-    public bool CanEdit => Kind == LyricsSourceKind.LocalFile && FilePath is not null;
+    public bool CanEdit => Kind == LyricsSourceKind.LocalFile && LyricsDocumentService.HasSidecarExtension(FilePath);
 }
 
 public sealed class LyricsDocumentService(ISettingsService settings)
 {
+    private static readonly UTF8Encoding SidecarEncoding = new(false);
+
     public async Task<IReadOnlyList<LyricsDocument>> DiscoverAsync(Track track, CancellationToken cancellationToken = default)
     {
         var documents = new List<LyricsDocument>();
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         if (settings.Current.SelectedLyricFiles.TryGetValue(track.Path, out var selected))
-            await AddFileAsync(selected, documents, seen, cancellationToken);
+            await AddFileAsync(track, selected, documents, seen, cancellationToken);
 
         var directory = Path.GetDirectoryName(track.EffectiveMediaPath);
         if (!string.IsNullOrWhiteSpace(directory) && Directory.Exists(directory))
         {
             var stem = Path.GetFileNameWithoutExtension(track.EffectiveMediaPath);
             foreach (var extension in new[] { ".lrc", ".txt" })
-                await AddFileAsync(Path.Combine(directory, stem + extension), documents, seen, cancellationToken);
+                await AddFileAsync(track, Path.Combine(directory, stem + extension), documents, seen, cancellationToken);
             try
             {
                 foreach (var path in Directory.EnumerateFiles(directory, stem + ".*.lrc").OrderBy(path => path, StringComparer.OrdinalIgnoreCase).Take(32))
-                    await AddFileAsync(path, documents, seen, cancellationToken);
+                    await AddFileAsync(track, path, documents, seen, cancellationToken);
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { }
 
             foreach (var candidateStem in CandidateNames(track))
                 foreach (var extension in new[] { ".lrc", ".txt" })
-                    await AddFileAsync(Path.Combine(directory, candidateStem + extension), documents, seen, cancellationToken);
+                    await AddFileAsync(track, Path.Combine(directory, candidateStem + extension), documents, seen, cancellationToken);
         }
 
-        if (!string.IsNullOrWhiteSpace(track.Lyrics)
-            && documents.All(document => !document.Content.Equals(track.Lyrics, StringComparison.Ordinal)))
-            documents.Add(new LyricsDocument(track.Lyrics, "Embedded lyrics", LyricsSourceKind.Embedded));
+        if (!string.IsNullOrWhiteSpace(track.Lyrics))
+        {
+            if (track.LyricsSource == LyricsOrigin.Embedded)
+            {
+                documents.Add(new LyricsDocument(track.Lyrics, "Embedded lyrics", LyricsSourceKind.Embedded));
+            }
+            else if (track.LyricsSource == LyricsOrigin.Legacy
+                     && documents.All(document => !document.Content.Equals(track.Lyrics, StringComparison.Ordinal)))
+            {
+                documents.Add(new LyricsDocument(track.Lyrics, "Stored lyrics (unverified)", LyricsSourceKind.Embedded));
+            }
+        }
         return documents;
     }
 
@@ -63,22 +74,24 @@ public sealed class LyricsDocumentService(ISettingsService settings)
 
     public async Task<LyricsDocument> ChooseAsync(Track track, string path, CancellationToken cancellationToken = default)
     {
-        var document = await ReadFileAsync(path, cancellationToken);
+        var document = await ReadFileAsync(track, path, cancellationToken);
         await settings.UpdateAsync(value => value.SelectedLyricFiles[track.Path] = document.FilePath!, cancellationToken);
         return document;
     }
 
     public async Task<LyricsDocument> SaveAsync(Track track, string content, LyricsDocument? current, CancellationToken cancellationToken = default)
     {
-        if (content.Length > LrcParser.MaximumContentLength) throw new InvalidDataException("Lyrics exceed the 2 MB safety limit.");
-        var path = current is { CanEdit: true, FilePath: { } existing }
+        if (content.Length > LrcParser.MaximumContentLength
+            || SidecarEncoding.GetByteCount(content) > LrcParser.MaximumContentLength)
+            throw new InvalidDataException("Lyrics exceed the 2 MB safety limit.");
+        var path = current is { Kind: LyricsSourceKind.LocalFile, FilePath: { } existing }
             ? existing
             : Path.ChangeExtension(track.EffectiveMediaPath, ".lrc");
-        var fullPath = Path.GetFullPath(path);
+        var fullPath = CheckedSidecarPath(track, path);
         var temporary = fullPath + ".tmp-" + Guid.NewGuid().ToString("N");
         try
         {
-            await File.WriteAllTextAsync(temporary, content, new UTF8Encoding(false), cancellationToken);
+            await File.WriteAllTextAsync(temporary, content, SidecarEncoding, cancellationToken);
             File.Move(temporary, fullPath, true);
         }
         finally
@@ -91,17 +104,29 @@ public sealed class LyricsDocumentService(ISettingsService settings)
 
     public async Task RemoveAsync(Track track, LyricsDocument document, CancellationToken cancellationToken = default)
     {
-        if (!document.CanEdit || document.FilePath is not { } filePath) return;
-        var extension = Path.GetExtension(filePath);
-        if (!extension.Equals(".lrc", StringComparison.OrdinalIgnoreCase)
-            && !extension.Equals(".txt", StringComparison.OrdinalIgnoreCase))
-            throw new InvalidOperationException("Only local lyric sidecars can be removed.");
-        File.Delete(filePath);
+        if (document.Kind != LyricsSourceKind.LocalFile || document.FilePath is not { } filePath) return;
+        File.Delete(CheckedSidecarPath(track, filePath));
         await settings.UpdateAsync(value => value.SelectedLyricFiles.Remove(track.Path), cancellationToken);
     }
 
+    internal static bool HasSidecarExtension(string? path)
+    {
+        var extension = Path.GetExtension(path);
+        return string.Equals(extension, ".lrc", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(extension, ".txt", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static string CheckedSidecarPath(Track track, string path)
+    {
+        var fullPath = Path.GetFullPath(path);
+        if (!HasSidecarExtension(fullPath)
+            || string.Equals(fullPath, Path.GetFullPath(track.EffectiveMediaPath), StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException("Choose a separate .lrc or .txt lyric sidecar, not the audio file.");
+        return fullPath;
+    }
+
     private static async Task AddFileAsync(
-        string path,
+        Track track, string path,
         ICollection<LyricsDocument> target,
         ISet<string> seen,
         CancellationToken cancellationToken)
@@ -110,27 +135,50 @@ public sealed class LyricsDocumentService(ISettingsService settings)
         try { fullPath = Path.GetFullPath(path); }
         catch (Exception exception) when (exception is ArgumentException or NotSupportedException or PathTooLongException) { return; }
         if (!seen.Add(fullPath) || !File.Exists(fullPath)) return;
-        try { target.Add(await ReadFileAsync(fullPath, cancellationToken)); }
+        try { target.Add(await ReadFileAsync(track, fullPath, cancellationToken)); }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException) { }
     }
 
-    private static async Task<LyricsDocument> ReadFileAsync(string path, CancellationToken cancellationToken)
+    private static async Task<LyricsDocument> ReadFileAsync(Track track, string path, CancellationToken cancellationToken)
     {
-        var fullPath = Path.GetFullPath(path);
-        var info = new FileInfo(fullPath);
-        if (!info.Exists) throw new FileNotFoundException("Lyrics file was not found.", fullPath);
-        if (info.Length > LrcParser.MaximumContentLength) throw new InvalidDataException("Lyrics file exceeds the 2 MB safety limit.");
-        var bytes = await File.ReadAllBytesAsync(fullPath, cancellationToken);
-        return new LyricsDocument(LyricTextDecoder.Decode(bytes), Path.GetFileName(fullPath), LyricsSourceKind.LocalFile, fullPath);
+        var fullPath = CheckedSidecarPath(track, path);
+        await using var stream = new FileStream(
+            fullPath,
+            FileMode.Open,
+            FileAccess.Read,
+            FileShare.ReadWrite,
+            bufferSize: 16_384,
+            useAsync: true);
+        if (stream.Length > LrcParser.MaximumContentLength)
+            throw new InvalidDataException("Lyrics file exceeds the 2 MB safety limit.");
+
+        var maxBytes = LrcParser.MaximumContentLength;
+        using var bufferStream = new MemoryStream(Math.Min((int)stream.Length, 65_536));
+        var chunk = new byte[16_384];
+        while (true)
+        {
+            var remaining = maxBytes - (int)bufferStream.Length + 1;
+            var toRead = Math.Min(chunk.Length, remaining);
+            var read = await stream.ReadAsync(chunk.AsMemory(0, toRead), cancellationToken);
+            if (read == 0) break;
+            bufferStream.Write(chunk, 0, read);
+            if (bufferStream.Length > maxBytes)
+                throw new InvalidDataException("Lyrics file exceeds the 2 MB safety limit.");
+        }
+
+        return new LyricsDocument(
+            LyricTextDecoder.Decode(bufferStream.GetBuffer().AsSpan(0, (int)bufferStream.Length)),
+            Path.GetFileName(fullPath),
+            LyricsSourceKind.LocalFile,
+            fullPath);
     }
+
+    private static readonly HashSet<char> InvalidFileNameChars = [.. Path.GetInvalidFileNameChars()];
 
     private static IEnumerable<string> CandidateNames(Track track)
     {
-        static string Clean(string value)
-        {
-            var invalid = Path.GetInvalidFileNameChars().ToHashSet();
-            return string.Concat(value.Select(character => invalid.Contains(character) ? '_' : character)).Trim();
-        }
+        static string Clean(string value) =>
+            string.Concat(value.Select(character => InvalidFileNameChars.Contains(character) ? '_' : character)).Trim();
         var title = Clean(track.Title);
         if (title.Length > 0) yield return title;
         var artistTitle = Clean(track.DisplayArtist + " - " + track.Title);

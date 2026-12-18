@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Security.Cryptography;
@@ -14,7 +15,7 @@ namespace Dextromethorphan.Infrastructure.Library;
 public sealed class MetadataMatchService(HttpClient client, AppPaths paths, ISettingsService settings) : IMetadataMatchService
 {
     private static readonly SemaphoreSlim RateGate = new(1, 1);
-    private static DateTimeOffset _lastRequest = DateTimeOffset.MinValue;
+    private static long _lastRequest;
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web) { DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull };
 
     public async Task<IReadOnlyList<MetadataMatch>> SearchAsync(Track track, MetadataMatchProvider provider, CancellationToken cancellationToken = default)
@@ -72,15 +73,22 @@ public sealed class MetadataMatchService(HttpClient client, AppPaths paths, ISet
 
     private async Task<HttpResponseMessage> GetAsync(string uri, string userAgent, CancellationToken cancellationToken)
     {
-        await RateGate.WaitAsync(cancellationToken);
+        using var request = new HttpRequestMessage(HttpMethod.Get, uri);
+        request.Headers.UserAgent.Add(ProductInfoHeaderValue.Parse(userAgent));
+        return await SendPacedAsync(client, request, cancellationToken).ConfigureAwait(false);
+    }
+
+    // Share the catalog rate limit with other MusicBrainz callers in this process.
+    internal static async Task<HttpResponseMessage> SendPacedAsync(HttpClient client, HttpRequestMessage request, CancellationToken cancellationToken)
+    {
+        await RateGate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            var delay = TimeSpan.FromMilliseconds(1_100) - (DateTimeOffset.UtcNow - _lastRequest);
-            if (delay > TimeSpan.Zero) await Task.Delay(delay, cancellationToken);
-            using var request = new HttpRequestMessage(HttpMethod.Get, uri);
-            request.Headers.UserAgent.Add(ProductInfoHeaderValue.Parse(userAgent));
-            _lastRequest = DateTimeOffset.UtcNow;
-            return await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+            var delay = _lastRequest == 0 ? TimeSpan.Zero : TimeSpan.FromMilliseconds(1_100) - Stopwatch.GetElapsedTime(_lastRequest);
+            if (delay > TimeSpan.Zero) await Task.Delay(delay, cancellationToken).ConfigureAwait(false);
+            cancellationToken.ThrowIfCancellationRequested();
+            _lastRequest = Stopwatch.GetTimestamp();
+            return await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
         }
         finally { RateGate.Release(); }
     }
