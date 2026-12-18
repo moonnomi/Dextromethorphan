@@ -291,6 +291,54 @@ public sealed class CueSheetTests : IDisposable
     }
 
     [Fact]
+    public async Task MovingAnAlbumDirectoryInAndOutReconcilesTracksAndBurstWritesDoNotReportFailure()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var root = Directory.CreateDirectory(Path.Combine(_root, "library")).FullName;
+        var outside = Directory.CreateDirectory(Path.Combine(_root, "album-staging")).FullName;
+        var inside = Path.Combine(root, "Live.Vol.2");
+        var track = Path.Combine(inside, "song.wav");
+        File.Copy(Path.Combine(AppContext.BaseDirectory, "Fixtures", "AudioFormats", "reference.wav"), Path.Combine(outside, "song.wav"));
+        var paths = new AppPaths(Path.Combine(_root, "state"));
+        var settings = new JsonSettingsService(paths);
+        await settings.InitializeAsync(ct);
+        var repository = new SqliteLibraryRepository(paths);
+        await repository.InitializeAsync(ct);
+        await using var scanner = new LibraryScanner(repository, new TagLibMetadataReader(), new ArtworkCache(paths, settings), paths);
+        var failures = new System.Collections.Concurrent.ConcurrentQueue<string>();
+        scanner.FailureOccurred += (_, error) => failures.Enqueue(error.Message);
+        scanner.StartWatching([root]);
+        Directory.Move(outside, inside);
+        await WaitForTrackAsync(false);
+        var added = await repository.GetByPathAsync(track, ct);
+        var fileUpdated = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        scanner.FilesChanged += (_, args) =>
+        {
+            if (args.Changes.Any(change => change.Path == track && change.Kind == LibraryFileChangeKind.AddedOrUpdated))
+                fileUpdated.TrySetResult();
+        };
+        var timestamp = DateTime.UtcNow;
+        for (var i = 0; i < 120; i++)
+        {
+            File.SetLastWriteTimeUtc(track, timestamp.AddSeconds(i));
+            if (i % 3 == 0) await Task.Delay(1, ct);
+        }
+        await fileUpdated.Task.WaitAsync(TimeSpan.FromSeconds(15), ct);
+        Directory.Move(inside, outside);
+        await WaitForTrackAsync(true);
+        Assert.Equal(added!.Id, (await repository.GetByPathAsync(track, ct))!.Id);
+        Assert.Empty(failures);
+
+        async Task WaitForTrackAsync(bool missing)
+        {
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            deadline.CancelAfter(TimeSpan.FromSeconds(15));
+            while ((await repository.GetByPathAsync(track, deadline.Token))?.IsMissing != missing)
+                await Task.Delay(40, deadline.Token);
+        }
+    }
+
+    [Fact]
     public async Task CueReconciliationMarksRemovedVirtualTracksMissing()
     {
         var cancellationToken = TestContext.Current.CancellationToken;

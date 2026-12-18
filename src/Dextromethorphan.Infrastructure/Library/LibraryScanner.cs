@@ -23,7 +23,10 @@ public sealed class LibraryScanner(
         ".jpg", ".jpeg", ".png", ".gif", ".bmp", ".tif", ".tiff", ".webp"
     };
     private readonly List<FileSystemWatcher> _watchers = [];
-    private readonly ConcurrentDictionary<string, CancellationTokenSource> _debounce = new(StringComparer.OrdinalIgnoreCase);
+    // Each pending worker owns and disposes its source. Cancel/replace/retire are serialized
+    // so a second change cannot dispose or cancel a source out from under its worker.
+    private readonly object _debounceGate = new();
+    private readonly Dictionary<string, CancellationTokenSource> _debounce = new(StringComparer.OrdinalIgnoreCase);
     private readonly object _stateGate = new();
     private readonly AsyncPauseGate _pause = new();
     private readonly ScanCheckpointStore _checkpoints = new(paths);
@@ -454,9 +457,10 @@ public sealed class LibraryScanner(
         var exclusions = NormalizePaths(excluded ?? []);
         foreach (var root in CollapseRoots(roots).Where(Directory.Exists))
         {
+            FileSystemWatcher? watcher = null, directories = null;
             try
             {
-                var watcher = new FileSystemWatcher(root)
+                watcher = new FileSystemWatcher(root)
                 {
                     IncludeSubdirectories = true,
                     NotifyFilter = NotifyFilters.FileName | NotifyFilters.LastWrite | NotifyFilters.Size,
@@ -468,8 +472,32 @@ public sealed class LibraryScanner(
                 watcher.Deleted += (_, e) => OnChanged(e.FullPath, root, exclusions);
                 watcher.Renamed += (_, e) => OnRenamed(e, root, exclusions);
                 watcher.Error += (_, _) => QueueRootRescan(root, exclusions);
+                // A populated directory moved as one unit does not generate a file event
+                // for each child. A directory-only filter distinguishes removals from file
+                // deletes (even for dotted album names) without a global rescan per file.
+                directories = new FileSystemWatcher(root)
+                {
+                    IncludeSubdirectories = true,
+                    NotifyFilter = NotifyFilters.DirectoryName,
+                    InternalBufferSize = 4096
+                };
+                directories.Created += (_, e) => OnDirectoryChanged(e.FullPath);
+                directories.Deleted += (_, e) => OnDirectoryChanged(e.FullPath);
+                directories.Renamed += (_, e) =>
+                {
+                    if (!IsExcluded(e.OldFullPath, exclusions) || !IsExcluded(e.FullPath, exclusions))
+                        QueueRootRescan(root, exclusions);
+                };
+                directories.Error += (_, _) => QueueRootRescan(root, exclusions);
+                void OnDirectoryChanged(string path)
+                {
+                    if (!IsExcluded(path, exclusions)) QueueRootRescan(root, exclusions);
+                }
+
                 watcher.EnableRaisingEvents = true;
-                _watchers.Add(watcher);
+                directories.EnableRaisingEvents = true;
+                lock (_stateGate) _watchers.AddRange([watcher, directories]);
+                watcher = directories = null; // The published pair is owned by StopWatching.
                 UpdateSourceStatus(root, true, true, null, null);
             }
             catch (IOException exception)
@@ -480,21 +508,51 @@ public sealed class LibraryScanner(
             {
                 UpdateSourceStatus(root, Directory.Exists(root), false, null, exception.Message);
             }
+            finally
+            {
+                watcher?.Dispose();
+                directories?.Dispose();
+            }
         }
     }
 
     public void StopWatching()
     {
-        foreach (var watcher in _watchers) watcher.Dispose();
-        _watchers.Clear();
+        FileSystemWatcher[] stopped;
         lock (_stateGate)
         {
+            stopped = _watchers.ToArray();
+            _watchers.Clear();
             foreach (var (root, status) in _sourceStatuses.ToArray())
                 _sourceStatuses[root] = status with { IsWatching = false };
         }
+        foreach (var watcher in stopped) watcher.Dispose();
+        lock (_debounceGate)
+        {
+            var pending = _debounce.Values.ToArray();
+            _debounce.Clear();
+            foreach (var source in pending) source.Cancel();
+        }
         SourceStatusesChanged?.Invoke(this, EventArgs.Empty);
-        foreach (var source in _debounce.Values) { source.Cancel(); source.Dispose(); }
-        _debounce.Clear();
+    }
+
+    private CancellationTokenSource BeginDebounce(string key)
+    {
+        lock (_debounceGate)
+        {
+            if (_debounce.TryGetValue(key, out var previous)) previous.Cancel();
+            return _debounce[key] = new CancellationTokenSource();
+        }
+    }
+
+    private void EndDebounce(string key, CancellationTokenSource source)
+    {
+        lock (_debounceGate)
+        {
+            if (_debounce.TryGetValue(key, out var active) && ReferenceEquals(active, source))
+                _debounce.Remove(key);
+            source.Dispose();
+        }
     }
 
     private static bool IsExcluded(string path, IReadOnlyList<string> exclusions) =>
@@ -536,8 +594,7 @@ public sealed class LibraryScanner(
 
     private void QueueFileUpdate(string path, string watcherRoot, IReadOnlyList<string> exclusions)
     {
-        var source = new CancellationTokenSource();
-        _debounce.AddOrUpdate(path, source, (_, old) => { old.Cancel(); old.Dispose(); return source; });
+        var source = BeginDebounce(path);
         _ = Task.Run(async () =>
         {
             try
@@ -593,7 +650,7 @@ public sealed class LibraryScanner(
             {
                 ReportFailure(SourceRootFor(path), path, exception);
             }
-            finally { _debounce.TryRemove(new KeyValuePair<string, CancellationTokenSource>(path, source)); source.Dispose(); }
+            finally { EndDebounce(path, source); }
         });
     }
 
@@ -650,16 +707,7 @@ public sealed class LibraryScanner(
     private void QueueRenameUpdate(string previousPath, string path)
     {
         var key = previousPath + "\0" + path;
-        var source = new CancellationTokenSource();
-        _debounce.AddOrUpdate(
-            key,
-            source,
-            (_, old) =>
-            {
-                old.Cancel();
-                old.Dispose();
-                return source;
-            });
+        var source = BeginDebounce(key);
         _ = Task.Run(async () =>
         {
             try
@@ -701,30 +749,14 @@ public sealed class LibraryScanner(
             {
                 ReportFailure(SourceRootFor(path), path, exception);
             }
-            finally
-            {
-                _debounce.TryRemove(
-                    new KeyValuePair<string, CancellationTokenSource>(
-                        key,
-                        source));
-                source.Dispose();
-            }
+            finally { EndDebounce(key, source); }
         });
     }
 
     private void QueueRootRescan(string root, IReadOnlyList<string> exclusions)
     {
         var key = "rescan\0" + root;
-        var source = new CancellationTokenSource();
-        _debounce.AddOrUpdate(
-            key,
-            source,
-            (_, previous) =>
-            {
-                previous.Cancel();
-                previous.Dispose();
-                return source;
-            });
+        var source = BeginDebounce(key);
         _ = Task.Run(async () =>
         {
             try
@@ -752,14 +784,7 @@ public sealed class LibraryScanner(
             {
                 ReportFailure(root, root, exception);
             }
-            finally
-            {
-                _debounce.TryRemove(
-                    new KeyValuePair<string, CancellationTokenSource>(
-                        key,
-                        source));
-                source.Dispose();
-            }
+            finally { EndDebounce(key, source); }
         });
     }
 
@@ -1038,8 +1063,11 @@ public sealed class LibraryScanner(
         }
     }
 
-    private bool IsWatched(string root) =>
-        _watchers.Any(watcher => watcher.Path.Equals(root, StringComparison.OrdinalIgnoreCase));
+    private bool IsWatched(string root)
+    {
+        lock (_stateGate)
+            return _watchers.Any(watcher => watcher.Path.Equals(root, StringComparison.OrdinalIgnoreCase));
+    }
 
     private string SourceRootFor(string path)
     {
