@@ -114,7 +114,11 @@ public sealed partial class PlaybackLifecycleAndCoordinatorTests
         Assert.Empty(h.Queue.Items);
         Assert.Null(h.Audio.Snapshot.Track);
         Assert.Equal(PlaybackState.Stopped, h.Audio.Snapshot.State);
-        Assert.Equal(0, h.ViewModel.DurationSeconds);
+        Assert.Equal(TimeSpan.Zero, h.Audio.Snapshot.Duration);
+        Assert.Equal(TimeSpan.Zero, h.Audio.Snapshot.Position);
+        Assert.Equal("0:00", h.ViewModel.DurationText);
+        Assert.Equal("0:00", h.ViewModel.PositionText);
+        Assert.Equal(1d, h.ViewModel.DurationSeconds); // slider range floor, not the displayed duration
         Assert.Single(h.Audio.PlayedTracks);
         h.ViewModel.UndoQueueCommand.Execute(null); // restoring structure alone should not autoplay
         Assert.Equal(PlaybackState.Stopped, h.Audio.Snapshot.State);
