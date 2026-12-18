@@ -152,8 +152,13 @@ public sealed class PublicAlbumCoverLookup
 
     private async Task<HttpResponseMessage> SearchAsync(string endpoint, string field, PublicAlbumKey key, CancellationToken cancellation)
     {
-        static string Quote(string value) => "\"" + value.Replace("\"", "\\\"", StringComparison.Ordinal) + "\"";
-        var query = $"{field}:{Quote(key.Album)} AND artist:{Quote(key.Artist)}";
+        // Slash must be escaped for the search parser even inside a phrase.
+        static string Quote(string value) => "\"" + value.Replace("\"", "\\\"", StringComparison.Ordinal)
+            .Replace("/", "\\/", StringComparison.Ordinal) + "\"";
+        var credit = key.Artist.Equals("Various Artists", StringComparison.OrdinalIgnoreCase)
+            ? "arid:89ad4ac3-39f7-470e-963a-56509c546377" // MusicBrainz's official Various Artists credit
+            : $"artist:{Quote(key.Artist)}";
+        var query = $"{field}:{Quote(key.Album)} AND {credit}";
         using var request = Request(HttpMethod.Get, $"https://musicbrainz.org/ws/2/{endpoint}/?query=" +
             Uri.EscapeDataString(query) + $"&fmt=json&limit={MatchLimit.ToString(System.Globalization.CultureInfo.InvariantCulture)}");
         request.Headers.Accept.ParseAdd("application/json");

@@ -291,8 +291,20 @@ public sealed class CueSheetTests : IDisposable
 
     public void Dispose()
     {
-        Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
-        if (Directory.Exists(_root))
-            Directory.Delete(_root, recursive: true);
+        // FileSystemWatcher cancellation can briefly leave the fixture's SQLite
+        // handle alive after assertions have completed. Retry cleanup only.
+        for (var attempt = 0; ; attempt++)
+        {
+            Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+            try
+            {
+                if (Directory.Exists(_root)) Directory.Delete(_root, recursive: true);
+                return;
+            }
+            catch (IOException) when (attempt < 8)
+            {
+                Thread.Sleep(50);
+            }
+        }
     }
 }

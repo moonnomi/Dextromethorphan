@@ -17,6 +17,32 @@ public sealed class DiscordPresenceTests
     private static readonly Track Song = new() { Path = @"C:\fixture\private.flac", Title = "One", Artist = "Two", Album = "Three", ArtworkPath = @"C:\cover.jpg" };
 
     [Fact]
+    public void LyricChangesCanUseAnEarlySlotButNeverFloodTheRollingWindow()
+    {
+        var cadence = new DiscordActivityCadence();
+        var now = TimeSpan.Zero;
+        Assert.Equal(TimeSpan.Zero, cadence.Delay(now, changedLyric: true));
+        cadence.Record(now);
+        Assert.Equal(TimeSpan.FromSeconds(1), cadence.Delay(now, changedLyric: true));
+        Assert.Equal(TimeSpan.FromMilliseconds(4100), cadence.Delay(now, changedLyric: false));
+        now += TimeSpan.FromSeconds(1);
+        cadence.Record(now);
+        Assert.Equal(TimeSpan.FromMilliseconds(4100), cadence.Delay(now, changedLyric: true));
+        var sent = new List<TimeSpan> { TimeSpan.Zero, now };
+        for (var i = 0; i < 25; i++)
+        {
+            now += cadence.Delay(now, changedLyric: true);
+            cadence.Record(now);
+            Assert.True(sent.Count(t => now - t < TimeSpan.FromSeconds(20)) < 5);
+            sent.Add(now);
+        }
+        now += TimeSpan.FromSeconds(25);
+        Assert.Equal(TimeSpan.Zero, cadence.Delay(now, changedLyric: true));
+        cadence.Record(now);
+        Assert.Equal(TimeSpan.FromSeconds(1), cadence.Delay(now, changedLyric: true));
+    }
+
+    [Fact]
     public void SharesOneShortTimedLyricOnlyWithItsOwnOptIn()
     {
         var at = DateTimeOffset.FromUnixTimeSeconds(1000);
@@ -180,7 +206,7 @@ public sealed class DiscordPresenceTests
         var image=(await Read()).Json;
         var assets=image.GetProperty("args").GetProperty("activity").GetProperty("assets");
         Assert.Equal(DiscordAlbumCoverTests.FixtureUrl, assets.GetProperty("large_image").GetString());
-        Assert.Equal(new[]{"large_image","large_text"},assets.EnumerateObject().Select(p=>p.Name).Order().ToArray());
+        Assert.Equal("large_image", Assert.Single(assets.EnumerateObject()).Name);
         await Send(1,new{cmd="SET_ACTIVITY",nonce=image.GetProperty("nonce").GetString()}); await withCover;
         var clearing=ipc.SetAsync(null,ct); var clear=await Read();
         Assert.Equal(JsonValueKind.Null,clear.Json.GetProperty("args").GetProperty("activity").ValueKind);

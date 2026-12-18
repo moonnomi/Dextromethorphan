@@ -28,6 +28,29 @@ public sealed class DiscordAlbumCoverTests
         Assert.Equal("AC/DC", PublicAlbumKey.FromTags("Fixture album", "", "AC/DC")!.Artist);
     }
 
+    [Fact]
+    public async Task CompilationLookupEscapesSlashAndUsesVariousArtistsId()
+    {
+        var key = PublicAlbumKey.FromTags("Split/Example", "Various Artists", "Not in the query")!;
+        using var client = new HttpClient(new Handler((request, _) =>
+        {
+            if (request.Method == HttpMethod.Get)
+            {
+                var query = Uri.UnescapeDataString(request.RequestUri!.Query);
+                Assert.Contains("release:\"Split\\/Example\" AND arid:89ad4ac3-39f7-470e-963a-56509c546377", query, StringComparison.Ordinal);
+                Assert.DoesNotContain("Not in the query", query, StringComparison.Ordinal);
+                return Json(new { count = 1, releases = new[] { new Dictionary<string, object> {
+                    ["id"] = Release, ["title"] = key.Album, ["status"] = "Official",
+                    ["release-group"] = new { id = Group },
+                    ["artist-credit"] = new[] { new { name = key.Artist } }
+                } } });
+            }
+            Assert.Equal($"/release/{Release}/front-500", request.RequestUri!.AbsolutePath);
+            return Redirect(FixtureUrl);
+        }));
+        Assert.Equal(FixtureUrl, (await NewLookup(client).FindAsync(key, TestContext.Current.CancellationToken))?.ImageUrl.AbsoluteUri);
+    }
+
     [Theory]
     [InlineData("https://example.test/cover.jpg")]
     [InlineData("http://archive.org/download/image.jpg")]

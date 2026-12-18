@@ -10,6 +10,7 @@ namespace Dextromethorphan.App.WindowsIntegration;
 internal sealed record PresenceActivity(string Details, string? State, long? Start, long? End)
 {
     public PublicAlbumCover? Cover { get; init; }
+    public bool IsSyncedLyric { get; init; }
 
     public static PresenceActivity Create(DiscordPresenceOptions options, Track track, TimeSpan position, TimeSpan duration, double speed, DateTimeOffset now, string? currentLyric = null)
     {
@@ -18,14 +19,16 @@ internal sealed record PresenceActivity(string Details, string? State, long? Sta
         var album = options.ShareAlbum ? SafeText(track.Album) : null;
         var byline = artist is null ? album : album is null ? artist : Trim(artist + " · " + album);
         var details = title ?? "Listening to music";
-        if (options.ShareSyncedLyric && FormatLyric(currentLyric) is { } lyric)
-            byline = lyric; // The activity's single secondary line normally shows artist/album.
-        if (!options.ShareTime || duration <= TimeSpan.Zero) return new(details, byline, null, null);
+        var lyric = options.ShareSyncedLyric ? FormatLyric(currentLyric) : null;
+        if (lyric is not null) byline = lyric;
+        if (!options.ShareTime || duration <= TimeSpan.Zero)
+            return new(details, byline, null, null) { IsSyncedLyric = lyric is not null };
         speed = double.IsFinite(speed) ? Math.Clamp(speed, .25, 4) : 1;
         var length = Math.Clamp(duration.TotalSeconds, 0, 366 * 86400);
         var progress = Math.Clamp(position.TotalSeconds, 0, length);
         var current = now.ToUnixTimeSeconds();
-        return new(details, byline, current - (long)Math.Round(progress / speed), current + (long)Math.Round((length - progress) / speed));
+        return new(details, byline, current - (long)Math.Round(progress / speed), current + (long)Math.Round((length - progress) / speed))
+            { IsSyncedLyric = lyric is not null };
     }
 
     internal static string? FormatLyric(string? text)
@@ -94,7 +97,8 @@ internal sealed class DiscordPresencePublisher
     private readonly Func<string, CancellationToken, Task<IPresenceSession>> _connect;
     private readonly Action<string> _status;
     private readonly TimeSpan _retry;
-    private readonly TimeSpan _spacing;
+    private readonly TimeSpan? _spacing;
+    private readonly DiscordActivityCadence _cadence = new();
     private readonly Task _worker;
     private string? _id;
     private PresenceActivity? _desired;
@@ -117,7 +121,7 @@ internal sealed class DiscordPresencePublisher
         _status = status;
         _connect = connect ?? DiscordPipeSession.ConnectAsync;
         _retry = retry ?? TimeSpan.FromSeconds(20);
-        _spacing = spacing ?? TimeSpan.FromSeconds(4);
+        _spacing = spacing;
         _worker = Task.Run(RunAsync);
     }
 
@@ -167,6 +171,8 @@ internal sealed class DiscordPresencePublisher
         int seenPrivacy = 0;
         var wait = Timeout.InfiniteTimeSpan;
         long lastWrite = 0, lastFailure = 0;
+        var clockStart = Stopwatch.GetTimestamp();
+        PresenceActivity? lastContent = null;
         long sent = -1;
         while (true)
         {
@@ -207,8 +213,17 @@ internal sealed class DiscordPresencePublisher
                 // Recheck consent/track after the await. Never publish a stale handshake-time snapshot.
                 lock (_gate) if (version != _version || _stopping) { SignalLocked(); continue; }
                 if (sent == version) continue;
-                if (lastWrite != 0 && _spacing - Stopwatch.GetElapsedTime(lastWrite) is var cool && cool > TimeSpan.Zero)
-                { wait = cool; continue; }
+                var now = Stopwatch.GetElapsedTime(clockStart);
+                var changedLyric = desired.IsSyncedLyric &&
+                    !string.Equals(lastContent?.State, desired.State, StringComparison.Ordinal);
+                var cool = _spacing is { } legacy
+                    ? (lastWrite == 0 ? TimeSpan.Zero : legacy - Stopwatch.GetElapsedTime(lastWrite))
+                    : _cadence.Delay(now, changedLyric);
+                if (cool > TimeSpan.Zero) { wait = cool; continue; }
+                // Re-check just before writing: paced work must never resurrect an
+                // old line after the user disables sharing or changes tracks.
+                lock (_gate) if (version != _version || _stopping) { SignalLocked(); continue; }
+                _cadence.Record(now);
                 using var write = new CancellationTokenSource(TimeSpan.FromMilliseconds(1600));
                 try { await session.SetAsync(cover is not null ? desired with { Cover = cover } : desired, write.Token).ConfigureAwait(false); }
                 catch (DiscordRejectedException) when (cover is not null)
@@ -225,7 +240,7 @@ internal sealed class DiscordPresencePublisher
                     }
                     continue;
                 }
-                sent = version; lastWrite = Stopwatch.GetTimestamp();
+                sent = version; lastWrite = Stopwatch.GetTimestamp(); lastContent = desired;
                 _status("Activity accepted by Discord desktop.");
                 TryStartCoverLookup(version);
             }
