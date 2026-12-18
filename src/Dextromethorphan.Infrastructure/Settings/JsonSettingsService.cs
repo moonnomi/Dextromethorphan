@@ -293,7 +293,8 @@ public sealed class JsonSettingsService(AppPaths paths) : ISettingsService
             view.ColumnWidths = (view.ColumnWidths ?? new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase))
                 .Where(item => item.Key.Length <= 64 && double.IsFinite(item.Value))
                 .Take(32)
-                .ToDictionary(item => item.Key, item => Math.Clamp(item.Value, 40, 800), StringComparer.OrdinalIgnoreCase);
+                .GroupBy(item => item.Key, StringComparer.OrdinalIgnoreCase)
+                .ToDictionary(group => group.Key, group => Math.Clamp(group.Last().Value, 40, 800), StringComparer.OrdinalIgnoreCase);
             normalizedViews[pair.Key.Trim()] = view;
         }
         settings.ViewSettings = normalizedViews;
@@ -431,7 +432,7 @@ public sealed class JsonSettingsService(AppPaths paths) : ISettingsService
         var normalized = new List<ShortcutBinding>();
         foreach (var binding in settings.Shortcuts)
         {
-            if (string.IsNullOrWhiteSpace(binding.Action) || string.IsNullOrWhiteSpace(binding.Gesture)) continue;
+            if (binding is null || string.IsNullOrWhiteSpace(binding.Action) || string.IsNullOrWhiteSpace(binding.Gesture)) continue;
             var gestureText = ShortcutGesture.TryParse(binding.Gesture, out var gesture) ? gesture.ToString() : binding.Gesture.Trim();
             if (gestureText.Length > 128) continue;
             normalized.Add(new ShortcutBinding

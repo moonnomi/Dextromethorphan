@@ -34,6 +34,24 @@ public sealed class SettingsMilestoneTests : IDisposable
     }
 
     [Fact]
+    public async Task OptionalShortcutAndColumnEntriesCannotBreakSettingsStartup()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var paths = new AppPaths(_root);
+        paths.EnsureCreated();
+        await File.WriteAllTextAsync(paths.SettingsFile, """
+            {"Volume":0.37,"Shortcuts":[null,{"Action":"play","Gesture":"Ctrl+P"}],
+             "ViewSettings":{"Songs":{"ColumnWidths":{"Title":42,"TITLE":240}}}}
+            """, ct);
+        var service = new JsonSettingsService(paths);
+        await service.InitializeAsync(ct);
+        Assert.Equal(.37, service.Current.Volume);
+        Assert.Equal("play", Assert.Single(service.Current.Shortcuts).Action);
+        Assert.Equal(240, service.Current.ViewSettings["Songs"].ColumnWidths["Title"]);
+        await new JsonSettingsService(paths).InitializeAsync(ct);
+    }
+
+    [Fact]
     public async Task CrossfadeAndGlowOptionsSurviveReloadAndReset()
     {
         var service = new JsonSettingsService(new AppPaths(_root));
