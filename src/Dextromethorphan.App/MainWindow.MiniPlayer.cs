@@ -26,12 +26,15 @@ public partial class MainWindow
     private Point? _miniAnchor;
     private bool _miniDetached;
     private bool _squareFace;
+    private bool _classicTransportFace;
+    private bool _lastPoseWasClassic;
     private double _settleTangent;
     private AnimationClock? _transportSettle;
     private TransportPose _settleFrom;
     private TransportPose _settleTo;
     internal bool IsMiniPlayerDetached => _miniDetached;
     internal bool IsMiniPlayerAnimating => _transportSettle is not null;
+    private bool IsClassicLayout => ViewModel?.SettingsWorkspace.IsClassicPlayerLayout == true;
     private bool AnimateMiniPlayer => !SystemParameters.HighContrast && ViewModel is not null
         && MotionPolicy.IsEnabled(ViewModel.AnimationsEnabled);
 
@@ -65,12 +68,33 @@ public partial class MainWindow
             TransportStage.ActualHeight < 1) return;
         StopTransportClock();
         ClearTransportGrab();
+        ApplyPlayerLayoutChrome();
         SetTransportPose(CommittedTransportPose());
+    }
+
+    private void ApplyPlayerLayoutChrome()
+    {
+        var classic = IsClassicLayout;
+        if (_classicTransportFace != classic)
+        {
+            _miniDetached = false;
+            _classicTransportFace = classic;
+            TransportGrip.Visibility = classic ? Visibility.Collapsed : Visibility.Visible;
+            if (classic) PlayerOptics.Visibility = Visibility.Collapsed;
+            else PlayerOptics.ClearValue(VisibilityProperty);
+            AutomationProperties.SetName(TransportGrip, "Open mini-player");
+            AutomationProperties.SetHelpText(TransportGrip, "Pull up, click, or press Enter to open the mini-player.");
+            AutomationProperties.SetName(FloatingTransport, classic ? "Fixed playback controls" : "Floating playback controls");
+            TransportGrip.ToolTip = "Pull up or click for mini-player";
+            NoticeToast.Margin = classic ? new Thickness(0, 0, 0, 110) : new Thickness(0, 0, 0, 124);
+        }
+        NowPlayingHost.Margin = classic || _miniDetached ? default : ScrollTail.DockClearance;
     }
 
     private TransportPose CommittedTransportPose()
     {
         var size = TransportStage.RenderSize;
+        if (IsClassicLayout) return new(MiniPlayerGeometry.ClassicDock(size), 0);
         return _miniDetached
             ? new(_miniAnchor is { } a ? MiniPlayerGeometry.SquareAt(size, a) : MiniPlayerGeometry.DefaultSquare(size), 1)
             : new(MiniPlayerGeometry.Dock(size), 0);
@@ -107,7 +131,7 @@ public partial class MainWindow
 
     internal void BeginTransportGrip(Point point)
     {
-        if (_transportGrab is not null || _transportPose.Frame.Width < 1 ||
+        if (IsClassicLayout || _transportGrab is not null || _transportPose.Frame.Width < 1 ||
             Mouse.Captured is { } owner && !ReferenceEquals(owner, TransportGrip)) return;
         // Interrupt the spring at its displayed pose, never by jumping to its future endpoint.
         StopTransportClock();
@@ -178,7 +202,7 @@ public partial class MainWindow
 
     private void CommitMiniPlayer(bool detached, double mixPerMs = 0)
     {
-        if (TransportStage.ActualWidth < 1) return;
+        if (IsClassicLayout || TransportStage.ActualWidth < 1) return;
         if (MiniDockButton.IsKeyboardFocusWithin || MiniOptionsButton.IsKeyboardFocusWithin ||
             detached && (PlayerUtilities.IsKeyboardFocusWithin || LoveButton.IsKeyboardFocusWithin ||
                 TransportRating.IsKeyboardFocusWithin || ShuffleButton.IsKeyboardFocusWithin || RepeatButton.IsKeyboardFocusWithin))
@@ -186,7 +210,7 @@ public partial class MainWindow
         _miniDetached = detached;
         // Fixed Now Playing content must end above the dock. When it becomes
         // a movable square, return this space without changing regular shelves.
-        NowPlayingHost.Margin = detached ? default : ScrollTail.DockClearance;
+        ApplyPlayerLayoutChrome();
         if (detached)
         {
             // Store a reachable position, not an unbounded coordinate after dragging outside the app.
@@ -290,16 +314,20 @@ public partial class MainWindow
         var previous = _transportPose;
         _transportPose = pose;
         var r = pose.Frame;
-        if (r.X != previous.Frame.X) Canvas.SetLeft(FloatingTransport, r.X);
-        if (r.Y != previous.Frame.Y) Canvas.SetTop(FloatingTransport, r.Y);
+        if (r.X != previous.Frame.X || double.IsNaN(Canvas.GetLeft(FloatingTransport))) Canvas.SetLeft(FloatingTransport, r.X);
+        if (r.Y != previous.Frame.Y || double.IsNaN(Canvas.GetTop(FloatingTransport))) Canvas.SetTop(FloatingTransport, r.Y);
         if (r.Width != previous.Frame.Width) FloatingTransport.Width = r.Width;
         if (r.Height != previous.Frame.Height) FloatingTransport.Height = r.Height;
         // Ordinary free dragging often changes only the location. Do not update unrelated
         // control values, dynamic resource bindings, art geometry or the shader in that path.
-        if (r.Size == previous.Frame.Size && pose.Mix == previous.Mix) return;
+        var classic = IsClassicLayout;
+        if (r.Size == previous.Frame.Size && pose.Mix == previous.Mix && classic == _lastPoseWasClassic) return;
+        _lastPoseWasClassic = classic;
         var miniFace = pose.Mix >= .46;
         if (miniFace != _squareFace) SetTransportFace(miniFace, r.Width);
-        var radius = 19 + Math.Round(5 * pose.Mix);
+        if (classic) PlayerBody.Margin = new Thickness(14, 8, 14, 8);
+        else if (!miniFace) PlayerBody.Margin = new Thickness(14, 16, 14, 6);
+        var radius = classic ? 0 : 19 + Math.Round(5 * pose.Mix);
         var corner = new CornerRadius(radius);
         PlayerSleeve.CornerRadius = TransportGlass.CornerRadius = TransportShadow.CornerRadius = corner;
         PlayerOptics.CornerRadius = radius;

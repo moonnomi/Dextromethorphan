@@ -35,6 +35,7 @@ public partial class SettingsWindow : Window
         new("MusicBrainz and Discogs", "Opt-in provider lookup, token, and cache lifetime", "Metadata"),
         new("Lyrics display", "Mode, alignment, typography, blur, and karaoke", "Lyrics"),
         new("Online lyrics", "Manual LRCLIB lookup and local cache", "Lyrics"),
+        new("Player layout", "Switch between Astra floating and Classic docked playback controls", "Appearance"),
         new("Theme and accent", "Dark, Light, AMOLED, accent color, and contrast", "Appearance"),
         new("Liquid glass", "Navigation and playback glass, refraction strength, tint density, transparency", "Appearance"),
         new("Font and opacity", "Interface font, size, and surface opacity", "Appearance"),

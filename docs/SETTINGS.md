@@ -12,6 +12,12 @@ signal-path choices can be understood without editing JSON.
 
 ## Appearance
 
+Use **Settings → Appearance → Player layout** to switch immediately between
+**Astra** (the default floating player with its detachable mini-player) and
+**Classic** (a fixed, matte bottom transport with its own space below the library).
+The choice saves automatically without changing the current song, queue, theme,
+or stored glass preferences. Appearance reset returns to Astra.
+
 Dark, Light, and AMOLED are live themes. Theme, accent, interface font, font
 size, background opacity, queue visibility and width, fullscreen navigation,
 animations, the spectrum visualizer, opt-in cached waveform seek bar, cover size,

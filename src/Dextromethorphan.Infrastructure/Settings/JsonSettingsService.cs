@@ -241,6 +241,7 @@ public sealed class JsonSettingsService(AppPaths paths) : ISettingsService
 
     internal static void Normalize(AppSettings settings)
     {
+        settings.PlayerLayout = AppSettings.NormalizePlayerLayout(settings.PlayerLayout);
         ArgumentNullException.ThrowIfNull(settings);
         settings.DiscordPresence = (settings.DiscordPresence ?? new()).Normalize();
         var previousSchema = settings.SchemaVersion;
@@ -462,6 +463,7 @@ public sealed class JsonSettingsService(AppPaths paths) : ISettingsService
         switch (scope)
         {
             case SettingsResetScope.Appearance:
+                target.PlayerLayout = defaults.PlayerLayout;
                 target.Theme = defaults.Theme;
                 target.AccentColor = defaults.AccentColor;
                 target.FontFamily = defaults.FontFamily;

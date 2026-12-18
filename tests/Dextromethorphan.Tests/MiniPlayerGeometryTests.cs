@@ -206,7 +206,8 @@ public sealed class MiniPlayerGeometryTests
         var doc = AccessibilityXamlContractTests.Load("src/Dextromethorphan.App/MainWindow.xaml");
         XNamespace x = "http://schemas.microsoft.com/winfx/2006/xaml";
         var stage = Assert.Single(doc.Descendants(), n => (string?)n.Attribute(x + "Name") == "TransportStage");
-        Assert.Equal("FloatingTransport", (string?)Assert.Single(stage.Elements()).Attribute(x + "Name"));
+        var visualChildren = stage.Elements().Where(e => !e.Name.LocalName.Contains('.'));
+        Assert.Equal("FloatingTransport", (string?)Assert.Single(visualChildren).Attribute(x + "Name"));
         var button = Assert.Single(stage.Descendants(), n => (string?)n.Attribute(x + "Name") == "MiniDockButton");
         Assert.Equal("Dock mini-player", (string?)button.Attribute("AutomationProperties.Name"));
         Assert.Equal("Dock to playback bar", (string?)button.Attribute("ToolTip"));

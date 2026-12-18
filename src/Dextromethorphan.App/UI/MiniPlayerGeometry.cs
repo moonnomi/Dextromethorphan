@@ -18,6 +18,8 @@ internal static class MiniPlayerGeometry
         return new((stage.Width - width) / 2, Math.Max(0, stage.Height - height - 18), width, height);
     }
 
+    internal static Rect ClassicDock(Size stage) => new(0, 0, stage.Width, Math.Min(94, stage.Height));
+
     internal static double Side(Size stage) =>
         Math.Max(0, Math.Min(PreferredSide, Math.Min(stage.Width, stage.Height) - 2 * Padding(stage)));
 

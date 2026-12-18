@@ -5,6 +5,7 @@ using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Windows.Media;
+using Dextromethorphan.App.UI;
 using Dextromethorphan.Core.Abstractions;
 using Dextromethorphan.Core.Models;
 using Dextromethorphan.Infrastructure.Storage;
@@ -32,6 +33,7 @@ public sealed class SettingsWorkspaceViewModel : ObservableObject
     private readonly MainViewModel _main;
     private CancellationTokenSource? _liveSaveCancellation;
     private bool _loading;
+    private string _playerLayout = AppSettings.AstraLayout;
     private string _theme = "Dark";
     private string _accentColor = "#8290FF";
     private string _fontFamily = "Segoe UI Variable Text";
@@ -150,6 +152,29 @@ public sealed class SettingsWorkspaceViewModel : ObservableObject
     public IReadOnlyList<ShortcutActionOption> ShortcutActions { get; }
     public ObservableCollection<ShortcutBindingEditorViewModel> ShortcutBindings { get; } = [];
     public ObservableCollection<ViewProfileEditorViewModel> ViewProfiles { get; } = [];
+
+    public IReadOnlyList<string> PlayerLayoutOptions { get; } = [AppSettings.AstraLayout, AppSettings.ClassicLayout];
+
+    public string PlayerLayout
+    {
+        get => _playerLayout;
+        set
+        {
+            // A ComboBox can briefly clear selection while its items are binding.
+            if (value is null || !Set(ref _playerLayout, AppSettings.NormalizePlayerLayout(value))) return;
+            RaisePlayerLayout();
+            if (!_loading) ScheduleLiveSave();
+        }
+    }
+
+    public bool IsClassicPlayerLayout => PlayerLayout == AppSettings.ClassicLayout;
+    public double PlayerScrollInset => IsClassicPlayerLayout ? 0 : ScrollTail.TransportInset;
+
+    private void RaisePlayerLayout()
+    {
+        Raise(nameof(IsClassicPlayerLayout));
+        Raise(nameof(PlayerScrollInset));
+    }
 
     public string Theme
     {
@@ -465,6 +490,7 @@ public sealed class SettingsWorkspaceViewModel : ObservableObject
         try
         {
             var settings = _settings.Current;
+            _playerLayout = settings.PlayerLayout;
             _theme = settings.Theme;
             _accentColor = NormalizeAccent(settings.AccentColor);
             _fontFamily = FontFamilies.FirstOrDefault(font => font.Equals(settings.FontFamily, StringComparison.CurrentCultureIgnoreCase)) ?? "Segoe UI Variable Text";
@@ -687,6 +713,7 @@ public sealed class SettingsWorkspaceViewModel : ObservableObject
     private Task PersistLiveAppearanceAsync(CancellationToken cancellationToken) =>
         _settings.UpdateAsync(settings =>
         {
+            settings.PlayerLayout = PlayerLayout;
             settings.Theme = Theme;
             settings.AccentColor = AccentColor;
             settings.FontFamily = FontFamily;
@@ -885,6 +912,8 @@ public sealed class SettingsWorkspaceViewModel : ObservableObject
 
     private void RaiseAppearance()
     {
+        Raise(nameof(PlayerLayout));
+        RaisePlayerLayout();
         Raise(nameof(Theme));
         Raise(nameof(AccentColor));
         Raise(nameof(FontFamily));

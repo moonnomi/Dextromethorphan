@@ -212,6 +212,8 @@ public partial class MainWindow
 
     private void ShellDensityPreferenceChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
     {
+        if (e.PropertyName == nameof(ViewModels.SettingsWorkspaceViewModel.IsClassicPlayerLayout))
+            RefitTransport();
         if (e.PropertyName is nameof(ViewModels.SettingsWorkspaceViewModel.LibraryRailCompact)
             or nameof(ViewModels.SettingsWorkspaceViewModel.QueuePanelWidth))
             ApplyResponsiveShellLayout();

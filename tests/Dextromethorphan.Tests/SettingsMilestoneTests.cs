@@ -71,6 +71,24 @@ public sealed class SettingsMilestoneTests : IDisposable
     }
 
     [Fact]
+    public async Task PlayerLayoutPersistsAndResetsWithoutChangingTheVolume()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var paths = new AppPaths(_root);
+        var service = new JsonSettingsService(paths);
+        await service.InitializeAsync(ct);
+        Assert.Equal(AppSettings.AstraLayout, service.Current.PlayerLayout);
+        await service.UpdateAsync(s => { s.PlayerLayout = "classic"; s.Volume = .23; }, ct);
+        var reloaded = new JsonSettingsService(paths);
+        await reloaded.InitializeAsync(ct);
+        Assert.Equal(AppSettings.ClassicLayout, reloaded.Current.PlayerLayout);
+        await reloaded.ResetAsync(SettingsResetScope.Appearance, ct);
+        Assert.Equal(AppSettings.AstraLayout, reloaded.Current.PlayerLayout);
+        Assert.Equal(.23, reloaded.Current.Volume);
+        Assert.Equal(AppSettings.AstraLayout, AppSettings.NormalizePlayerLayout("unknown"));
+    }
+
+    [Fact]
     public async Task GlassPreferencesRoundTripResetSeparatelyAndRepairInvalidNumbers()
     {
         var token = TestContext.Current.CancellationToken;
@@ -400,6 +418,7 @@ public sealed class SettingsMilestoneTests : IDisposable
         };
         var expectedUserFacing = new HashSet<string>(StringComparer.Ordinal)
         {
+            nameof(AppSettings.PlayerLayout),
             nameof(AppSettings.Theme),
             nameof(AppSettings.AccentColor),
             nameof(AppSettings.FontFamily),

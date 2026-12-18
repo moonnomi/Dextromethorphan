@@ -4,6 +4,12 @@ public sealed class AppSettings
 {
     public const int CurrentSchemaVersion = 10;
     public int SchemaVersion { get; set; } = CurrentSchemaVersion;
+    public const string AstraLayout = "Astra";
+    public const string ClassicLayout = "Classic";
+    public string PlayerLayout { get; set; } = AstraLayout;
+    public static string NormalizePlayerLayout(string? value) =>
+        string.Equals(value, ClassicLayout, StringComparison.OrdinalIgnoreCase) ? ClassicLayout : AstraLayout;
+
     public string Theme { get; set; } = "Dark";
     public string AccentColor { get; set; } = "#8290FF";
     public string FontFamily { get; set; } = "Segoe UI Variable Text";

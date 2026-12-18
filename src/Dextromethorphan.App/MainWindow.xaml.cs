@@ -1684,6 +1684,7 @@ public partial class MainWindow : Window
         var originalQueueCompact = ViewModel.QueuePanelCompact;
         var originalQueueDockSide = ViewModel.QueuePanelDockSide;
         var originalView = ViewModel.CurrentView;
+        var originalLayout = ViewModel.SettingsWorkspace.PlayerLayout;
         var results = new List<WindowingSmokeCase>();
         var snapAvailable = WindowMaximizeHelper.IsNativeSnapLayoutAvailable;
         var snapHitTest = default(SnapLayoutProbe);
@@ -1705,7 +1706,10 @@ public partial class MainWindow : Window
             (Name: "desktop-1920x1080", Width: 1920d, Height: 1080d, Queue: true, Dock: PanelDockSide.Right, View: "Songs", Populated: true),
             (Name: "ultrawide-3440x1440", Width: 3440d, Height: 1440d, Queue: true, Dock: PanelDockSide.Right, View: "Songs", Populated: true),
             (Name: "now-playing-compact-800x600", Width: 800d, Height: 600d, Queue: false, Dock: PanelDockSide.Right, View: "Now Playing", Populated: true),
-            (Name: "now-playing-desktop-1366x768", Width: 1366d, Height: 768d, Queue: true, Dock: PanelDockSide.Right, View: "Now Playing", Populated: true)
+            (Name: "now-playing-desktop-1366x768", Width: 1366d, Height: 768d, Queue: true, Dock: PanelDockSide.Right, View: "Now Playing", Populated: true),
+            (Name: "classic-minimum-left-queue", Width: 800d, Height: 600d, Queue: true, Dock: PanelDockSide.Left, View: "Songs", Populated: true),
+            (Name: "classic-now-playing", Width: 1366d, Height: 768d, Queue: true, Dock: PanelDockSide.Right, View: "Now Playing", Populated: true),
+            (Name: "astra-return-from-classic", Width: 1366d, Height: 768d, Queue: true, Dock: PanelDockSide.Right, View: "Now Playing", Populated: true)
         };
 
         try
@@ -1724,6 +1728,8 @@ public partial class MainWindow : Window
                     stagedPopulated = scenario.Populated;
                 }
 
+                var classic = scenario.Name.StartsWith("classic-", StringComparison.Ordinal);
+                ViewModel.SettingsWorkspace.PlayerLayout = classic ? AppSettings.ClassicLayout : AppSettings.AstraLayout;
                 Width = scenario.Width;
                 Height = scenario.Height;
                 if (!string.Equals(ViewModel.CurrentView, scenario.View, StringComparison.Ordinal))
@@ -1770,6 +1776,14 @@ public partial class MainWindow : Window
                                      && LibraryNav.Children.OfType<RadioButton>().All(tab =>
                                          tab.IsVisible && tab.ActualWidth >= 32 && tab.ActualHeight >= 32 && IsInsideShell(tab))
                                      && (!physicalMatch || metrics.WidthClass == requestedMetrics.WidthClass);
+                controlsInside &= TransportGrip.IsVisible != classic &&
+                                  Grid.GetRow(TransportStage) == (classic ? 1 : 0) &&
+                                  Grid.GetColumnSpan(TransportStage) == (classic ? 3 : 1) &&
+                                  (classic
+                                      ? Math.Abs(FloatingTransport.ActualWidth - TransportStage.ActualWidth) < 1 &&
+                                        Canvas.GetTop(FloatingTransport) == 0 && !PlayerOptics.IsVisible &&
+                                        NowPlayingHost.Margin.Bottom == 0 && !IsMiniPlayerDetached
+                                      : NowPlayingHost.Margin.Bottom == ScrollTail.TransportInset);
                 var screenshot = Path.Combine(outputDirectory, scenario.Name + ".png");
                 CaptureVisualPng(screenshot);
                 results.Add(new WindowingSmokeCase(
@@ -1843,6 +1857,7 @@ public partial class MainWindow : Window
             ViewModel.QueueVisible = originalQueue;
             ViewModel.QueuePanelCompact = originalQueueCompact;
             ViewModel.QueuePanelDockSide = originalQueueDockSide;
+            ViewModel.SettingsWorkspace.PlayerLayout = originalLayout;
             Width = originalWidth;
             Height = originalHeight;
             Left = originalLeft;

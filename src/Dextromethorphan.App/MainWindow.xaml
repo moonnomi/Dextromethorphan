@@ -253,6 +253,21 @@
                     </Grid>
                 </Border>
                 <Grid Grid.Column="1">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="*"/>
+                    <RowDefinition>
+                        <RowDefinition.Style>
+                            <Style TargetType="RowDefinition">
+                                <Setter Property="Height" Value="0"/>
+                                <Style.Triggers>
+                                    <DataTrigger Binding="{Binding SettingsWorkspace.IsClassicPlayerLayout}" Value="True">
+                                        <Setter Property="Height" Value="94"/>
+                                    </DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </RowDefinition.Style>
+                    </RowDefinition>
+                </Grid.RowDefinitions>
                 <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
                 <!-- Only this in-app shelf is sampled. Rail, queue, transport, diagnostic
                      surfaces, toasts and the desktop are never inputs to the shader. -->
@@ -337,7 +352,7 @@
                         <!-- Albums, artists and genres are cover-first gallery pages. -->
                         <Grid Visibility="{Binding IsGroupView, Converter={StaticResource BoolToVisibility}}" Margin="23,18,16,8">
                             <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
-                            <ListBox x:Name="GalleryList" Grid.Row="1" ui:ScrollTail.Inset="{x:Static ui:ScrollTail.TransportInset}" Margin="0" Style="{StaticResource GalleryListStyle}" ItemsSource="{Binding GalleryRows}" ItemTemplate="{StaticResource GalleryRowTemplate}" Loaded="GalleryList_Loaded" SizeChanged="GalleryList_SizeChanged" ScrollViewer.ScrollChanged="Gallery_ScrollChanged" ScrollViewer.PanningMode="VerticalOnly" AutomationProperties.Name="Library collections" AutomationProperties.HelpText="Use Tab to move through collection and play buttons.">
+                            <ListBox x:Name="GalleryList" Grid.Row="1" ui:ScrollTail.Inset="{Binding SettingsWorkspace.PlayerScrollInset, FallbackValue=122}" Margin="0" Style="{StaticResource GalleryListStyle}" ItemsSource="{Binding GalleryRows}" ItemTemplate="{StaticResource GalleryRowTemplate}" Loaded="GalleryList_Loaded" SizeChanged="GalleryList_SizeChanged" ScrollViewer.ScrollChanged="Gallery_ScrollChanged" ScrollViewer.PanningMode="VerticalOnly" AutomationProperties.Name="Library collections" AutomationProperties.HelpText="Use Tab to move through collection and play buttons.">
                                 <ListBox.ItemsPanel><ItemsPanelTemplate><VirtualizingStackPanel/></ItemsPanelTemplate></ListBox.ItemsPanel>
                             </ListBox>
                             <controls:StatePresenter Grid.Row="1"
@@ -374,8 +389,8 @@
                             <Grid.ColumnDefinitions><ColumnDefinition x:Name="CollectionSidebarColumn" Width="210"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
                             <Border Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0,0,1,0">
                                 <Grid><Grid.RowDefinitions><RowDefinition Height="58"/><RowDefinition Height="*"/></Grid.RowDefinitions><TextBlock Text="{Binding CurrentView}" FontSize="14" FontWeight="SemiBold" VerticalAlignment="Center" Margin="18,0"/>
-                                    <TreeView x:Name="FolderTreeView" Grid.Row="1" ui:ScrollTail.Inset="{x:Static ui:ScrollTail.TransportInset}" ItemsSource="{Binding FolderTree}" Background="Transparent" BorderThickness="0" Padding="8,2,6,10" Visibility="{Binding IsFolderView, Converter={StaticResource BoolToVisibility}}" SelectedItemChanged="FolderTreeView_SelectedItemChanged" ScrollViewer.HorizontalScrollBarVisibility="Auto" ScrollViewer.VerticalScrollBarVisibility="Auto" ScrollViewer.PanningMode="VerticalOnly" VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling" VirtualizingPanel.ScrollUnit="Pixel" ui:SmoothScrollBehavior.Enabled="True" AutomationProperties.Name="Music folder tree" AutomationProperties.HelpText="Use arrow keys to navigate and expand folders."><TreeView.ItemContainerStyle><Style TargetType="TreeViewItem"><Setter Property="IsExpanded" Value="{Binding IsExpanded, Mode=TwoWay}"/><Setter Property="IsSelected" Value="{Binding IsSelected, Mode=TwoWay}"/><Setter Property="AutomationProperties.Name" Value="{Binding Name}"/><Setter Property="AutomationProperties.HelpText" Value="{Binding TrackCount, StringFormat={}{0} tracks. Right Arrow expands; Left Arrow collapses.}"/><Setter Property="Padding" Value="0"/><Setter Property="Margin" Value="0"/></Style></TreeView.ItemContainerStyle></TreeView>
-                                    <ListBox x:Name="SidebarList" Grid.Row="1" ui:ScrollTail.Inset="{x:Static ui:ScrollTail.TransportInset}" ItemsSource="{Binding SidebarCards}" ItemTemplate="{StaticResource SidebarCardTemplate}" Background="Transparent" BorderThickness="0" Loaded="SidebarList_Loaded" ScrollViewer.ScrollChanged="SidebarList_ScrollChanged" ScrollViewer.HorizontalScrollBarVisibility="Disabled" ScrollViewer.VerticalScrollBarVisibility="Auto" ScrollViewer.CanContentScroll="True" ScrollViewer.PanningMode="VerticalOnly" VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling" VirtualizingPanel.ScrollUnit="Pixel" ui:SmoothScrollBehavior.Enabled="True" Visibility="{Binding IsPlaylistView, Converter={StaticResource BoolToVisibility}}" AutomationProperties.Name="Playlists"><ListBox.ItemsPanel><ItemsPanelTemplate><VirtualizingStackPanel/></ItemsPanelTemplate></ListBox.ItemsPanel><ListBox.ItemContainerStyle><Style TargetType="ListBoxItem"><Setter Property="HorizontalContentAlignment" Value="Stretch"/><Setter Property="Padding" Value="0"/><Setter Property="Margin" Value="0"/><Setter Property="Background" Value="Transparent"/><Setter Property="IsTabStop" Value="False"/><Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ListBoxItem"><ContentPresenter/></ControlTemplate></Setter.Value></Setter></Style></ListBox.ItemContainerStyle></ListBox>
+                                    <TreeView x:Name="FolderTreeView" Grid.Row="1" ui:ScrollTail.Inset="{Binding SettingsWorkspace.PlayerScrollInset, FallbackValue=122}" ItemsSource="{Binding FolderTree}" Background="Transparent" BorderThickness="0" Padding="8,2,6,10" Visibility="{Binding IsFolderView, Converter={StaticResource BoolToVisibility}}" SelectedItemChanged="FolderTreeView_SelectedItemChanged" ScrollViewer.HorizontalScrollBarVisibility="Auto" ScrollViewer.VerticalScrollBarVisibility="Auto" ScrollViewer.PanningMode="VerticalOnly" VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling" VirtualizingPanel.ScrollUnit="Pixel" ui:SmoothScrollBehavior.Enabled="True" AutomationProperties.Name="Music folder tree" AutomationProperties.HelpText="Use arrow keys to navigate and expand folders."><TreeView.ItemContainerStyle><Style TargetType="TreeViewItem"><Setter Property="IsExpanded" Value="{Binding IsExpanded, Mode=TwoWay}"/><Setter Property="IsSelected" Value="{Binding IsSelected, Mode=TwoWay}"/><Setter Property="AutomationProperties.Name" Value="{Binding Name}"/><Setter Property="AutomationProperties.HelpText" Value="{Binding TrackCount, StringFormat={}{0} tracks. Right Arrow expands; Left Arrow collapses.}"/><Setter Property="Padding" Value="0"/><Setter Property="Margin" Value="0"/></Style></TreeView.ItemContainerStyle></TreeView>
+                                    <ListBox x:Name="SidebarList" Grid.Row="1" ui:ScrollTail.Inset="{Binding SettingsWorkspace.PlayerScrollInset, FallbackValue=122}" ItemsSource="{Binding SidebarCards}" ItemTemplate="{StaticResource SidebarCardTemplate}" Background="Transparent" BorderThickness="0" Loaded="SidebarList_Loaded" ScrollViewer.ScrollChanged="SidebarList_ScrollChanged" ScrollViewer.HorizontalScrollBarVisibility="Disabled" ScrollViewer.VerticalScrollBarVisibility="Auto" ScrollViewer.CanContentScroll="True" ScrollViewer.PanningMode="VerticalOnly" VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling" VirtualizingPanel.ScrollUnit="Pixel" ui:SmoothScrollBehavior.Enabled="True" Visibility="{Binding IsPlaylistView, Converter={StaticResource BoolToVisibility}}" AutomationProperties.Name="Playlists"><ListBox.ItemsPanel><ItemsPanelTemplate><VirtualizingStackPanel/></ItemsPanelTemplate></ListBox.ItemsPanel><ListBox.ItemContainerStyle><Style TargetType="ListBoxItem"><Setter Property="HorizontalContentAlignment" Value="Stretch"/><Setter Property="Padding" Value="0"/><Setter Property="Margin" Value="0"/><Setter Property="Background" Value="Transparent"/><Setter Property="IsTabStop" Value="False"/><Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ListBoxItem"><ContentPresenter/></ControlTemplate></Setter.Value></Setter></Style></ListBox.ItemContainerStyle></ListBox>
                                 </Grid>
                             </Border>
                             <Grid Grid.Column="1" Margin="22,18,24,0"><Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions><Grid Margin="0,0,0,12"><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions><StackPanel><TextBlock Text="{Binding SelectedGroupTitle}" FontSize="20" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/><TextBlock Text="{Binding SelectedGroupSubtitle}" Foreground="{DynamicResource TextMutedBrush}" FontSize="11" Margin="0,4,0,0" TextTrimming="CharacterEllipsis"/></StackPanel><Button Grid.Column="1" Style="{StaticResource PrimaryButton}" Command="{Binding PlayGroupCommand}" CommandParameter="{Binding SelectedCard}" Content="_Play" AutomationProperties.Name="Play collection" VerticalAlignment="Center"/></Grid><views:TrackListView x:Name="SidebarTrackList" Grid.Row="1" TrackListReady="TrackList_Loaded" TrackScrollChanged="TrackList_ScrollChanged"/></Grid>
@@ -390,8 +405,20 @@
 
                 <!-- A transparent, non-hit-testing space outside the actual player. Both poses use
                      the very same lens, native transport controls, seek binding and playback session. -->
-                <Canvas x:Name="TransportStage" Grid.Column="1" Panel.ZIndex="12" ClipToBounds="True"
+                <Canvas x:Name="TransportStage" Panel.ZIndex="12" ClipToBounds="True"
                         Loaded="TransportStage_Loaded" Unloaded="TransportStage_Unloaded" SizeChanged="TransportStage_SizeChanged">
+                    <Canvas.Style>
+                        <Style TargetType="Canvas">
+                            <Setter Property="Grid.Column" Value="1"/>
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding SettingsWorkspace.IsClassicPlayerLayout}" Value="True">
+                                    <Setter Property="Grid.Row" Value="1"/>
+                                    <Setter Property="Grid.Column" Value="0"/>
+                                    <Setter Property="Grid.ColumnSpan" Value="3"/>
+                                </DataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </Canvas.Style>
                 <Grid x:Name="FloatingTransport" Width="0" Height="94"
                       SizeChanged="FloatingTransport_SizeChanged" PreviewMouseWheel="FloatingTransport_PreviewMouseWheel"
                       AutomationProperties.Name="Floating playback controls">

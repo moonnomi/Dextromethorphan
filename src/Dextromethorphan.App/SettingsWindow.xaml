@@ -537,9 +537,16 @@
             <ScrollViewer VerticalScrollBarVisibility="Auto" ui:SmoothScrollBehavior.Enabled="True">
                 <StackPanel Margin="34,28">
                     <TextBlock Text="Appearance" FontSize="25" FontWeight="SemiBold"/>
-                    <TextBlock Text="Theme changes preview immediately and save automatically" Foreground="{DynamicResource TextMutedBrush}" Margin="0,4,0,22"/>
+                    <TextBlock Text="Appearance changes preview immediately and save automatically" Foreground="{DynamicResource TextMutedBrush}" Margin="0,4,0,22"/>
                     <Border Style="{StaticResource Card}" Padding="18">
                         <StackPanel>
+                            <TextBlock Text="Player layout" FontWeight="SemiBold"/>
+                            <ComboBox x:Name="PlayerLayoutSelector" ItemsSource="{Binding SettingsWorkspace.PlayerLayoutOptions}"
+                                      SelectedItem="{Binding SettingsWorkspace.PlayerLayout}"
+                                      Margin="0,8,0,0" MaxWidth="240" HorizontalAlignment="Left" MinWidth="160"
+                                      AutomationProperties.Name="Player layout" AutomationProperties.AutomationId="PlayerLayoutSelector"/>
+                            <TextBlock Text="Astra floats above the library and can detach. Classic keeps the player fixed along the bottom."
+                                       TextWrapping="Wrap" Foreground="{DynamicResource TextMutedBrush}" Margin="0,5,0,15"/>
                             <TextBlock Text="Theme and accent" FontWeight="SemiBold"/>
                             <Grid Margin="0,12,0,0"><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="18"/><ColumnDefinition/></Grid.ColumnDefinitions>
                                 <StackPanel><TextBlock Text="Theme" Foreground="{DynamicResource TextMutedBrush}" FontSize="10"/><ComboBox ItemsSource="{Binding SettingsWorkspace.ThemeOptions}" SelectedItem="{Binding SettingsWorkspace.Theme}" Margin="0,5,0,0" AutomationProperties.Name="Application theme"/></StackPanel>

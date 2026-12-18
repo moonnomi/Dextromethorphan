@@ -94,6 +94,17 @@ public sealed class SettingsWindowSmokeTests
                             selectedContentHost) > 0);
                 }
 
+                // Exercise the actual selector's two-way binding, not just the view model setter.
+                var probe = Assert.IsType<SettingsBindingProbe>(window.DataContext);
+                Assert.True(window.SelectSettingsTab("Appearance"));
+                window.UpdateLayout();
+                var layouts = Assert.IsType<ComboBox>(window.FindName("PlayerLayoutSelector"));
+                Assert.Equal("Astra", layouts.SelectedItem);
+                layouts.SelectedIndex = 1;
+                Assert.Equal("Classic", probe.SettingsWorkspace.PlayerLayout);
+                layouts.SelectedIndex = 0;
+                Assert.Equal("Astra", probe.SettingsWorkspace.PlayerLayout);
+
                 // Reopening SettingsWindow after applying Light theme must inherit Light resources,
                 // and selecting a search result must switch tabs despite access-key mnemonics.
                 window.Close();
@@ -195,5 +206,12 @@ public sealed class SettingsWindowSmokeTests
     private sealed class SettingsBindingProbe
     {
         public double ReplayGainAnalysisProgress => 42;
+        public AppearanceProbe SettingsWorkspace { get; } = new();
+    }
+
+    private sealed class AppearanceProbe
+    {
+        public string[] PlayerLayoutOptions { get; } = ["Astra", "Classic"];
+        public string PlayerLayout { get; set; } = "Astra";
     }
 }
