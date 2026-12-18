@@ -28,6 +28,9 @@ internal sealed class DiagnosticLibraryRepository(ILibraryRepository inner, Deve
                 new Dictionary<string, object?> { ["count"] = tracks.Count })
             : inner.UpsertBatchAsync(tracks, cancellationToken);
 
+    public Task<IReadOnlyList<string>> GetActiveCueMediaPathsAsync(string cueSheetPath, CancellationToken cancellationToken = default) =>
+        MeasureCountAsync("library.cue-media", () => inner.GetActiveCueMediaPathsAsync(cueSheetPath, cancellationToken));
+
     public Task ReconcileCueSheetAsync(string cueSheetPath, IReadOnlyCollection<Track> tracks, CancellationToken cancellationToken = default) =>
         diagnostics.Enabled
             ? diagnostics.MeasureAsync("repository", "library.reconcile-cue", () => inner.ReconcileCueSheetAsync(cueSheetPath, tracks, cancellationToken),

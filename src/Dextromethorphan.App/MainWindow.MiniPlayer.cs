@@ -45,13 +45,15 @@ public partial class MainWindow
     private void TransportStage_Unloaded(object sender, RoutedEventArgs e)
     {
         Deactivated -= TransportWindow_Deactivated;
+        CancelTransportSliderInput();
         StopTransportClock();
         ClearTransportGrab();
     }
 
     private void TransportWindow_Deactivated(object? sender, EventArgs e)
     {
-        // Only cancel this grip. Never release a seek slider, menu, or another window's capture.
+        // Cancel only gestures owned by this transport, never another window's capture.
+        CancelTransportSliderInput();
         if (_transportGrab is not null || IsMiniPlayerAnimating) RefitTransport();
     }
 

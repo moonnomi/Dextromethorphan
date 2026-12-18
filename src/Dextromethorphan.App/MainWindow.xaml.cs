@@ -677,6 +677,8 @@ public partial class MainWindow : Window
 
     private void ViewModelOnPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
+        if (e.PropertyName == nameof(MainViewModel.CurrentTrack) && _isSeekDragging && !ViewModel.IsCurrentSeekTarget(_seekGesturePath))
+            CancelPointerSeek();
         if (e.PropertyName == nameof(MainViewModel.ActiveBrowserTab)) LibraryBrowserStrip.FocusActiveHeader();
         if (e.PropertyName is nameof(MainViewModel.IsBrowserTabLoading) or nameof(MainViewModel.BrowserTabLoadFailed)) UpdateBrowserTabLoading();
         if (e.PropertyName == nameof(MainViewModel.CurrentArtworkPath))
@@ -2397,11 +2399,14 @@ public partial class MainWindow : Window
 
     private void SeekSlider_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
     {
+        e.Handled = true;
+        var path = ViewModel.CurrentTrack?.Path;
+        if (!ViewModel.IsCurrentSeekTarget(path) || !SeekSlider.CaptureMouse()) return;
+        SeekSlider.Focus();
         _isSeekDragging = true;
-        SeekSlider.CaptureMouse();
+        _seekGesturePath = path;
         ViewModel.BeginSeek();
         UpdateSeekFromPointer(e);
-        e.Handled = true;
     }
 
     private void SeekSlider_MouseMove(object sender, MouseEventArgs e)
@@ -2415,7 +2420,8 @@ public partial class MainWindow : Window
             TimeSpan.FromSeconds(Math.Max(0, ViewModel.DurationSeconds)),
             ViewModel.CurrentTrack?.Chapters,
             ViewModel.Bookmarks);
-        if (!_isSeekDragging || e.LeftButton != MouseButtonState.Pressed) return;
+        if (!_isSeekDragging) return;
+        if (e.LeftButton != MouseButtonState.Pressed || !SeekSlider.IsMouseCaptured) { CancelPointerSeek(); return; }
         UpdateSeekFromPointer(e);
         e.Handled = true;
     }
@@ -2423,11 +2429,14 @@ public partial class MainWindow : Window
     private async void SeekSlider_MouseLeftButtonUp(object sender, MouseButtonEventArgs e)
     {
         if (!_isSeekDragging) return;
-        UpdateSeekFromPointer(e);
-        _isSeekDragging = false;
-        SeekSlider.ReleaseMouseCapture();
         e.Handled = true;
-        await ViewModel.CommitSeekAsync(SeekSlider.Value);
+        if (!SeekSlider.IsMouseCaptured || !ViewModel.IsCurrentSeekTarget(_seekGesturePath)) { CancelPointerSeek(); return; }
+        UpdateSeekFromPointer(e);
+        var seconds = SeekSlider.Value;
+        _isSeekDragging = false;
+        _seekGesturePath = null;
+        SeekSlider.ReleaseMouseCapture();
+        await ViewModel.CommitSeekAsync(seconds);
         SeekSlider.GetBindingExpression(RangeBase.ValueProperty)?.UpdateTarget();
     }
 
@@ -2439,15 +2448,17 @@ public partial class MainWindow : Window
 
     private void VolumeSlider_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
     {
-        _isVolumeDragging = true;
-        VolumeSlider.CaptureMouse();
-        UpdateVolumeFromPointer(e);
         e.Handled = true;
+        if (!VolumeSlider.CaptureMouse()) return;
+        VolumeSlider.Focus();
+        _isVolumeDragging = true;
+        UpdateVolumeFromPointer(e);
     }
 
     private void VolumeSlider_MouseMove(object sender, MouseEventArgs e)
     {
-        if (!_isVolumeDragging || e.LeftButton != MouseButtonState.Pressed) return;
+        if (!_isVolumeDragging) return;
+        if (e.LeftButton != MouseButtonState.Pressed || !VolumeSlider.IsMouseCaptured) { CancelPointerVolume(); return; }
         UpdateVolumeFromPointer(e);
         e.Handled = true;
     }
@@ -2455,6 +2466,7 @@ public partial class MainWindow : Window
     private void VolumeSlider_MouseLeftButtonUp(object sender, MouseButtonEventArgs e)
     {
         if (!_isVolumeDragging) return;
+        if (!VolumeSlider.IsMouseCaptured) { CancelPointerVolume(); return; }
         UpdateVolumeFromPointer(e);
         _isVolumeDragging = false;
         VolumeSlider.ReleaseMouseCapture();
@@ -2653,13 +2665,20 @@ public partial class MainWindow : Window
 
     private async void Window_PreviewKeyDown(object sender, KeyEventArgs e)
     {
-        if (TryHandleMiniPlayerKey(e) || TryHandleBrowserTabKey(e)) return;
         var pressedKey = e.Key == Key.System ? e.SystemKey : e.Key;
+        // Escape dismisses one interaction. These previews must win over both the
+        // mini-player Escape-to-dock action and the window's Escape-to-exit action.
+        if (pressedKey == Key.Escape && (CancelTransportSliderInput() || LibraryRailDrag.GetController(LibraryNav)?.CancelActivePress() == true))
+        {
+            e.Handled = true;
+            return;
+        }
+        if (TryHandleMiniPlayerKey(e) || TryHandleBrowserTabKey(e)) return;
         if (pressedKey == Key.F11
             || pressedKey == Key.Escape && _isFullScreen)
         {
-            await ToggleFullScreenAsync();
             e.Handled = true;
+            if (!e.IsRepeat) await ToggleFullScreenAsync();
             return;
         }
         // ButtonBase consumes Space during its own key handling. Route the

@@ -30,7 +30,7 @@ public sealed class AccessibilityXamlContractTests
         {
             var sliders = Load(path)
                 .Descendants()
-                .Where(element => element.Name.LocalName == "Slider")
+                .Where(element => element.Name.LocalName is "Slider" or "PlaybackSeekSlider")
                 .ToArray();
             Assert.NotEmpty(sliders);
             foreach (var slider in sliders)

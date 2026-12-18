@@ -47,23 +47,25 @@ public sealed class PlaybackQueue : IPlaybackQueue
             if (_items.Count == 0) return [];
             if (!Shuffle) return [.. _items];
 
-            var ordered = new List<QueueEntry>(_items.Count);
-            var seen = new HashSet<Guid>(_items.Count);
+            // A repeated visit may be both in the old history and in the next cycle.
+            // Keep actual upcoming occurrences below the cursor, never in the played section.
             var currentId = CurrentId();
-            // Walk backwards to keep only the last visit to each entry.
+            var placed = _shuffleDeck.ToHashSet();
+            if (currentId is { } id) placed.Add(id);
+            var played = new List<QueueEntry>();
             for (var index = _playHistory.Count - 1; index >= 0; index--)
-            {
-                var id = _playHistory[index];
-                if (id != currentId && TryGetEntry(id, out var entry) && seen.Add(id))
-                    ordered.Add(entry);
-            }
-            ordered.Reverse();
-            if (currentId is { } current && TryGetEntry(current, out var playing) && seen.Add(current))
-                ordered.Add(playing);
-            foreach (var id in _shuffleDeck)
-                if (TryGetEntry(id, out var entry) && seen.Add(id)) ordered.Add(entry);
+                if (TryGetEntry(_playHistory[index], out var entry) && placed.Add(entry.Id))
+                    played.Add(entry);
+
+            var ordered = new List<QueueEntry>(_items.Count);
+            // Older sessions may have saved the remaining deck without their visit history.
             foreach (var item in _items)
-                if (seen.Add(item.Id)) ordered.Add(item);
+                if (placed.Add(item.Id)) ordered.Add(item);
+            for (var index = played.Count - 1; index >= 0; index--)
+                ordered.Add(played[index]);
+            if (CurrentEntry is { } playing) ordered.Add(playing);
+            foreach (var upcomingId in _shuffleDeck)
+                if (TryGetEntry(upcomingId, out var entry)) ordered.Add(entry);
             return ordered;
         }
     }
@@ -378,11 +380,12 @@ public sealed class PlaybackQueue : IPlaybackQueue
         if (!_indexById.TryGetValue(id, out var index)) return false;
         SaveUndo();
         var currentId = CurrentId();
+        var replacement = currentId == id ? ReplacementAfterRemoval(candidate => candidate == id) : currentId;
         _items.RemoveAt(index);
         RebuildIndexById();
         _shuffleDeck.Remove(id);
         _playHistory.RemoveAll(item => item == id);
-        RestoreCurrent(currentId);
+        RestoreCurrent(replacement);
         OnChanged(QueueChangeKind.Remove, normalizeShuffle: currentId == id, currentId, CurrentId(), [id]);
         return true;
     }
@@ -395,12 +398,13 @@ public sealed class PlaybackQueue : IPlaybackQueue
         if (removed == 0) return 0;
         SaveUndo();
         var currentId = CurrentId();
+        var removedCurrent = currentId is { } cid && selected.Contains(cid);
+        var replacement = removedCurrent ? ReplacementAfterRemoval(selected.Contains) : currentId;
         _items.RemoveAll(item => selected.Contains(item.Id));
         RebuildIndexById();
         _shuffleDeck.RemoveAll(item => selected.Contains(item));
         _playHistory.RemoveAll(item => selected.Contains(item));
-        RestoreCurrent(currentId);
-        var removedCurrent = currentId is { } cid && selected.Contains(cid);
+        RestoreCurrent(replacement);
         OnChanged(
             _items.Count == 0 ? QueueChangeKind.Clear : QueueChangeKind.Remove,
             normalizeShuffle: removedCurrent,
@@ -410,16 +414,35 @@ public sealed class PlaybackQueue : IPlaybackQueue
         return removed;
     }
 
+    private Guid? ReplacementAfterRemoval(Predicate<Guid> removed)
+    {
+        if (Shuffle)
+        {
+            foreach (var id in _shuffleDeck)
+                if (!removed(id)) return id;
+            for (var i = _playHistory.Count - 1; i >= 0; --i)
+                if (!removed(_playHistory[i])) return _playHistory[i];
+        }
+        for (var i = _currentIndex + 1; i < _items.Count; i++)
+            if (!removed(_items[i].Id)) return _items[i].Id;
+        for (var i = _currentIndex - 1; i >= 0; --i)
+            if (!removed(_items[i].Id)) return _items[i].Id;
+        return null;
+    }
+
     public void MoveToTop(IReadOnlyCollection<Guid> ids) => MoveMany(ids, 0);
 
     public void MoveToBottom(IReadOnlyCollection<Guid> ids) => MoveMany(ids, _items.Count);
 
-    public void ReplaceTrack(string path, Track replacement)
+    public void ReplaceTrack(string path, Track replacement) =>
+        UpdateMatchingTracks(track => track.Path.Equals(path, StringComparison.OrdinalIgnoreCase) ? replacement : null);
+
+    public void UpdateMatchingTracks(Func<Track, Track?> update)
     {
         List<Guid>? updatedIds = null;
         for (var index = 0; index < _items.Count; index++)
         {
-            if (!_items[index].Track.Path.Equals(path, StringComparison.OrdinalIgnoreCase)) continue;
+            if (update(_items[index].Track) is not { } replacement) continue;
             _items[index] = _items[index] with { Track = replacement };
             updatedIds ??= [];
             updatedIds.Add(_items[index].Id);
@@ -440,9 +463,10 @@ public sealed class PlaybackQueue : IPlaybackQueue
         var previousId = CurrentId();
         if (Shuffle)
         {
-            if (_shuffleDeck.Count == 0) RebuildShuffleDeck();
-            if (_shuffleDeck[0] == next.Id) _shuffleDeck.RemoveAt(0);
-            else _shuffleDeck.Remove(next.Id); // the already staged start of the next shuffled cycle
+            // At wrap, the staged occurrence is the *first* of the new cycle.
+            // Exclude it, not the last entry of the previous cycle.
+            if (_shuffleDeck.Count == 0) RebuildShuffleDeck(excludedId: next.Id);
+            else _shuffleDeck.RemoveAt(0);
         }
         _currentIndex = _indexById[next.Id];
         var currentId = CurrentId();
@@ -582,19 +606,53 @@ public sealed class PlaybackQueue : IPlaybackQueue
         _redo.Clear();
     }
 
-    private QueueState Capture() => new([.. _items], CurrentId(), [.. _shuffleDeck], [.. _playHistory]);
+    private QueueState Capture() => new([.. _items], CurrentId(), Shuffle, [.. _shuffleDeck], [.. _playHistory]);
     private void Restore(QueueState state)
     {
+        var liveId = CurrentId();
+        var keepLiveCursor = liveId.HasValue && state.Items.Any(item => item.Id == liveId);
+        // Undo edits, not intervening playback or the user's shuffle toggle.
+        var keepNavigation = keepLiveCursor && (liveId != state.CurrentId || Shuffle != state.Shuffle);
+        var liveEntries = keepNavigation && Shuffle ? _indexById.Keys.ToHashSet() : null;
+        var liveDeck = keepNavigation && Shuffle ? _shuffleDeck.ToArray() : [];
+        var history = keepNavigation ? _playHistory.ToArray() : state.PlayHistory.ToArray();
+
         _items.Clear();
         _items.AddRange(state.Items);
         RebuildIndexById();
-        _shuffleDeck.Clear();
-        foreach (var id in state.ShuffleDeck)
-            if (_indexById.ContainsKey(id)) _shuffleDeck.Add(id);
+        RestoreCurrent(keepLiveCursor ? liveId : state.CurrentId);
         _playHistory.Clear();
-        foreach (var id in state.PlayHistory)
+        foreach (var id in history)
             if (_indexById.ContainsKey(id)) _playHistory.Add(id);
-        RestoreCurrent(state.CurrentId);
+
+        _shuffleDeck.Clear();
+        if (!Shuffle) return;
+        if (!state.Shuffle && !keepNavigation)
+        {
+            RebuildShuffleDeck();
+            return;
+        }
+        if (!keepNavigation)
+        {
+            _shuffleDeck.AddRange(state.ShuffleDeck);
+            return;
+        }
+
+        var remaining = liveDeck.ToHashSet();
+        var seen = new HashSet<Guid>();
+        if (CurrentId() is { } current) seen.Add(current);
+        void AddIfUpcoming(Guid id)
+        {
+            if (_indexById.ContainsKey(id) && (!liveEntries!.Contains(id) || remaining.Contains(id)) && seen.Add(id))
+                _shuffleDeck.Add(id);
+        }
+
+        // Revert ordering for the edited deck, without resurrecting songs already heard.
+        if (state.Shuffle)
+            foreach (var id in state.ShuffleDeck) AddIfUpcoming(id);
+        foreach (var id in liveDeck) AddIfUpcoming(id);
+        if (!state.Shuffle)
+            foreach (var item in state.Items) AddIfUpcoming(item.Id);
     }
 
     private void RestoreCurrent(Guid? id)
@@ -625,12 +683,12 @@ public sealed class PlaybackQueue : IPlaybackQueue
         }
     }
 
-    private void RebuildShuffleDeck()
+    private void RebuildShuffleDeck(Guid? excludedId = null)
     {
         _shuffleDeck.Clear();
-        var currentId = CurrentId();
+        excludedId ??= CurrentId();
         foreach (var item in _items)
-            if (item.Id != currentId) _shuffleDeck.Add(item.Id);
+            if (item.Id != excludedId) _shuffleDeck.Add(item.Id);
         for (var index = _shuffleDeck.Count - 1; index > 0; index--)
         {
             var swap = _random.Next(index + 1);
@@ -673,5 +731,5 @@ public sealed class PlaybackQueue : IPlaybackQueue
         Changed?.Invoke(this, EventArgs.Empty);
     }
 
-    private sealed record QueueState(List<QueueEntry> Items, Guid? CurrentId, List<Guid> ShuffleDeck, List<Guid> PlayHistory);
+    private sealed record QueueState(List<QueueEntry> Items, Guid? CurrentId, bool Shuffle, List<Guid> ShuffleDeck, List<Guid> PlayHistory);
 }

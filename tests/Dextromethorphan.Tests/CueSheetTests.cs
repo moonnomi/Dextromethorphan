@@ -137,6 +137,96 @@ public sealed class CueSheetTests : IDisposable
     }
 
     [Fact]
+    public async Task AddingAndRemovingCueSheetSwitchesBrowseRowsWithoutDiscardingStandaloneIdentity()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var folder = Path.Combine(_root, "music");
+        Directory.CreateDirectory(folder);
+        var image = Path.Combine(folder, "entire-record.wav");
+        File.Copy(Path.Combine(AppContext.BaseDirectory, "Fixtures", "AudioFormats", "reference.wav"), image);
+        var paths = new AppPaths(Path.Combine(_root, "data"));
+        var settings = new JsonSettingsService(paths);
+        await settings.InitializeAsync(ct);
+        var repository = new SqliteLibraryRepository(paths);
+        await repository.InitializeAsync(ct);
+        await using var scanner = new LibraryScanner(repository, new TagLibMetadataReader(), new ArtworkCache(paths, settings), paths);
+        await scanner.ScanAsync([folder], cancellationToken: ct);
+        var standalone = Assert.Single(await repository.GetAllAsync(ct));
+        await repository.SetRatingAsync(standalone.Id, 5, true, ct);
+        await repository.CreateBookmarkAsync(standalone.Id, "Original", TimeSpan.Zero, ct);
+
+        var cue = Path.Combine(folder, "record.cue");
+        await File.WriteAllTextAsync(cue, """
+            FILE "entire-record.wav" WAVE
+              TRACK 01 AUDIO
+                TITLE "Intro"
+                INDEX 01 00:00:00
+              TRACK 02 AUDIO
+                TITLE "Outro"
+                INDEX 01 00:00:50
+            """, ct);
+        await scanner.ScanAsync([folder], cancellationToken: ct);
+        var split = await repository.GetAllAsync(ct);
+        Assert.Equal(2, split.Count);
+        Assert.All(split, track => Assert.True(track.IsCueTrack));
+        Assert.Empty(await repository.SearchAsync("entire-record", cancellationToken: ct));
+        Assert.Equal(2L, await repository.CountUnderRootAsync(folder, ct));
+        // No fictitious missing-file entry for the playable image.
+        Assert.Empty(await repository.GetMissingAsync(ct));
+
+        File.Delete(cue);
+        await scanner.ScanAsync([folder], cancellationToken: ct);
+        var restored = Assert.Single(await repository.GetAllAsync(ct), row => !row.IsMissing);
+        Assert.Equal(standalone.Id, restored.Id);
+        Assert.Equal((5, true), (restored.Rating, restored.IsLoved));
+        Assert.Equal("Original", Assert.Single(await repository.GetBookmarksAsync(restored.Id, ct)).Name);
+        Assert.Equal(2, (await repository.GetMissingAsync(ct)).Count);
+    }
+
+    [Fact]
+    public async Task RemovingWatchedCueSheetRestoresImageAndPublishesWholeLibraryChange()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var folder = Path.Combine(_root, "music");
+        Directory.CreateDirectory(folder);
+        var image = Path.Combine(folder, "whole.wav");
+        File.Copy(Path.Combine(AppContext.BaseDirectory, "Fixtures", "AudioFormats", "reference.wav"), image);
+        var cue = Path.Combine(folder, "album.cue");
+        await File.WriteAllTextAsync(cue, """
+            FILE "whole.wav" WAVE
+              TRACK 01 AUDIO
+                TITLE "Opening"
+                INDEX 01 00:00:00
+              TRACK 02 AUDIO
+                TITLE "Finale"
+                INDEX 01 00:00:50
+            """, ct);
+        var paths = new AppPaths(Path.Combine(_root, "state"));
+        var settings = new JsonSettingsService(paths);
+        await settings.InitializeAsync(ct);
+        var repository = new SqliteLibraryRepository(paths);
+        await repository.InitializeAsync(ct);
+        await using var scanner = new LibraryScanner(repository, new TagLibMetadataReader(), new ArtworkCache(paths, settings), paths);
+        await scanner.ScanAsync([folder], cancellationToken: ct);
+        Assert.Equal(2, (await repository.GetAllAsync(ct)).Count);
+        Assert.Null(await repository.GetByPathAsync(image, ct));
+
+        var changed = new TaskCompletionSource<LibraryFilesChangedEventArgs>(TaskCreationOptions.RunContinuationsAsynchronously);
+        scanner.FilesChanged += (_, e) =>
+        {
+            if (e.Changes.Any(change => string.Equals(change.Path, cue, StringComparison.OrdinalIgnoreCase)))
+                changed.TrySetResult(e);
+        };
+        scanner.StartWatching([folder]);
+        File.Delete(cue);
+        var notification = await changed.Task.WaitAsync(TimeSpan.FromSeconds(15), ct);
+        Assert.Contains(notification.Changes, change => change.Kind == LibraryFileChangeKind.FullRefresh);
+        var restored = Assert.Single(await repository.GetAllAsync(ct), track => !track.IsMissing);
+        Assert.Equal(image, restored.Path);
+        Assert.Equal(2, (await repository.GetMissingAsync(ct)).Count);
+    }
+
+    [Fact]
     public async Task CueReconciliationMarksRemovedVirtualTracksMissing()
     {
         var cancellationToken = TestContext.Current.CancellationToken;

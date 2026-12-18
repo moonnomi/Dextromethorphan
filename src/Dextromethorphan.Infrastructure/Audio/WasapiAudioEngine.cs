@@ -21,6 +21,8 @@ public sealed class WasapiAudioEngine : IAudioEngine
     private readonly CancellationTokenSource _lifetime = new();
     private readonly CallbackTimingAccumulator _callbackTiming = new();
     private readonly BoundaryEnvelopeAnalyzer _boundaryAnalyzer = new();
+    // Canceled analyses can still be unwinding a decoder. Keep their lifetime tied to the engine.
+    private readonly List<Task> _boundaryTasks = [];
     private CancellationTokenSource? _boundaryCancellation;
     private CancellationToken _boundaryToken;
     private string _dynamicStatus = "Dynamic crossfade: off";
@@ -47,6 +49,7 @@ public sealed class WasapiAudioEngine : IAudioEngine
     private AudioVisualizationTapWaveProvider? _visualizationTap;
     private DecodedAudio? _incompatibleNext;
     private Track? _track;
+    private volatile DecodedSourceInfo? _activeSource;
     private AudioOutputProfile _profile = new();
     private AudioPlaybackOptions _options = new();
     private AudioDiagnostics? _diagnostics;
@@ -124,9 +127,12 @@ public sealed class WasapiAudioEngine : IAudioEngine
             var transition = _transition;
             var tap = _visualizationTap;
             var gain = _gain;
+            var source = _activeSource;
             return diagnostics with
             {
                 Reason = diagnostics.Reason + $" · Transition: {_options.TransitionMode}, configured {_options.CrossfadeSeconds:0.##}s, effective {transition?.CrossfadeSeconds ?? 0:0.##}s, next {(ActiveNextTrack is null ? "not queued" : "queued")}, last actual overlap {transition?.LastTransitionOverlapSeconds ?? 0:0.##}s" + (_options.CrossfadeShape.DynamicEnabled || _options.CrossfadeShape.SmartFadeEnabled || _options.CrossfadeShape.SkipTrailingSilence ? " · " + _dynamicStatus : ""),
+                SourceFormat = source?.Format ?? diagnostics.SourceFormat,
+                Decoder = source?.Decoder ?? diagnostics.Decoder,
                 RecoveryAttempts = _recoveryAttempts,
                 LastCallbackMilliseconds =
                     timed?.LastReadMilliseconds ?? 0,
@@ -178,7 +184,7 @@ public sealed class WasapiAudioEngine : IAudioEngine
                 * speed);
         }
     }
-    private TimeSpan Duration => _parked?.Duration ?? _direct?.Duration ?? CurrentTrack?.Duration ?? TimeSpan.Zero;
+    private TimeSpan Duration => _parked?.Duration ?? _direct?.Duration ?? _activeSource?.Duration ?? CurrentTrack?.Duration ?? TimeSpan.Zero;
 
     public Task<IReadOnlyList<AudioDeviceInfo>> GetOutputDevicesAsync(CancellationToken cancellationToken = default)
     {
@@ -376,8 +382,7 @@ public sealed class WasapiAudioEngine : IAudioEngine
                 if (current is null) return;
                 var wasPlaying = _state == PlaybackState.Playing;
                 var next = ActiveNextTrack;
-                await LoadCoreAsync(current, position, wasPlaying, cancellationToken);
-                if (next is not null) await QueueNextCoreAsync(next, cancellationToken);
+                await LoadCoreAsync(current, position, wasPlaying, cancellationToken, next);
             }
         }
         finally { _gate.Release(); Publish(); }
@@ -481,8 +486,7 @@ public sealed class WasapiAudioEngine : IAudioEngine
         var position = Position;
         var playing = _state == PlaybackState.Playing;
         var next = ActiveNextTrack;
-        await LoadCoreAsync(current, position, playing, cancellationToken);
-        if (next is not null) await QueueNextCoreAsync(next, cancellationToken);
+        await LoadCoreAsync(current, position, playing, cancellationToken, next);
     }
 
     private bool ValidateTrackPolicyAndRequiresDsp(DecodedAudio decoded)
@@ -501,12 +505,14 @@ public sealed class WasapiAudioEngine : IAudioEngine
         var useDsp = !_profile.PreferBitPerfect
                      || requiresFormatConversion
                      || _options.RequiresDsp(EffectiveSoftwareVolume());
+        if (decoded.IsDsd && _profile.Mode != WasapiMode.Exclusive)
+            throw new NotSupportedException("DSD over PCM (DoP) requires exclusive WASAPI; its carrier cannot go through the shared PCM mixer.");
         if (decoded.IsDsd && useDsp)
             throw new NotSupportedException("ReplayGain, software volume, crossfade, fades, and speed/pitch are unavailable during DoP. Use hardware volume and gapless direct mode.");
         return useDsp;
     }
 
-    private async Task LoadCoreAsync(Track track, TimeSpan position, bool startPlaying, CancellationToken cancellationToken)
+    private async Task LoadCoreAsync(Track track, TimeSpan position, bool startPlaying, CancellationToken cancellationToken, Track? restage = null)
     {
         ThrowIfDisposed();
         cancellationToken.ThrowIfCancellationRequested();
@@ -515,12 +521,14 @@ public sealed class WasapiAudioEngine : IAudioEngine
         Volatile.Write(ref _tempo, null);
         _state = PlaybackState.Buffering;
         _error = null;
+        _diagnostics = null;
         _pipelineCompleted = false;
         Publish();
-        var decoded = AudioDecoderFactory.Open(track);
+        DecodedAudio? decoded = null;
         var ownershipTransferred = false;
         try
         {
+            decoded = AudioDecoderFactory.Open(track);
             if (position > TimeSpan.Zero)
                 decoded.Reader.CurrentTime = position > decoded.Reader.TotalTime ? decoded.Reader.TotalTime : position;
             var isDsd = decoded.IsDsd;
@@ -622,11 +630,11 @@ public sealed class WasapiAudioEngine : IAudioEngine
                 _output = _headlessOutput();
                 _output.PlaybackStopped += OutputOnPlaybackStopped;
                 _output.Init(waveProvider);
-                _diagnostics = null;
+                _diagnostics = BuildDiagnostics(decoded, outputFormat, useDsp, _profile.Mode, "In-memory test endpoint");
             }
             else
             {
-                var effectiveOutput = ResolveEffectiveOutput(outputFormat);
+                var effectiveOutput = ResolveEffectiveOutput(outputFormat, isDsd);
                 try
                 {
                     _output = CreateOutput(_profile, effectiveOutput);
@@ -639,18 +647,34 @@ public sealed class WasapiAudioEngine : IAudioEngine
                     throw;
                 }
                 // Never set WasapiOut.Volume here; it changes the user's Windows endpoint.
-                _diagnostics = BuildDiagnostics(decoded, outputFormat, useDsp, effectiveOutput);
+                _diagnostics = BuildDiagnostics(decoded, outputFormat, useDsp, effectiveOutput.Mode,
+                    effectiveOutput.Name, effectiveOutput.Fallback, effectiveOutput.FallbackReason);
             }
+            _activeSource = decoded.SourceInfo;
+            // WASAPI may pull its first packet before Play returns. Seek, reconfigure
+            // and recovery must all restore the exact successor before that first read.
+            if (restage is not null)
+            {
+                try { await QueueNextCoreAsync(restage, cancellationToken); }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    // A missing successor must not silence the still-playable current track.
+                    LogTransition("predecode-failed", new Dictionary<string, object?>
+                    { ["requestedNextTitle"] = restage.Title, ["message"] = ex.Message });
+                }
+            }
+            cancellationToken.ThrowIfCancellationRequested();
             _state = startPlaying ? PlaybackState.Playing : PlaybackState.Paused;
             LogTransition("pipeline-ready");
             if (startPlaying) _output.Play();
-            await Task.CompletedTask;
         }
-        catch
+        catch (Exception error)
         {
             DisposePlayback();
-            if (!ownershipTransferred)
-                decoded.Dispose();
+            if (!ownershipTransferred) decoded?.Dispose();
+            _state = error is OperationCanceledException ? PlaybackState.Stopped : PlaybackState.Faulted;
+            _error = error is OperationCanceledException ? null : FriendlyAudioError(error);
+            _diagnostics = null;
             throw;
         }
     }
@@ -767,7 +791,8 @@ public sealed class WasapiAudioEngine : IAudioEngine
         _boundaryToken = token;
         _dynamicStatus = smart ? "Smart Fade: analyzing both boundaries; configured fixed fade ready"
             : "Dynamic demo: analyzing boundaries; regular crossfade remains ready";
-        _ = ApplyBoundaryPlanAsync(outgoing, incoming, pipeline, revision, _options.TransitionMode == TransitionMode.Crossfade ? _options.CrossfadeSeconds : 0, token, trim, adaptive, smart);
+        _boundaryTasks.RemoveAll(static task => task.IsCompleted);
+        _boundaryTasks.Add(ApplyBoundaryPlanAsync(outgoing, incoming, pipeline, revision, _options.TransitionMode == TransitionMode.Crossfade ? _options.CrossfadeSeconds : 0, token, trim, adaptive, smart));
     }
 
     private async Task ApplyBoundaryPlanAsync(Track outgoing, Track incoming, TransitionSampleProvider pipeline, long revision, double maximum, CancellationToken token, bool trim, bool adaptive, bool smart)
@@ -813,16 +838,19 @@ public sealed class WasapiAudioEngine : IAudioEngine
         finally { prepared?.Owner?.Dispose(); }
     }
 
-    private EffectiveOutput ResolveEffectiveOutput(WaveFormat format)
+    // All fallbacks use shared WASAPI. The Windows mixer must never receive DoP bytes.
+    internal static OutputFallbackPolicy EffectiveFallbackPolicy(OutputFallbackPolicy requested, bool isDsd) =>
+        isDsd ? OutputFallbackPolicy.Never : requested;
+
+    private EffectiveOutput ResolveEffectiveOutput(WaveFormat format, bool isDsd)
     {
+        var fallback = EffectiveFallbackPolicy(_profile.FallbackPolicy, isDsd);
         MMDevice device;
         try
         {
             device = ResolveDevice(_profile.DeviceId);
         }
-        catch when (
-            _profile.FallbackPolicy
-            == OutputFallbackPolicy.SystemDefaultShared)
+        catch when (fallback == OutputFallbackPolicy.SystemDefaultShared)
         {
             device = ResolveDevice("default");
             return new(
@@ -855,7 +883,7 @@ public sealed class WasapiAudioEngine : IAudioEngine
                     false,
                     "",
                     device);
-            if (_profile.FallbackPolicy == OutputFallbackPolicy.SharedMode)
+            if (fallback == OutputFallbackPolicy.SharedMode)
                 return new(
                     WasapiMode.Shared,
                     device.ID,
@@ -863,8 +891,7 @@ public sealed class WasapiAudioEngine : IAudioEngine
                     true,
                     $"The endpoint rejected {FormatInfo(format)} in exclusive mode; shared mode is active.",
                     device);
-            if (_profile.FallbackPolicy
-                == OutputFallbackPolicy.SystemDefaultShared)
+            if (fallback == OutputFallbackPolicy.SystemDefaultShared)
             {
                 device.Dispose();
                 var systemDefault = ResolveDevice("default");
@@ -892,36 +919,39 @@ public sealed class WasapiAudioEngine : IAudioEngine
         DecodedAudio decoded,
         WaveFormat format,
         bool dsp,
-        EffectiveOutput output)
+        WasapiMode effectiveMode,
+        string endpointName,
+        bool fallback = false,
+        string fallbackReason = "")
     {
         var direct = !dsp;
         var bitPerfect =
             direct
-            && output.Mode == WasapiMode.Exclusive
+            && effectiveMode == WasapiMode.Exclusive
             && (_profile.VolumeControl != VolumeControlMode.Software
                 || _volume >= 0.999999);
         var reason = bitPerfect ? (decoded.IsDsd ? "Native DSD payload in DoP 1.1 frames, exclusive event-driven WASAPI, no software processing." : "Direct decoded PCM, exclusive event-driven WASAPI, no software processing.")
             : dsp ? DspReason()
-            : output.Mode == WasapiMode.Shared
-                ? output.Fallback
-                    ? output.FallbackReason
+            : effectiveMode == WasapiMode.Shared
+                ? fallback
+                    ? fallbackReason
                     : "Shared WASAPI uses the Windows audio engine."
                 : "Software volume is below unity.";
         var tempo = Volatile.Read(ref _tempo);
         return new AudioDiagnostics(
             dsp ? AudioPipelineMode.Dsp : AudioPipelineMode.Direct,
             _profile.Mode,
-            output.Mode,
-            FormatInfo(decoded.Reader.WaveFormat),
+            effectiveMode,
+            decoded.SourceInfo.Format,
             FormatInfo(format),
             bitPerfect,
             true,
             decoded.Decoder,
             reason,
             _profile.Name,
-            output.Name,
-            output.Fallback,
-            output.FallbackReason,
+            endpointName,
+            fallback,
+            fallbackReason,
             _recoveryAttempts,
             Processor: tempo is null
                 ? "None"
@@ -1012,6 +1042,7 @@ public sealed class WasapiAudioEngine : IAudioEngine
             || changed.PreviousTrack is not { } previous
             || changed.CurrentTrack is not { } current)
             return;
+        _activeSource = changed.SourceInfo;
         Volatile.Write(ref _track, current);
         Volatile.Write(ref _tempo, changed.CurrentTempo);
         TrackTransitioned?.Invoke(this, new TrackTransitionedEventArgs(previous, current, changed.OverlapSeconds > 0));
@@ -1054,24 +1085,7 @@ public sealed class WasapiAudioEngine : IAudioEngine
         _parked = null;
         try
         {
-            await LoadCoreAsync(saved.Track, saved.Position, false, token);
-            if (saved.Next is { } next)
-            {
-                // Restage before the first callback; short tracks can promote within it.
-                // A missing successor must not prevent the current song from playing.
-                try { await QueueNextCoreAsync(next, token); }
-                catch (Exception ex) when (ex is not OperationCanceledException)
-                {
-                    LogTransition("predecode-failed", new Dictionary<string, object?>
-                    { ["requestedNextTitle"] = next.Title, ["message"] = ex.Message });
-                }
-            }
-            if (play)
-            {
-                _output!.Play();
-                _state = PlaybackState.Playing;
-            }
-            _error = null;
+            await LoadCoreAsync(saved.Track, saved.Position, play, token, saved.Next);
         }
         catch (Exception ex)
         {
@@ -1393,6 +1407,7 @@ public sealed class WasapiAudioEngine : IAudioEngine
         _outputDevice?.Dispose(); _outputDevice = null;
         _incompatibleNext?.Dispose(); _incompatibleNext = null;
         Volatile.Write(ref _tempo, null);
+        _activeSource = null;
         _fade = null; _gain = null;
         _visualizationTap = null;
         _timedProvider = null;
@@ -1478,10 +1493,19 @@ public sealed class WasapiAudioEngine : IAudioEngine
         _endpointEnumerator?.Dispose();
         await _positionTimer.DisposeAsync();
         await _gate.WaitAsync();
-        try { DisposePlayback(); }
+        Task[] analyses;
+        try
+        {
+            DisposePlayback();
+            analyses = _boundaryTasks.ToArray();
+            _boundaryTasks.Clear();
+        }
+        finally { _gate.Release(); }
+        // Canceled workers own read-only analysis/prepared-cue handles until their
+        // finally blocks run. Do not return "disposed" while they still own media.
+        try { await Task.WhenAll(analyses).ConfigureAwait(false); }
         finally
         {
-            _gate.Release();
             _gate.Dispose();
             _lifetime.Dispose();
         }

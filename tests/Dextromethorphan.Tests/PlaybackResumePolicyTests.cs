@@ -20,7 +20,8 @@ public sealed class PlaybackResumePolicyTests
         Assert.Equal(2, matches.Count);
         Assert.Same(original, matches[duplicate.Path]);
         Assert.Same(history, matches[history.Path]);
-        Assert.Empty(MainViewModel.FindSessionTracks([history], [], [history.Path]));
+        Assert.Same(history, MainViewModel.FindSessionTracks([history], [], [history.Path])[history.Path]);
+        Assert.Empty(MainViewModel.FindSessionTracks([history], [], []));
     }
 
     [Fact]

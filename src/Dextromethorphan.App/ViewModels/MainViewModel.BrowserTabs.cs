@@ -97,10 +97,17 @@ public sealed partial class MainViewModel
     public void OpenBrowserTab(object? target = null)
     {
         var tab = new BrowserTab();
+        var opener = target as BrowserTab ?? ActiveBrowserTab;
+        var capturedOutgoing = false;
         if (target is BrowserTab source)
         {
             if (!BrowserTabs.Contains(source)) return;
-            if (ReferenceEquals(source, ActiveBrowserTab)) RememberActiveBrowserTab();
+            if (ReferenceEquals(source, ActiveBrowserTab))
+            {
+                CaptureOutgoingBrowserTab();
+                capturedOutgoing = true;
+            }
+            tab.Scroll.CopyFrom(source.Scroll);
             tab.Route = source.Route;
             tab.Query = source.Query;
             tab.Title = source.Title;
@@ -136,15 +143,22 @@ public sealed partial class MainViewModel
         }
 
         // Insert beside the opener. There is no maximum and no silent eviction.
-        BrowserTabs.Insert(BrowserTabs.IndexOf(ActiveBrowserTab) + 1, tab);
-        ActivateBrowserTab(tab);
+        BrowserTabs.Insert(BrowserTabs.IndexOf(opener) + 1, tab);
+        ActivateBrowserTab(tab, capturedOutgoing);
     }
 
-    public void ActivateBrowserTab(BrowserTab tab)
+    private void CaptureOutgoingBrowserTab()
     {
-        if (ReferenceEquals(ActiveBrowserTab, tab) || !BrowserTabs.Contains(tab)) return;
         if (!IsBrowserTabLoading) NavigationStarting?.Invoke(this, EventArgs.Empty);
         RememberActiveBrowserTab();
+    }
+
+    public void ActivateBrowserTab(BrowserTab tab) => ActivateBrowserTab(tab, capturedOutgoing: false);
+
+    private void ActivateBrowserTab(BrowserTab tab, bool capturedOutgoing)
+    {
+        if (ReferenceEquals(ActiveBrowserTab, tab) || !BrowserTabs.Contains(tab)) return;
+        if (!capturedOutgoing) CaptureOutgoingBrowserTab();
         _switchingBrowserTab = true;
         try
         {

@@ -1936,6 +1936,7 @@ public sealed partial class MainViewModel : ObservableObject
         var selected = SelectedQueueEntries;
         if (selected.Count == 0) return;
         var playingWasRemoved = selected.Any(entry => entry.IsPlaying);
+        var beforeRemoval = _audio.Snapshot;
         var removed = _queue.RemoveMany(selected.Select(entry => entry.Entry.Id).ToArray());
         if (removed == 0) return;
         SelectedQueueEntries = [];
@@ -1944,9 +1945,7 @@ public sealed partial class MainViewModel : ObservableObject
                 ? "Removed 1 track from queue"
                 : $"Removed {removed} tracks from queue",
             ToastSeverity.Success);
-        if (!playingWasRemoved) return;
-        if (_queue.Current is { } replacement) await ChangeTrackAsync(replacement);
-        else await _audio.StopAsync(_lifetime.Token);
+        if (playingWasRemoved) await FollowQueueRemovalAsync(beforeRemoval);
     }
 
     private void MoveSelectedQueue(bool toTop)
@@ -2059,15 +2058,15 @@ public sealed partial class MainViewModel : ObservableObject
     private async Task SetCurrentRatingAsync(object? parameter)
     {
         if (!int.TryParse(parameter?.ToString(), out var rating)) return;
-        await SetRatingAsync(rating == CurrentRating ? 0 : rating);
-        ShowNotice(CurrentRating == 0 ? "Rating cleared" : $"Rated {CurrentRating} stars");
+        rating = Math.Clamp(rating == CurrentRating ? 0 : rating, 0, 5);
+        await SetRatingAsync(rating);
+        ShowNotice(rating == 0 ? "Rating cleared" : $"Rated {rating} stars");
     }
 
     public async Task SetTrackRatingAsync(Track track, int rating)
     {
         rating = Math.Clamp(rating, 0, 5);
-        await _repository.SetRatingAsync(track.Id, rating, track.IsLoved, _lifetime.Token);
-        ReplaceTrackState(track with { Rating = rating });
+        await SaveTrackFeedbackAsync(track, rating, track.IsLoved, _lifetime.Token);
         ShowNotice(rating == 0 ? "Rating cleared" : $"Rated {rating} stars");
     }
 
@@ -3110,10 +3109,18 @@ public sealed partial class MainViewModel : ObservableObject
         {
             settings.LibrarySources.RemoveAll(item => item.Path.Equals(source.Root, StringComparison.OrdinalIgnoreCase));
             settings.LibraryFolders.RemoveAll(path => path.Equals(source.Root, StringComparison.OrdinalIgnoreCase));
-            settings.ExcludedFolders.RemoveAll(path => IsWithinSource(path, source.Root));
+            // An exclusion can still protect a retained source or one of its descendants.
+            settings.ExcludedFolders.RemoveAll(path => IsWithinSource(path, source.Root)
+                && !settings.LibrarySources.Any(retained =>
+                    IsWithinSource(path, retained.Path) || IsWithinSource(retained.Path, path)));
         }, _lifetime.Token);
-        var indexed = await _repository.GetAllAsync(_lifetime.Token);
-        var ids = indexed.Where(track => IsWithinSource(track.Path, source.Root)).Select(track => track.Id).Where(id => id > 0).ToArray();
+        // Rows have a path identity, not a single source owner. Disabled sources retain
+        // their index too; deleting a shared ID would cascade into playlists and bookmarks.
+        var retainedRoots = _settings.Current.LibrarySources.Select(item => item.Path).ToArray();
+        var indexed = await _repository.GetFileIndexAsync(_lifetime.Token);
+        var ids = indexed.Where(item => IsWithinSource(item.Key, source.Root)
+                && !retainedRoots.Any(root => IsWithinSource(item.Key, root)))
+            .Select(item => item.Value.Id).Where(id => id > 0).ToArray();
         if (ids.Length > 0) await _repository.RemoveTracksAsync(ids, _lifetime.Token);
         RestartSourceWatchers();
         await RefreshLibrarySourceCountsAsync();
@@ -3214,6 +3221,20 @@ public sealed partial class MainViewModel : ObservableObject
         _seekVersion++;
         _isUserSeeking = true;
     }
+    // A held pointer belongs to the recording the user grabbed. Check the device as
+    // well as the presented title; its queue can advance before the UI catches up.
+    internal bool IsCurrentSeekTarget(string? path) =>
+        path is not null && string.Equals(path, CurrentTrack?.Path, StringComparison.OrdinalIgnoreCase)
+        && string.Equals(path, _audio.Snapshot.Track?.Path, StringComparison.OrdinalIgnoreCase);
+
+    internal void CancelSeekPreview()
+    {
+        if (!_isUserSeeking) return;
+        _seekVersion++;
+        _isUserSeeking = false;
+        ApplyPlaybackPosition(_audio.Snapshot.Position);
+    }
+
     public void PreviewSeek(double seconds)
     {
         _isUserSeeking = true;
@@ -3579,9 +3600,12 @@ public sealed partial class MainViewModel : ObservableObject
             _diagnostics.Enabled ? new Dictionary<string, object?> { ["queryLength"] = query.Length } : null);
         var parsedSearch = LibrarySearchQuery.Parse(query);
         var indexedTracks = await Task.Run(() => ReadLibrarySearchAsync(query, parsedSearch, cancellationToken), cancellationToken);
-        RememberSearch(query);
-        var activeRoots = EnabledSourcePaths();
-        IReadOnlyList<Track> tracks = activeRoots.Count == 0 ? indexedTracks
+        var configuredSources = _settings.Current.LibrarySources;
+        var activeRoots = configuredSources.Where(source => source.Enabled).Select(source => source.Path).ToArray();
+        // An unconfigured legacy index stays browsable. A deliberately disabled last
+        // source, however, must not expose the entire database.
+        IReadOnlyList<Track> tracks = configuredSources.Count == 0 ? indexedTracks
+            : activeRoots.Length == 0 ? []
             : indexedTracks.Where(track => IsWithinEnabledSources(track.Path, activeRoots)).ToArray();
         // Build off to the side. A canceled search must not replace the track-slot index
         // still serving the visible tab (especially when a file watcher fires next).
@@ -3618,6 +3642,7 @@ public sealed partial class MainViewModel : ObservableObject
         RunOnUi(() =>
         {
             if (cancellationToken.IsCancellationRequested || !string.Equals(query, SearchText, StringComparison.Ordinal)) return;
+            RememberSearch(query);
             using var scope = _diagnostics.Measure("view", "library-result-application",
                 _diagnostics.Enabled ? new Dictionary<string, object?>
                 {
@@ -3932,19 +3957,23 @@ public sealed partial class MainViewModel : ObservableObject
         if (selected is not null)
         {
             SelectGroupCore(selected, false, rememberSelection: false);
+            return;
         }
-        else if (cards.Count > 0)
-        {
-            if (SelectedCard is not null) SelectedCard.IsSelected = false;
-            SelectedCard = null;
+        ClearSidebarCardSelection();
+        if (cards.Count > 0)
             SetBrowseTracks([], $"Select a {CurrentView.TrimEnd('s').ToLowerInvariant()}", $"Choose one of {cards.Count:N0} {CurrentView.ToLowerInvariant()} to see its tracks.", PrimaryViewStateKey);
-        }
-        if (cards.Count == 0)
+        else
             SetBrowseTracks(
                 [],
                 $"No {CurrentView.ToLowerInvariant()}",
                 string.IsNullOrWhiteSpace(SearchText) ? "This view will populate as your library is scanned." : "No results match your search.",
                 PrimaryViewStateKey);
+    }
+
+    private void ClearSidebarCardSelection()
+    {
+        if (SelectedCard is not null) SelectedCard.IsSelected = false;
+        SelectedCard = null;
     }
 
     private void SelectDefaultFolder()
@@ -3958,6 +3987,7 @@ public sealed partial class MainViewModel : ObservableObject
         else
         {
             SelectedFolderNode = null;
+            ClearSidebarCardSelection();
             SetBrowseTracks([], "No folders", "Add or enable a music source to browse its folder tree.", PrimaryViewStateKey);
         }
     }
@@ -5232,7 +5262,7 @@ public sealed partial class MainViewModel : ObservableObject
     private async Task TogglePlaybackAsync()
     {
         if (_audio.Snapshot.State == PlaybackState.Playing) await _audio.PauseAsync(_lifetime.Token);
-        else if (_audio.Snapshot.Track is not null) await _audio.PlayAsync(_lifetime.Token);
+        else if (_queue.Current is not null || _audio.Snapshot.Track is not null) await _playback.ResumeAsync(_lifetime.Token);
         else if (SelectedTrack is not null) await PlaySelectedAsync();
     }
 
@@ -5244,9 +5274,10 @@ public sealed partial class MainViewModel : ObservableObject
             await CommitSeekAsync(0);
             return;
         }
+        var outgoing = _queue.CurrentEntryId;
         var previous = _queue.Previous();
         if (previous is null) return;
-        if (_queue.CurrentIndex == 0 && CurrentTrack?.Path.Equals(previous.Path, StringComparison.OrdinalIgnoreCase) == true)
+        if (outgoing == _queue.CurrentEntryId && _playback.IsAudibleOccurrence(_queue.CurrentEntry, _audio.Snapshot.Track))
         {
             await CommitSeekAsync(0);
             return;
@@ -5263,11 +5294,21 @@ public sealed partial class MainViewModel : ObservableObject
     private async Task RemoveQueueEntryAsync(QueueEntryViewModel? entry)
     {
         if (entry is null) return;
-        var wasPlaying = entry.IsPlaying;
-        if (!_queue.Remove(entry.Entry.Id)) return;
-        if (!wasPlaying) return;
-        if (_queue.Current is { } replacement) await ChangeTrackAsync(replacement);
-        else await _audio.StopAsync(_lifetime.Token);
+        var wasCurrent = entry.IsPlaying;
+        var beforeRemoval = _audio.Snapshot;
+        if (_queue.Remove(entry.Entry.Id) && wasCurrent) await FollowQueueRemovalAsync(beforeRemoval);
+    }
+
+    private Task FollowQueueRemovalAsync(PlaybackSnapshot before)
+    {
+        if (before.Track is null || _queue.Current is not { } replacement)
+        {
+            _playback.InvalidateActiveTransition();
+            return before.Track is null ? Task.CompletedTask : _audio.StopAsync(_lifetime.Token);
+        }
+        return before.State == PlaybackState.Playing
+            ? ChangeTrackAsync(replacement)
+            : _playback.PrepareQueueCursorAsync(replacement, paused: before.State == PlaybackState.Paused);
     }
 
     private void MoveQueueEntryNext(QueueEntryViewModel? entry)
@@ -5295,9 +5336,11 @@ public sealed partial class MainViewModel : ObservableObject
 
     public async Task PlayHistoryTrackAsync(Track track)
     {
+        var wasEmpty = _queue.CurrentEntry is null;
         _queue.PlayNext([track]);
-        var entry = _queue.Items.Last(item => item.Track.Path.Equals(track.Path, StringComparison.OrdinalIgnoreCase));
-        await ChangeTrackAsync(_queue.Select(entry.Id));
+        // Select the occurrence just inserted, not a later copy of the same file.
+        var inserted = wasEmpty ? _queue.CurrentEntry : _queue.PeekNextEntry();
+        if (inserted is not null) await ChangeTrackAsync(_queue.Select(inserted.Id));
     }
 
     public void MoveSelectedQueueBy(int delta)
@@ -5319,12 +5362,10 @@ public sealed partial class MainViewModel : ObservableObject
 
     public int QueuePlaybackCount() => _queueController.PlaybackCount;
 
-    private async Task ToggleLoveAsync()
-    {
-        if (CurrentTrack is null) return;
-        await _repository.SetRatingAsync(CurrentTrack.Id, CurrentTrack.Rating, !CurrentTrack.IsLoved, _lifetime.Token);
-        ReplaceTrackState(CurrentTrack with { IsLoved = !CurrentTrack.IsLoved });
-    }
+    private Task ToggleLoveAsync() =>
+        CurrentTrack is { } track
+            ? SaveTrackFeedbackAsync(track, track.Rating, !track.IsLoved, _lifetime.Token)
+            : Task.CompletedTask;
 
     public bool ExecuteShortcut(string action)
     {
@@ -5352,29 +5393,35 @@ public sealed partial class MainViewModel : ObservableObject
 
     private Task SetRatingAsync(int rating) => SetRatingAsync(rating, _lifetime.Token);
 
-    private async Task SetRatingAsync(int rating, CancellationToken cancellationToken)
+    private Task SetRatingAsync(int rating, CancellationToken cancellationToken) =>
+        CurrentTrack is { } track
+            ? SaveTrackFeedbackAsync(track, Math.Clamp(rating, 0, 5), track.IsLoved, cancellationToken)
+            : Task.CompletedTask;
+
+    private async Task SaveTrackFeedbackAsync(Track target, int rating, bool loved, CancellationToken cancellationToken)
     {
-        if (CurrentTrack is not { } track) return;
-        rating = Math.Clamp(rating, 0, 5);
-        await _repository.SetRatingAsync(track.Id, rating, track.IsLoved, cancellationToken);
+        await _repository.SetRatingAsync(target.Id, rating, loved, cancellationToken);
         await _ui.InvokeAsync(() =>
         {
-            if (CurrentTrack is { } current && current.Path.Equals(track.Path, StringComparison.OrdinalIgnoreCase))
-                ReplaceTrackState(current with { Rating = rating });
+            // Playback can advance while the write is in flight. Change only the
+            // saved fields of the original library track, never the audible selection.
+            bool Matches(Track row) => target.Id > 0 && row.Id == target.Id
+                || string.Equals(row.Path, target.Path, StringComparison.OrdinalIgnoreCase);
+            Track Apply(Track row) => row with { Rating = rating, IsLoved = loved };
+            if (CurrentTrack is { } current && Matches(current)) CurrentTrack = Apply(current);
+            _queue.UpdateMatchingTracks(row => Matches(row) ? Apply(row) : null);
+            var all = _allTracks.ToArray();
+            var index = Array.FindIndex(all, Matches);
+            if (index >= 0)
+            {
+                all[index] = Apply(all[index]);
+                _allTracks = all;
+            }
+            var browse = BrowseTracks.ToArray();
+            index = Array.FindIndex(browse, Matches);
+            if (index >= 0) BrowseTracks[index] = Apply(browse[index]);
+            if (CurrentView == "Favorites") ApplyCurrentView(false);
         }, cancellationToken);
-    }
-
-    private void ReplaceTrackState(Track updated)
-    {
-        CurrentTrack = updated;
-        _queue.ReplaceTrack(updated.Path, updated);
-        var all = _allTracks.ToArray();
-        var index = Array.FindIndex(all, x => x.Id == updated.Id && updated.Id > 0 || x.Path.Equals(updated.Path, StringComparison.OrdinalIgnoreCase));
-        if (index >= 0) { all[index] = updated; _allTracks = all; }
-        var browse = BrowseTracks.ToArray();
-        index = Array.FindIndex(browse, x => x.Id == updated.Id && updated.Id > 0 || x.Path.Equals(updated.Path, StringComparison.OrdinalIgnoreCase));
-        if (index >= 0) BrowseTracks[index] = updated;
-        if (CurrentView == "Favorites" && !updated.IsLoved) ApplyCurrentView(false);
     }
 
     private async Task LoadLyricsAsync(
@@ -5515,11 +5562,7 @@ public sealed partial class MainViewModel : ObservableObject
         _metadataUndo = results;
         UndoMetadataCommand.RaiseCanExecuteChanged();
         await RefreshLibraryAsync(SearchText, _lifetime.Token);
-        if (CurrentTrack is { } current)
-        {
-            var updated = results.FirstOrDefault(result => result.After.Path.Equals(current.Path, StringComparison.OrdinalIgnoreCase));
-            if (updated is not null) CurrentTrack = updated.After;
-        }
+        await _ui.InvokeAsync(() => _playback.ApplySavedTagEdits(results, undo: false), _lifetime.Token);
         StatusText = mode == MetadataWriteMode.WriteToFile
             ? $"Updated tags for {results.Count:N0} track{(results.Count == 1 ? string.Empty : "s")}"
             : $"Updated database metadata for {results.Count:N0} track{(results.Count == 1 ? string.Empty : "s")}";
@@ -5547,6 +5590,7 @@ public sealed partial class MainViewModel : ObservableObject
         }
         UndoMetadataCommand.RaiseCanExecuteChanged();
         await RefreshLibraryAsync(SearchText, _lifetime.Token);
+        await _ui.InvokeAsync(() => _playback.ApplySavedTagEdits(undo, undo: true), _lifetime.Token);
         StatusText = "Metadata edit undone";
     }
 
@@ -5810,23 +5854,22 @@ public sealed partial class MainViewModel : ObservableObject
             ApplyCurrentView(true);
             RaiseBrowsePaneVisibility();
         }
-        if (session.QueuePaths.Count == 0) return;
         var byPath = FindSessionTracks(_allTracks, session.QueuePaths, session.QueueHistoryPaths);
         var restored = PlaybackSessionRestorePlan.Build(session, byPath);
-        if (restored.Tracks.Count == 0) return;
         _restoringSession = true;
         try
         {
             _queue.Shuffle = session.Shuffle;
             _queue.RepeatMode = session.RepeatMode;
-            _queue.Replace(restored.Tracks, restored.CurrentIndex);
-            if (restored.UpcomingIndices is { } indices) _queue.RestoreShuffleUpcomingIndices(indices);
-            else if (session.ShuffleUpcomingPaths is { } legacyDeck) _queue.RestoreShuffleUpcoming(legacyDeck);
             Replace(QueueHistory, session.QueueHistoryPaths
                 .Where(byPath.ContainsKey)
                 .Select(path => new QueueHistoryEntryViewModel(byPath[path], DateTimeOffset.UtcNow))
                 .Take(50));
             Raise(nameof(HasQueueHistory));
+            if (restored.Tracks.Count == 0) return;
+            _queue.Replace(restored.Tracks, restored.CurrentIndex);
+            if (restored.UpcomingIndices is { } indices) _queue.RestoreShuffleUpcomingIndices(indices);
+            else if (session.ShuffleUpcomingPaths is { } legacyDeck) _queue.RestoreShuffleUpcoming(legacyDeck);
             if (!_settings.Current.ResumeOnStartup || _queue.Current is not { } track) return;
             var artwork = await ResolveArtworkAsync(track, _lifetime.Token);
             if (artwork is not null) track = track with { ArtworkPath = artwork };
@@ -5849,7 +5892,7 @@ public sealed partial class MainViewModel : ObservableObject
         IReadOnlyList<Track> library, IReadOnlyList<string> queue, IReadOnlyList<string> history)
     {
         var matches = new Dictionary<string, Track>(StringComparer.OrdinalIgnoreCase);
-        if (queue.Count == 0) return matches;
+        if (queue.Count == 0 && history.Count == 0) return matches;
         var pending = new HashSet<string>(queue, StringComparer.OrdinalIgnoreCase);
         pending.UnionWith(history);
         foreach (var track in library)
@@ -5877,7 +5920,12 @@ public sealed partial class MainViewModel : ObservableObject
 
     private async Task SaveSessionAsync(CancellationToken cancellationToken)
     {
-        var session = await _ui.InvokeAsync(CaptureSessionSnapshot, cancellationToken);
+        // A recovery launch deliberately skips the saved session. Closing it (or closing
+        // during library startup) must not replace that session with an empty queue.
+        var session = await _ui.InvokeAsync(() =>
+            IsSafeMode || (!IsLibraryReady && _queue.Items.Count == 0)
+                ? null : CaptureSessionSnapshot(), cancellationToken);
+        if (session is null) return;
         await _settings.UpdateAsync(settings =>
         {
             settings.PlaybackSession.QueuePaths = session.QueuePaths;
@@ -6225,7 +6273,7 @@ public sealed partial class MainViewModel : ObservableObject
             settings =>
             {
                 settings.Volume = Volume;
-                settings.QueuePanelVisible = QueueVisible;
+                if (!IsSafeMode) settings.QueuePanelVisible = QueueVisible;
                 settings.QueuePanelCompact = QueuePanelCompact;
                 settings.QueuePanelDockSide = QueuePanelDockSide;
             },

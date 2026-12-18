@@ -110,7 +110,8 @@ internal sealed class DirectGaplessWaveProvider : IWaveProvider, IDisposable
                 Retire(previous.Owner);
                 SourceChanged?.Invoke(
                     this,
-                    new PipelineSourceChangedEventArgs(previous.Track, next.Track, null, 0));
+                    new PipelineSourceChangedEventArgs(previous.Track, next.Track, null, 0,
+                        (next.Owner as DecodedAudio)?.SourceInfo));
             }
             return written;
         }
@@ -133,8 +134,29 @@ internal sealed class DirectGaplessWaveProvider : IWaveProvider, IDisposable
         Completed?.Invoke(this, EventArgs.Empty);
     }
 
-    private static bool SameFormat(WaveFormat a, WaveFormat b) =>
-        a.SampleRate == b.SampleRate && a.BitsPerSample == b.BitsPerSample && a.Channels == b.Channels && a.Encoding == b.Encoding && a.BlockAlign == b.BlockAlign;
+    private static bool SameFormat(WaveFormat a, WaveFormat b)
+    {
+        if (a.SampleRate != b.SampleRate || a.BitsPerSample != b.BitsPerSample ||
+            a.Channels != b.Channels || a.Encoding != b.Encoding || a.BlockAlign != b.BlockAlign ||
+            a.AverageBytesPerSecond != b.AverageBytesPerSecond || a.ExtraSize != b.ExtraSize)
+            return false;
+        if (a.Encoding == WaveFormatEncoding.Extensible && a.ExtraSize < 22) return false;
+        if (a.ExtraSize == 0) return true;
+
+        // The same tag, width and channel count can mean float or integer PCM, or
+        // a different speaker layout. NAudio may expose the extension only as raw
+        // extra data, so compare its serialized fmt chunk, outside the render path.
+        static byte[] FormatBytes(WaveFormat format)
+        {
+            using var bytes = new MemoryStream();
+            using var writer = new BinaryWriter(bytes);
+            format.Serialize(writer);
+            return bytes.ToArray();
+        }
+        var left = FormatBytes(a);
+        return left.Length >= sizeof(int) + 18 + a.ExtraSize
+            && left.AsSpan().SequenceEqual(FormatBytes(b));
+    }
     private static void Retire(IDisposable? owner)
     {
         if (owner is null) return;

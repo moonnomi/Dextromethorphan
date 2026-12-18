@@ -223,7 +223,7 @@ public sealed class AudioTransportIntentTests : IDisposable
         await using var engine = await Engine("direct");
         await engine.ConfigureOutputAsync(new AudioOutputProfile
         {
-            DsdMode = DsdMode.Dop, VolumeControl = VolumeControlMode.Fixed
+            Mode = WasapiMode.Exclusive, DsdMode = DsdMode.Dop, VolumeControl = VolumeControlMode.Fixed
         }, Token);
         var path = Path.Combine(AppContext.BaseDirectory, "Fixtures", "AudioFormats", "reference.dsf");
         var track = new Track { Title = "generated DSD corpus", Path = path };

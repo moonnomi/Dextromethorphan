@@ -458,7 +458,8 @@ public sealed class TransitionSampleProvider : ISampleProvider, IDisposable
                 previous.Track,
                 next.Track,
                 next.Tempo,
-                LastTransitionOverlapSeconds));
+                LastTransitionOverlapSeconds,
+                (next.Owner as DecodedAudio)?.SourceInfo));
     }
 
     private void RaiseCompleted()

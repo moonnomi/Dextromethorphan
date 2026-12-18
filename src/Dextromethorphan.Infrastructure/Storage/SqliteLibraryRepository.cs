@@ -398,6 +398,22 @@ public sealed class SqliteLibraryRepository(
         await transaction.CommitAsync(cancellationToken);
     }
 
+    public async Task<IReadOnlyList<string>> GetActiveCueMediaPathsAsync(string cueSheetPath, CancellationToken cancellationToken = default)
+    {
+        await using var connection = await OpenAsync(cancellationToken);
+        await using var command = connection.CreateCommand();
+        command.CommandText = """
+            SELECT DISTINCT media_path COLLATE NOCASE FROM tracks
+            WHERE cue_sheet_path=$cue COLLATE NOCASE AND media_path IS NOT NULL AND is_missing=0
+            """;
+        command.Parameters.AddWithValue("$cue", CanonicalPath.Normalize(cueSheetPath));
+        var result = new List<string>();
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+            result.Add(reader.GetString(0));
+        return result;
+    }
+
     public async Task ReconcileCueSheetAsync(
         string cueSheetPath,
         IReadOnlyCollection<Track> tracks,
@@ -588,7 +604,7 @@ public sealed class SqliteLibraryRepository(
         await using var connection = await OpenAsync(cancellationToken);
         await using var command = connection.CreateCommand();
         command.CommandText = $"""
-            SELECT {BrowseColumnsSql} FROM tracks
+            SELECT {BrowseColumnsSql} FROM {BrowseRowsSql}
             WHERE is_missing=1
             ORDER BY path COLLATE NOCASE
             """;
@@ -603,8 +619,8 @@ public sealed class SqliteLibraryRepository(
             .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
         await using var connection = await OpenAsync(cancellationToken);
         await using var command = connection.CreateCommand();
-        command.CommandText = """
-            SELECT COUNT(*) FROM tracks
+        command.CommandText = $"""
+            SELECT COUNT(*) FROM {BrowseRowsSql}
             WHERE is_missing=0
               AND (path=$root COLLATE NOCASE OR path LIKE $prefix ESCAPE '\' COLLATE NOCASE)
             """;
@@ -622,13 +638,13 @@ public sealed class SqliteLibraryRepository(
         command.Parameters.AddWithValue("$limit", Math.Clamp(limit, 1, 5000));
         if (string.IsNullOrWhiteSpace(query))
         {
-            command.CommandText = $"SELECT {BrowseColumnsSql} FROM tracks ORDER BY album_artist, album, disc_number, track_number, title LIMIT $limit";
+            command.CommandText = $"SELECT {BrowseColumnsSql} FROM {BrowseRowsSql} ORDER BY album_artist, album, disc_number, track_number, title LIMIT $limit";
         }
         else
         {
             command.CommandText = $"""
                 SELECT {BrowseColumnsPrefixedSql} FROM tracks_fts
-                JOIN tracks t ON t.id = tracks_fts.rowid
+                JOIN {BrowseRowsSql} t ON t.id = tracks_fts.rowid
                 WHERE tracks_fts MATCH $query
                 ORDER BY bm25(tracks_fts, 8.0, 5.0, 4.0, 3.0, 2.0, 1.0, 1.0), t.title COLLATE NOCASE
                 LIMIT $limit
@@ -642,7 +658,7 @@ public sealed class SqliteLibraryRepository(
     {
         await using var connection = await OpenAsync(cancellationToken);
         await using var command = connection.CreateCommand();
-        command.CommandText = $"SELECT {BrowseColumnsSql} FROM tracks ORDER BY album_artist COLLATE NOCASE, album COLLATE NOCASE, disc_number, track_number, title COLLATE NOCASE";
+        command.CommandText = $"SELECT {BrowseColumnsSql} FROM {BrowseRowsSql} ORDER BY album_artist COLLATE NOCASE, album COLLATE NOCASE, disc_number, track_number, title COLLATE NOCASE";
         return await ReadManyAsync(command, cancellationToken, includeLyrics: false);
     }
 
@@ -679,7 +695,7 @@ public sealed class SqliteLibraryRepository(
             command.Parameters.AddWithValue(parameter, value!);
         }
 
-        command.CommandText = $"SELECT {BrowseColumnsSql} FROM tracks"
+        command.CommandText = $"SELECT {BrowseColumnsSql} FROM {BrowseRowsSql}"
             + (conditions.Count == 0 ? "" : $" WHERE {string.Join(" AND ", conditions)}")
             + " ORDER BY album_artist COLLATE NOCASE, album COLLATE NOCASE, disc_number, track_number, title COLLATE NOCASE";
         return await ReadManyAsync(command, cancellationToken, query.Matches, includeLyrics: false);
@@ -689,7 +705,7 @@ public sealed class SqliteLibraryRepository(
     {
         await using var connection = await OpenAsync(cancellationToken);
         await using var command = connection.CreateCommand();
-        command.CommandText = $"SELECT {BrowseColumnsSql} FROM tracks ORDER BY added_at DESC LIMIT $limit";
+        command.CommandText = $"SELECT {BrowseColumnsSql} FROM {BrowseRowsSql} ORDER BY added_at DESC LIMIT $limit";
         command.Parameters.AddWithValue("$limit", Math.Clamp(limit, 1, 5000));
         return await ReadManyAsync(command, cancellationToken, includeLyrics: false);
     }
@@ -698,7 +714,7 @@ public sealed class SqliteLibraryRepository(
     {
         await using var connection = await OpenAsync(cancellationToken);
         await using var command = connection.CreateCommand();
-        command.CommandText = "SELECT COUNT(*), COUNT(DISTINCT NULLIF(album, '')), COUNT(DISTINCT NULLIF(artist, '')), COALESCE(SUM(duration_ms), 0) FROM tracks WHERE is_missing=0";
+        command.CommandText = $"SELECT COUNT(*), COUNT(DISTINCT NULLIF(album, '')), COUNT(DISTINCT NULLIF(artist, '')), COALESCE(SUM(duration_ms), 0) FROM {BrowseRowsSql} WHERE is_missing=0";
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         await reader.ReadAsync(cancellationToken);
         return new LibraryStats(reader.GetInt64(0), reader.GetInt64(1), reader.GetInt64(2), TimeSpan.FromMilliseconds(reader.GetInt64(3)));
@@ -1196,6 +1212,15 @@ public sealed class SqliteLibraryRepository(
           INSERT INTO tracks_fts(tracks_fts,rowid,title,artist,album,album_artist,genre,path,comment) VALUES('delete',old.id,old.title,old.artist,old.album,old.album_artist,old.genre,old.path,old.comment);
           INSERT INTO tracks_fts(rowid,title,artist,album,album_artist,genre,path,comment) VALUES(new.id,new.title,new.artist,new.album,new.album_artist,new.genre,new.path,new.comment);
         END;
+        """;
+
+    // A newly added sheet can split an already-rated image. Keep its raw row and
+    // explicit playlist/bookmark references; suppress only that full-length browse
+    // result while active CUE entries cover it. No state needs moving or deleting.
+    internal const string BrowseRowsSql = """
+        (SELECT b.* FROM tracks b WHERE b.path NOT IN (
+             SELECT DISTINCT media_path COLLATE NOCASE FROM tracks
+             WHERE media_path COLLATE NOCASE IS NOT NULL AND cue_sheet_path IS NOT NULL AND is_missing=0))
         """;
 
     internal const string BrowseColumnsSql =

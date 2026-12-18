@@ -629,7 +629,8 @@ public sealed partial class PlaybackLifecycleAndCoordinatorTests
         private readonly PersistentArtworkThumbnailStore _thumbnailStore;
         private readonly ArtworkImageService _artworkImages;
 
-        public MainViewModelHarness(IUiDispatcher? uiDispatcher = null)
+        public MainViewModelHarness(IUiDispatcher? uiDispatcher = null, ILibraryRepository? libraryOverride = null,
+            IMetadataEditService? metadataEditor = null)
         {
             _rootPath = Path.Combine(Path.GetTempPath(), "dxm-vm-test-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(_rootPath);
@@ -655,9 +656,10 @@ public sealed partial class PlaybackLifecycleAndCoordinatorTests
             var sqliteLib = new SqliteLibraryRepository(paths, Log);
             var decoderCaps = new AudioDecoderCapabilityService();
 
+            var library = libraryOverride ?? Repository;
             ViewModel = new MainViewModel(
                 Settings,
-                Repository,
+                library,
                 Playlists,
                 Scanner,
                 Artwork,
@@ -673,12 +675,12 @@ public sealed partial class PlaybackLifecycleAndCoordinatorTests
                 _artworkImages,
                 new DiagnosticsBundleExporter(paths, Settings, Audio, sqliteLib, decoderCaps),
                 new UserDataBackupService(paths, Settings, sqliteLib),
-                new DuplicateDetectionService(Repository),
+                new DuplicateDetectionService(library),
                 decoderCaps,
-                new ReplayGainAnalysisService(Repository, Audio),
+                new ReplayGainAnalysisService(library, Audio),
                 new LyricsDocumentService(Settings),
                 new LrclibLyricsProvider(_httpClient, paths, Settings),
-                new FakeMetadataEditService(),
+                metadataEditor ?? new FakeMetadataEditService(),
                 new FakeMetadataMatchService(),
                 new FakePlaylistFileService(),
                 new FakePlaylistBackupService(),
@@ -943,6 +945,7 @@ public sealed partial class PlaybackLifecycleAndCoordinatorTests
     {
         private readonly Dictionary<long, IReadOnlyList<PlaybackBookmark>> _bookmarks = [];
         public Func<long, CancellationToken, Task>? OnRecordPlay { get; set; }
+        public Func<long, int, bool, CancellationToken, Task>? OnSetRating { get; set; }
         public IReadOnlyList<Track> AllTracks { get; set; } = [];
         public Func<string, CancellationToken, Task<IReadOnlyList<Track>>>? OnSearch { get; set; }
         public Func<IReadOnlyCollection<string>, CancellationToken, Task<IReadOnlyDictionary<string, Track>>>? OnGetByPaths { get; set; }
@@ -974,7 +977,8 @@ public sealed partial class PlaybackLifecycleAndCoordinatorTests
         public Task<IReadOnlyList<Track>> SearchStructuredAsync(LibrarySearchQuery query, CancellationToken cancellationToken = default) => Task.FromResult<IReadOnlyList<Track>>([]);
         public Task<IReadOnlyList<Track>> GetRecentlyAddedAsync(int limit = 100, CancellationToken cancellationToken = default) => Task.FromResult<IReadOnlyList<Track>>([]);
         public Task<LibraryStats> GetStatsAsync(CancellationToken cancellationToken = default) => Task.FromResult(new LibraryStats(0, 0, 0, TimeSpan.Zero));
-        public Task SetRatingAsync(long trackId, int rating, bool loved, CancellationToken cancellationToken = default) => Task.CompletedTask;
+        public Task SetRatingAsync(long trackId, int rating, bool loved, CancellationToken cancellationToken = default) =>
+            OnSetRating?.Invoke(trackId, rating, loved, cancellationToken) ?? Task.CompletedTask;
 
         public Task RecordPlayAsync(long trackId, CancellationToken cancellationToken = default) =>
             OnRecordPlay is not null ? OnRecordPlay(trackId, cancellationToken) : Task.CompletedTask;
@@ -993,13 +997,15 @@ public sealed partial class PlaybackLifecycleAndCoordinatorTests
     {
         private readonly Dictionary<string, string?> _paths = new(StringComparer.OrdinalIgnoreCase);
 
+        public Func<string, CancellationToken, Task<string?>>? OnGetOrCreate { get; set; }
         public void SetArtwork(string mediaPath, string? artworkPath) => _paths[mediaPath] = artworkPath;
         public bool IsManagedPath(string? path) => false;
         public Task<string?> StoreAsync(string mediaPath, DateTimeOffset modifiedAt, ReadOnlyMemory<byte> artwork, CancellationToken cancellationToken = default) => Task.FromResult<string?>(null);
         public Task<string?> GetOrCreateAsync(string mediaPath, CancellationToken cancellationToken = default)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            return Task.FromResult(_paths.GetValueOrDefault(mediaPath));
+            return OnGetOrCreate?.Invoke(mediaPath, cancellationToken)
+                ?? Task.FromResult(_paths.GetValueOrDefault(mediaPath));
         }
         public Task<ArtworkCacheStats> GetStatsAsync(CancellationToken cancellationToken = default) => Task.FromResult(new ArtworkCacheStats(0, 0, 0, 0));
         public Task ClearAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;

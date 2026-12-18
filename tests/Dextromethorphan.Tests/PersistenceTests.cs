@@ -434,8 +434,10 @@ public sealed class PersistenceTests : IDisposable
         Assert.Equal(validFolder, selected);
     }
 
-    [Fact]
-    public async Task ScannerUpdatesExternalArtworkWithoutReparsingUnchangedMedia()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ScannerUpdatesExternalArtworkWithoutReparsingUnchangedMedia(bool coverBecameUnreadable)
     {
         var cancellationToken = TestContext.Current.CancellationToken;
         var mediaRoot = Path.Combine(_root, "music");
@@ -458,8 +460,12 @@ public sealed class PersistenceTests : IDisposable
             paths);
 
         await scanner.ScanAsync([mediaRoot], cancellationToken: cancellationToken);
-        Assert.Equal(coverPng, (await repository.GetByPathAsync(media, cancellationToken))?.ArtworkPath);
+        var indexed = Assert.IsType<Track>(await repository.GetByPathAsync(media, cancellationToken));
+        Assert.Equal(coverPng, indexed.ArtworkPath);
         Assert.Equal(1, reader.Reads);
+        // A library-only metadata edit is not present in the audio file's tags.
+        var edited = indexed with { Title = "My corrected title", Comment = "My listening note" };
+        await repository.UpsertAsync(edited, cancellationToken);
 
         await File.WriteAllBytesAsync(coverJpeg, ValidPng(), cancellationToken);
         await scanner.ScanAsync([mediaRoot], cancellationToken: cancellationToken);
@@ -472,11 +478,20 @@ public sealed class PersistenceTests : IDisposable
         Assert.Equal(coverPng, (await repository.GetByPathAsync(media, cancellationToken))?.ArtworkPath);
         Assert.Equal(1, reader.Reads);
 
-        File.Delete(coverPng);
+        if (coverBecameUnreadable)
+            await File.WriteAllTextAsync(coverPng, "not an image anymore", cancellationToken);
+        else
+            File.Delete(coverPng);
         await scanner.ScanAsync([mediaRoot], cancellationToken: cancellationToken);
-        var embedded = (await repository.GetByPathAsync(media, cancellationToken))?.ArtworkPath;
+        var restored = Assert.IsType<Track>(await repository.GetByPathAsync(media, cancellationToken));
+        Assert.Equal((edited.Id, edited.Title, edited.Comment), (restored.Id, restored.Title, restored.Comment));
+        var embedded = restored.ArtworkPath;
         Assert.NotNull(embedded);
+        Assert.NotEqual(coverPng, embedded);
         Assert.True(File.Exists(embedded));
+        Assert.Equal(2, reader.Reads);
+        // Once the embedded copy is restored, an unchanged scan should skip tag reads.
+        await scanner.ScanAsync([mediaRoot], cancellationToken: cancellationToken);
         Assert.Equal(2, reader.Reads);
     }
 

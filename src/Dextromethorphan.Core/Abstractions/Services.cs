@@ -44,6 +44,13 @@ public interface ILibraryRepository
     Task UpsertAsync(Track track, CancellationToken cancellationToken = default);
     Task UpsertBatchAsync(IReadOnlyCollection<Track> tracks, CancellationToken cancellationToken = default);
     Task ReconcileCueSheetAsync(string cueSheetPath, IReadOnlyCollection<Track> tracks, CancellationToken cancellationToken = default);
+    async Task<IReadOnlyList<string>> GetActiveCueMediaPathsAsync(string cueSheetPath, CancellationToken cancellationToken = default) =>
+        (await GetAllAsync(cancellationToken))
+            .Where(track => !track.IsMissing && track.MediaPath is not null
+                && string.Equals(track.CueSheetPath, cueSheetPath, StringComparison.OrdinalIgnoreCase))
+            .Select(track => track.MediaPath!)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToArray();
     Task RemoveMissingAsync(IReadOnlyCollection<string> roots, CancellationToken cancellationToken = default);
     Task MarkMissingAsync(IReadOnlyCollection<string> paths, CancellationToken cancellationToken = default);
     Task RelinkAsync(string previousPath, Track replacement, CancellationToken cancellationToken = default);
@@ -253,6 +260,8 @@ public interface IPlaybackQueue
     void MoveToTop(IReadOnlyCollection<Guid> ids);
     void MoveToBottom(IReadOnlyCollection<Guid> ids);
     void ReplaceTrack(string path, Track replacement);
+    // Returning null leaves an entry alone. Content edits keep the playback order and cursor.
+    void UpdateMatchingTracks(Func<Track, Track?> update);
     Track? Current { get; }
     Track? Select(Guid id);
     Track? Advance(bool manual = false);

@@ -99,6 +99,14 @@ public partial class MainWindow
 
     private void FocusSearchBox()
     {
+        // An explicit Search command (including the system shortcut) needs a real,
+        // editable field. Don't send focus to hidden chrome or change the user's
+        // fullscreen preference; return to the saved window just as F11 would.
+        if (_isFullScreen && TitleBarHost.Visibility != Visibility.Visible)
+        {
+            ExitFullScreen();
+            UpdateLayout();
+        }
         if (!ResponsiveShellMetrics.ForWidth(ActualWidth).ShowFullSearch)
         {
             _compactSearchOpen = true;

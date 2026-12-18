@@ -63,6 +63,7 @@ internal sealed class PlaybackLifecycleCoordinator : IDisposable
     private readonly ConditionalWeakTable<Track, PreloadTicket> _preloadTickets = new();
     private readonly SemaphoreSlim _preloadGate = new(1, 1);
     private PreloadKey? _requestedPreload;
+    private Track? _unheardPreparedTrack;
     private long _loadEpoch;
     private bool _committingAutomaticAdvance;
 
@@ -106,9 +107,13 @@ internal sealed class PlaybackLifecycleCoordinator : IDisposable
 
     // Last-presented snapshot state for diffing AudioOnStateChanged notifications (UI-thread owned).
     private Track? _lastRawTrack;
+    private Track? _lastMetadataSource;
+    private Track? _shownRawTrack;
     private AudioFormatInfo? _lastSourceFormat;
     private string? _lastResolvedArtwork;
-    private Track? _lastPresentedTrack;
+    // A queue/media refresh can resolve the next snapshot before StateChanged reaches the UI.
+    // This value belongs to the resolver inputs above, not to the last UI notification.
+    private Track? _resolvedTrack;
     private TimeSpan? _lastPresentedDuration;
     private DiagnosticPresentationKey? _lastDiagnosticsKey;
     private MediaPresentationKey? _lastMediaKey;
@@ -230,7 +235,32 @@ internal sealed class PlaybackLifecycleCoordinator : IDisposable
     }
 
     public void RequestPlay(string operation) =>
-        _tasks.RunTracked("audio", operation, ct => _audio.PlayAsync(ct));
+        _tasks.RunTracked("audio", operation, ResumeAsync);
+
+    internal async Task ResumeAsync(CancellationToken token)
+    {
+        if (!_ui.CheckAccess())
+        {
+            await _ui.InvokeAsync(() => ResumeAsync(token), token).Unwrap();
+            return;
+        }
+        if (_queue.CurrentEntry is { } current && !IsAudibleOccurrence(current, _audio.Snapshot.Track))
+        {
+            await ChangeTrackAsync(current.Track);
+            return;
+        }
+        var prepared = _unheardPreparedTrack;
+        await _audio.PlayAsync(token);
+        // Removing a paused item may have prepared its successor without an actual play.
+        // Only the first successful explicit start should enter history and increment its count.
+        if (prepared is null || !ReferenceEquals(_audio.Snapshot.Track, prepared) ||
+            _audio.Snapshot.State != PlaybackState.Playing ||
+            !ReferenceEquals(Interlocked.CompareExchange(ref _unheardPreparedTrack, null, prepared), prepared))
+            return;
+        _host.RecordQueueHistory(prepared);
+        if (prepared.Id > 0)
+            await _tasks.RunTracked("audio", "record-first-prepared-play", ct => _repository.RecordPlayAsync(prepared.Id, ct));
+    }
 
     public void RequestPause(string operation) =>
         _tasks.RunTracked("audio", operation, ct => _audio.PauseAsync(ct));
@@ -346,20 +376,27 @@ internal sealed class PlaybackLifecycleCoordinator : IDisposable
         catch (OperationCanceledException) { }
     }
 
-    public async Task ChangeTrackAsync(Track? track, HashSet<string>? failedPaths = null)
+    public Task ChangeTrackAsync(Track? track, HashSet<string>? failedPaths = null) =>
+        ChangeTrackAsync(track, failedPaths, PlaybackState.Playing);
+
+    internal Task PrepareQueueCursorAsync(Track track, bool paused) =>
+        ChangeTrackAsync(track, null, paused ? PlaybackState.Paused : PlaybackState.Stopped);
+
+    private async Task ChangeTrackAsync(Track? track, HashSet<string>? failedPaths, PlaybackState intent)
     {
         if (track is null || _shuttingDown || _disposed) return;
 
         if (!_ui.CheckAccess())
         {
-            await _ui.InvokeAsync(() => ChangeTrackAsync(track, failedPaths), _lifetimeToken).Unwrap();
+            await _ui.InvokeAsync(() => ChangeTrackAsync(track, failedPaths, intent), _lifetimeToken).Unwrap();
             return;
         }
 
         var id = Interlocked.Increment(ref _changeTrackTaskId);
         Interlocked.Increment(ref _loadEpoch);
         var lease = BeginTransition(manualTrackPath: track.Path);
-        var run = RunChangeTrackCoreAsync(track, lease, failedPaths);
+        _unheardPreparedTrack = null;
+        var run = RunChangeTrackCoreAsync(track, lease, failedPaths, intent);
         if (!run.IsCompleted)
         {
             _activeChangeTracks[id] = run;
@@ -378,11 +415,11 @@ internal sealed class PlaybackLifecycleCoordinator : IDisposable
         await run;
     }
 
-    private async Task RunChangeTrackCoreAsync(Track track, TransitionLease lease, HashSet<string>? failedPaths)
+    private async Task RunChangeTrackCoreAsync(Track track, TransitionLease lease, HashSet<string>? failedPaths, PlaybackState intent)
     {
         try
         {
-            await ChangeTrackWithLeaseAsync(track, lease, failedPaths);
+            await ChangeTrackWithLeaseAsync(track, lease, failedPaths, intent);
         }
         catch (OperationCanceledException) when (IsCancellationOrShutdown(lease)) { }
         finally
@@ -640,7 +677,8 @@ internal sealed class PlaybackLifecycleCoordinator : IDisposable
     private async Task ChangeTrackWithLeaseAsync(
         Track track,
         TransitionLease lease,
-        HashSet<string>? failedPaths)
+        HashSet<string>? failedPaths,
+        PlaybackState intent = PlaybackState.Playing)
     {
         if (!IsCurrent(lease)) return;
         UpdateManualTrackTarget(lease, track.Path);
@@ -677,22 +715,31 @@ internal sealed class PlaybackLifecycleCoordinator : IDisposable
             await _audio.LoadAsync(track, lease.Token);
             if (!IsCurrent(lease)) return;
 
+            if (intent != PlaybackState.Playing)
+            {
+                // Load may open an endpoint; let the normal pause/stop path park it again.
+                if (intent == PlaybackState.Paused) await _audio.PauseAsync(lease.Token);
+                else await _audio.StopAsync(lease.Token);
+                if (!IsCurrent(lease)) return;
+                _unheardPreparedTrack = track;
+            }
             await RefreshQueuedTransitionAsync(force: true, lease.Token);
             if (!IsCurrent(lease)) return;
 
-            await _audio.PlayAsync(lease.Token);
+            if (intent == PlaybackState.Playing) await _audio.PlayAsync(lease.Token);
             if (!IsCurrent(lease)) return;
 
             await _ui.InvokeAsync(() =>
             {
                 if (!IsCurrent(lease)) return;
                 _host.ClearPlaybackFailure(track.Path);
-                _queue.ReplaceTrack(track.Path, track);
-                _host.RecordQueueHistory(track);
+                _queue.UpdateMatchingTracks(row => string.Equals(row.Path, track.Path, StringComparison.OrdinalIgnoreCase)
+                    ? WithDisplayMetadata(track, row) : null);
+                if (intent == PlaybackState.Playing) _host.RecordQueueHistory(track);
             }, lease.Token);
             if (!IsCurrent(lease)) return;
 
-            if (track.Id > 0)
+            if (intent == PlaybackState.Playing && track.Id > 0)
             {
                 try
                 {
@@ -743,7 +790,8 @@ internal sealed class PlaybackLifecycleCoordinator : IDisposable
                 _host.ShowNotice($"Could not play {track.Title}: {friendly}", ToastSeverity.Error);
                 _host.RefreshQueueView();
                 _host.SetStatusText($"Skipped {track.Title} · {friendly}");
-                next = failedPaths.Count < _queue.Items.Count ? _queue.Advance(manual: true) : null;
+                next = intent == PlaybackState.Playing && failedPaths.Count < _queue.Items.Count
+                    ? _queue.Advance(manual: true) : null;
             }, lease.Token);
             _log.Write(
                 ApplicationLogLevel.Warning,
@@ -790,9 +838,9 @@ internal sealed class PlaybackLifecycleCoordinator : IDisposable
         _host.LatestDiagnostics = diagnostics;
 
         var presentedTrack = ResolvePresentedTrack(snapshot);
-        var trackChanged = !Equals(_lastPresentedTrack, presentedTrack);
-        _lastPresentedTrack = presentedTrack;
+        var trackChanged = !Equals(_host.CurrentTrack, presentedTrack);
 
+        _shownRawTrack = snapshot.Track;
         _host.SetPresentedTrack(
             presentedTrack,
             notifyNowPlayingView: trackChanged && _host.CurrentView == "Now Playing");
@@ -823,23 +871,32 @@ internal sealed class PlaybackLifecycleCoordinator : IDisposable
     {
         var rawTrack = snapshot.Track;
         var sourceFormat = snapshot.Diagnostics?.SourceFormat;
+        // The decoder owns identity and timing, but its track was captured when the
+        // stream opened. Read saved labels/feedback only from the matching occurrence.
+        var metadata = rawTrack;
+        if (rawTrack is not null)
+        {
+            var entry = _queue.CurrentEntry;
+            if (entry is not null && IsAudibleOccurrence(entry, rawTrack)
+                && string.Equals(entry.Track.Path, rawTrack.Path, StringComparison.OrdinalIgnoreCase))
+                metadata = entry.Track;
+            else if (ReferenceEquals(_shownRawTrack, rawTrack) && _host.CurrentTrack is { } showing
+                && string.Equals(showing.Path, rawTrack.Path, StringComparison.OrdinalIgnoreCase))
+                metadata = showing;
+        }
         string? cachedArtwork = null;
         if (rawTrack is not null && _host.TryGetResolvedArtwork(rawTrack.Path, out var artwork))
             cachedArtwork = artwork;
 
-        if (_lastPresentedTrack is not null
-            && ReferenceEquals(_lastRawTrack, rawTrack)
+        if (ReferenceEquals(_lastRawTrack, rawTrack)
             && Equals(_lastSourceFormat, sourceFormat)
+            && ReferenceEquals(_lastMetadataSource, metadata)
             && string.Equals(_lastResolvedArtwork, cachedArtwork, StringComparison.OrdinalIgnoreCase))
         {
-            return _lastPresentedTrack;
+            return _resolvedTrack;
         }
 
-        _lastRawTrack = rawTrack;
-        _lastSourceFormat = sourceFormat;
-        _lastResolvedArtwork = cachedArtwork;
-
-        var track = rawTrack;
+        var track = rawTrack is not null && metadata is not null ? WithDisplayMetadata(rawTrack, metadata) : rawTrack;
         if (track is not null && sourceFormat is not null)
         {
             var enrichedRate = track.SampleRate > 0 ? track.SampleRate : sourceFormat.SampleRate;
@@ -865,7 +922,43 @@ internal sealed class PlaybackLifecycleCoordinator : IDisposable
             track = track with { ArtworkPath = cachedArtwork };
         }
 
+        _lastRawTrack = rawTrack;
+        _lastMetadataSource = metadata;
+        _lastSourceFormat = sourceFormat;
+        _lastResolvedArtwork = cachedArtwork;
+        _resolvedTrack = track;
         return track;
+    }
+
+    // Editable descriptive tags are not decoder identity, segment boundaries, or
+    // resolved artwork. A freshly read tag record need not even carry a database ID.
+    private static Track WithDisplayMetadata(Track target, Track tags, bool includeFeedback = true) =>
+        Equals(target, tags) ? target : target with
+        {
+            Title = tags.Title, Artist = tags.Artist, AlbumArtist = tags.AlbumArtist, Album = tags.Album,
+            ArtistSort = tags.ArtistSort, AlbumArtistSort = tags.AlbumArtistSort, AlbumSort = tags.AlbumSort,
+            Genre = tags.Genre, Year = tags.Year, TrackNumber = tags.TrackNumber, DiscNumber = tags.DiscNumber,
+            Comment = tags.Comment, Grouping = tags.Grouping, Composer = tags.Composer,
+            Conductor = tags.Conductor, ReleaseType = tags.ReleaseType, IsCompilation = tags.IsCompilation,
+            Rating = includeFeedback ? tags.Rating : target.Rating,
+            IsLoved = includeFeedback ? tags.IsLoved : target.IsLoved
+        };
+
+    public void ApplySavedTagEdits(IReadOnlyList<MetadataEditResult> results, bool undo)
+    {
+        var byPath = new Dictionary<string, Track>(StringComparer.OrdinalIgnoreCase);
+        foreach (var edit in undo ? results.Reverse() : results)
+            byPath[edit.Before.Path] = undo ? edit.Before : edit.After;
+
+        // One content notification for the batch; no queue selection or audio reload.
+        _queue.UpdateMatchingTracks(row => byPath.TryGetValue(row.Path, out var tags)
+            ? WithDisplayMetadata(row, tags, includeFeedback: false) : null);
+        if (_audio.Snapshot is { Track: { } audible } snapshot && byPath.TryGetValue(audible.Path, out var saved))
+        {
+            if (_host.CurrentTrack is { } shown && string.Equals(shown.Path, audible.Path, StringComparison.OrdinalIgnoreCase))
+                _host.SetPresentedTrack(WithDisplayMetadata(shown, saved, includeFeedback: false), _host.CurrentView == "Now Playing");
+            HandleStateChanged(snapshot);
+        }
     }
 
     private void SyncDiagnosticsOnUi(AudioDiagnostics? diagnostics)

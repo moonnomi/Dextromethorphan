@@ -113,8 +113,8 @@ public sealed class JsonSettingsService(AppPaths paths) : ISettingsService
         await _gate.WaitAsync(cancellationToken);
         try
         {
+            await SaveCoreAsync(cancellationToken, imported);
             Current = imported;
-            await SaveCoreAsync(cancellationToken);
         }
         finally
         {
@@ -149,13 +149,13 @@ public sealed class JsonSettingsService(AppPaths paths) : ISettingsService
         Changed?.Invoke(this, Current);
     }
 
-    private async Task SaveCoreAsync(CancellationToken cancellationToken)
+    private async Task SaveCoreAsync(CancellationToken cancellationToken, AppSettings? candidate = null)
     {
         paths.EnsureCreated();
         var temporary = paths.SettingsFile + ".tmp";
         await using (var stream = new FileStream(temporary, FileMode.Create, FileAccess.Write, FileShare.None, 16 * 1024, true))
         {
-            await JsonSerializer.SerializeAsync(stream, Current, _json, cancellationToken);
+            await JsonSerializer.SerializeAsync(stream, candidate ?? Current, _json, cancellationToken);
             await stream.FlushAsync(cancellationToken);
             stream.Flush(flushToDisk: true);
         }

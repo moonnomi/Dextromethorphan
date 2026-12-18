@@ -236,7 +236,7 @@ public sealed class SqlitePlaylistRepository(SqliteLibraryRepository library) : 
         else
         {
             var compiled = SmartPlaylistSqlCompiler.Compile(playlist.Rules ?? new SmartPlaylistDefinition(), DateTimeOffset.UtcNow);
-            command.CommandText = $"SELECT {(idsOnly ? "id" : SqliteLibraryRepository.BrowseColumnsSql)} FROM tracks WHERE {compiled.Where} ORDER BY {compiled.OrderBy}" + (compiled.Limit is null ? "" : " LIMIT $limit");
+            command.CommandText = $"SELECT {(idsOnly ? "id" : SqliteLibraryRepository.BrowseColumnsSql)} FROM {SqliteLibraryRepository.BrowseRowsSql} WHERE {compiled.Where} ORDER BY {compiled.OrderBy}" + (compiled.Limit is null ? "" : " LIMIT $limit");
             foreach (var (name, value) in compiled.Parameters) command.Parameters.AddWithValue(name, value);
             if (compiled.Limit is not null) command.Parameters.AddWithValue("$limit", compiled.Limit.Value);
         }
@@ -249,13 +249,13 @@ public sealed class SqlitePlaylistRepository(SqliteLibraryRepository library) : 
 
         await using var count = connection.CreateCommand();
         count.CommandText =
-            $"SELECT COUNT(*) FROM (SELECT id FROM tracks WHERE {compiled.Where}" +
+            $"SELECT COUNT(*) FROM (SELECT id FROM {SqliteLibraryRepository.BrowseRowsSql} WHERE {compiled.Where}" +
             (compiled.Limit is null ? ")" : " LIMIT $limit)");
         AddSmartParameters(count, compiled, includeLimit: true);
         var trackCount = checked((int)Convert.ToInt64(await count.ExecuteScalarAsync(cancellationToken)));
 
         await using var representative = connection.CreateCommand();
-        representative.CommandText = $"SELECT {SqliteLibraryRepository.BrowseColumnsSql} FROM tracks WHERE {compiled.Where} ORDER BY {compiled.OrderBy} LIMIT 1";
+        representative.CommandText = $"SELECT {SqliteLibraryRepository.BrowseColumnsSql} FROM {SqliteLibraryRepository.BrowseRowsSql} WHERE {compiled.Where} ORDER BY {compiled.OrderBy} LIMIT 1";
         AddSmartParameters(representative, compiled, includeLimit: false);
         await using var reader = await representative.ExecuteReaderAsync(cancellationToken);
         var track = await reader.ReadAsync(cancellationToken) ? SqliteLibraryRepository.ReadTrack(reader, includeLyrics: false) : null;

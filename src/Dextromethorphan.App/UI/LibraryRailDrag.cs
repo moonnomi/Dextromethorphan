@@ -168,11 +168,7 @@ public static class LibraryRailDrag
 
         private void OnWindowKeyDown(object sender, KeyEventArgs e)
         {
-            if (e.Key == Key.Escape && _source is not null)
-            {
-                Cancel();
-                e.Handled = true;
-            }
+            if (e.Key == Key.Escape && CancelActivePress()) e.Handled = true;
         }
 
         private void AttachWindow()
@@ -275,6 +271,8 @@ public static class LibraryRailDrag
             }
             return true;
         }
+
+        internal bool CancelActivePress() => _source is not null && Cancel();
 
         internal bool Cancel()
         {

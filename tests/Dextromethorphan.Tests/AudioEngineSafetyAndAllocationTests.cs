@@ -95,7 +95,7 @@ public sealed class AudioEngineSafetyAndAllocationTests : IDisposable
         engine.InstallDspPipelineForTest(
             transition,
             currentTrack,
-            new AudioOutputProfile { DsdMode = DsdMode.Dop, PreferBitPerfect = true },
+            new AudioOutputProfile { Mode = WasapiMode.Exclusive, DsdMode = DsdMode.Dop, PreferBitPerfect = true },
             options);
 
         await Assert.ThrowsAsync<NotSupportedException>(() => engine.QueueNextAsync(nextTrack, cancellationToken));
@@ -125,6 +125,7 @@ public sealed class AudioEngineSafetyAndAllocationTests : IDisposable
             currentTrack,
             new AudioOutputProfile
             {
+                Mode = WasapiMode.Exclusive,
                 DsdMode = DsdMode.Dop,
                 PreferBitPerfect = true,
                 VolumeControl = VolumeControlMode.Fixed
@@ -160,6 +161,7 @@ public sealed class AudioEngineSafetyAndAllocationTests : IDisposable
             currentTrack,
             new AudioOutputProfile
             {
+                Mode = WasapiMode.Exclusive,
                 DsdMode = DsdMode.Dop,
                 PreferBitPerfect = true,
                 ChannelPolicy = ChannelPolicy.DownmixToStereo,

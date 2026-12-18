@@ -10,6 +10,39 @@ namespace Dextromethorphan.App;
 public partial class MainWindow
 {
     private const double CompactPlayerWidth = 645;
+    private string? _seekGesturePath;
+
+    private void TransportSlider_LostCapture(object sender, MouseEventArgs e)
+    {
+        if (ReferenceEquals(sender, SeekSlider) && !SeekSlider.IsMouseCaptured) CancelPointerSeek();
+        if (ReferenceEquals(sender, VolumeSlider) && !VolumeSlider.IsMouseCaptured) CancelPointerVolume();
+    }
+
+    private bool CancelPointerSeek()
+    {
+        if (!_isSeekDragging) return false;
+        _isSeekDragging = false;
+        _seekGesturePath = null;
+        if (SeekSlider.IsMouseCaptured) SeekSlider.ReleaseMouseCapture();
+        ViewModel.CancelSeekPreview(); // never commit an abandoned preview to the engine
+        SeekSlider.GetBindingExpression(System.Windows.Controls.Primitives.RangeBase.ValueProperty)?.UpdateTarget();
+        return true;
+    }
+
+    private bool CancelPointerVolume()
+    {
+        if (!_isVolumeDragging) return false;
+        _isVolumeDragging = false;
+        // Volume is live; keep the last applied value and relinquish only our own capture.
+        if (VolumeSlider.IsMouseCaptured) VolumeSlider.ReleaseMouseCapture();
+        return true;
+    }
+
+    private bool CancelTransportSliderInput()
+    {
+        var sought = CancelPointerSeek();
+        return CancelPointerVolume() || sought;
+    }
 
     private void FloatingTransport_SizeChanged(object sender, SizeChangedEventArgs e)
     {

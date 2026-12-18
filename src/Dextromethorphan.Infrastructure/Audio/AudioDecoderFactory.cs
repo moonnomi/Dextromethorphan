@@ -171,7 +171,7 @@ internal static class AudioDecoderFactory
     }
 
     public static long TotalSamples(DecodedAudio decoded, WaveFormat format) =>
-        (long)Math.Ceiling(decoded.Reader.TotalTime.TotalSeconds * format.SampleRate * format.Channels);
+        (long)Math.Ceiling(decoded.SourceInfo.Duration.TotalSeconds * format.SampleRate * format.Channels);
 
     private static Guid? TryReadWaveSubFormat(string path)
     {
@@ -355,6 +355,10 @@ internal sealed class MultichannelToStereoSampleProvider(
     }
 }
 
+// Captured before staging: a promotion publishes the original decoder metadata, not the
+// normalized mixer format, and never has to inspect a retired stream on the render thread.
+internal sealed record DecodedSourceInfo(AudioFormatInfo Format, string Decoder, TimeSpan Duration);
+
 internal sealed class DecodedAudio(
     Track track,
     WaveStream reader,
@@ -363,7 +367,10 @@ internal sealed class DecodedAudio(
 {
     public Track Track { get; } = track;
     public WaveStream Reader { get; } = reader;
-    public string Decoder { get; } = decoder;
+    public string Decoder => SourceInfo.Decoder;
+    public DecodedSourceInfo SourceInfo { get; } = new(
+        new(reader.WaveFormat.SampleRate, reader.WaveFormat.BitsPerSample, reader.WaveFormat.Channels,
+            reader.WaveFormat.Encoding.ToString()), decoder, reader.TotalTime);
     public Guid? WaveSubFormat { get; } = waveSubFormat;
     public bool IsDsd { get; } = AudioDecoderFactory.IsDsdReader(reader);
     public void Dispose() => Reader.Dispose();
