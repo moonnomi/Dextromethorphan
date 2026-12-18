@@ -64,12 +64,16 @@ public sealed class SpectrumDemandAndLifecycleTests(ITestOutputHelper output)
         Assert.Equal(expected, actual);
     }
 
-    [Fact]
-    public async Task SpectrumLifecycleStopsTimerAndSnapshotsAcrossHiddenStatesAndResumesCleanly()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task SpectrumLifecycleStopsTimerAndSnapshotsAcrossHiddenStatesAndResumesCleanly(
+        bool windowsAnimationsEnabled)
     {
         await RunOnStaDispatcherAsync(async dispatcher =>
         {
-            await using var harness = new SpectrumTestHarness(dispatcher);
+            // The lifecycle should be deterministic even on CI runners with Windows animations off.
+            await using var harness = new SpectrumTestHarness(dispatcher, windowsAnimationsEnabled);
             var pcmTrack = new Track
             {
                 Id = 1,
@@ -122,9 +126,23 @@ public sealed class SpectrumDemandAndLifecycleTests(ITestOutputHelper output)
                 host.Show();
                 await PumpDispatcherAsync(dispatcher);
 
-                // Start playing PCM at 1220 DIPs -> timer runs and snapshots arrive (capped at ~33ms).
+                // Start playing PCM at 1220 DIPs. The Windows motion preference still wins.
                 harness.Audio.RaiseStateChanged(new PlaybackSnapshot(pcmTrack, PlaybackState.Playing, TimeSpan.FromSeconds(1), TimeSpan.FromMinutes(3), 0.8));
                 await PumpDispatcherAsync(dispatcher);
+                Assert.True(visualizer.IsLoaded);
+                Assert.True(visualizer.IsVisible);
+                if (!windowsAnimationsEnabled)
+                {
+                    Assert.False(harness.ViewModel.IsSpectrumRenderingActive);
+                    Assert.False(visualizer.IsTimerRunning);
+                    Assert.False(harness.Audio.LastVisualizationEnabled);
+                    harness.Audio.ResetSnapshotCount();
+                    await WaitWithDispatcherAsync(dispatcher, 180);
+                    Assert.Equal(0, harness.Audio.SnapshotCallCount);
+                    Assert.True(harness.Settings.Current.VisualizerEnabled);
+                    return;
+                }
+
                 Assert.True(harness.ViewModel.IsSpectrumRenderingActive);
                 Assert.True(visualizer.IsTimerRunning);
                 Assert.True(harness.Audio.LastVisualizationEnabled);
@@ -333,7 +351,7 @@ public sealed class SpectrumDemandAndLifecycleTests(ITestOutputHelper output)
         private readonly PersistentArtworkThumbnailStore _thumbnailStore;
         private readonly ArtworkImageService _artworkImages;
 
-        public SpectrumTestHarness(Dispatcher dispatcher)
+        public SpectrumTestHarness(Dispatcher dispatcher, bool windowsAnimationsEnabled)
         {
             _rootPath = Path.Combine(Path.GetTempPath(), "dxm-spec-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(_rootPath);
@@ -376,7 +394,8 @@ public sealed class SpectrumDemandAndLifecycleTests(ITestOutputHelper output)
                 new FakePlaylistFileService(),
                 new FakePlaylistBackupService(),
                 new WpfUiDispatcher(dispatcher),
-                null);
+                utcNow: null,
+                spectrumWindowsAnimationsEnabled: () => windowsAnimationsEnabled);
         }
 
         public FakeSettingsService Settings { get; }

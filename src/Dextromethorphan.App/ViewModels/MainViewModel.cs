@@ -138,6 +138,7 @@ public sealed partial class MainViewModel : ObservableObject
     private long _waveformRequestVersion;
     private PlaybackState _playbackState = PlaybackState.Stopped;
     private bool _shellAllowsSpectrum = true;
+    private readonly Func<bool>? _spectrumWindowsAnimationsEnabled;
     private bool _spectrumLoaded;
     private bool _spectrumVisible;
     private bool _spectrumHasDrawableSpace;
@@ -313,7 +314,8 @@ public sealed partial class MainViewModel : ObservableObject
         IPlaylistBackupService playlistBackups,
         IUiDispatcher? uiDispatcher,
         Func<DateTimeOffset>? utcNow,
-        IWaveformService? waveformService = null)
+        IWaveformService? waveformService = null,
+        Func<bool>? spectrumWindowsAnimationsEnabled = null)
     {
         _settings = settings; _debugMode = settings.Current.DebugMode; _repository = repository; _playlists = playlists; _scanner = scanner; _artwork = artwork; _metadataReader = metadataReader;
         _audio = audio; _queue = queue; _sleepTimer = sleepTimer; _shortcuts = shortcuts; _systemMedia = systemMedia;
@@ -331,6 +333,7 @@ public sealed partial class MainViewModel : ObservableObject
         _playlistFiles = playlistFiles;
         _playlistBackups = playlistBackups;
         _waveform = waveformService;
+        _spectrumWindowsAnimationsEnabled = spectrumWindowsAnimationsEnabled;
         _ui = uiDispatcher ?? new WpfUiDispatcher();
         _tasks = new BackgroundTaskCoordinator(_applicationLog, _ui, _lifetime.Token, message => StatusText = message);
         _playback = new PlaybackLifecycleCoordinator(
@@ -1356,7 +1359,9 @@ public sealed partial class MainViewModel : ObservableObject
         var shouldRender = SpectrumRenderingPolicy.ShouldRender(new SpectrumDemandInputs(
             UserEnabled: _visualizerEnabled,
             IsSafeMode: IsSafeMode,
-            MotionAllowed: MotionPolicy.IsEnabled(_animationsEnabled),
+            MotionAllowed: MotionPolicy.AllowsAnimations(
+                _animationsEnabled,
+                _spectrumWindowsAnimationsEnabled?.Invoke() ?? SystemParameters.ClientAreaAnimation),
             IsLoaded: _spectrumLoaded,
             IsVisible: _spectrumVisible,
             HasDrawableSpace: _spectrumHasDrawableSpace,
