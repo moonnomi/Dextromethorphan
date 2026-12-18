@@ -20,6 +20,12 @@ Scheduled scans default to hourly and are conservative: they wait while the mach
 
 Embedded artwork is extracted into `%APPDATA%\Dextromethorphan\artwork`. Cache keys include the canonical media path and file modification time, so changed files receive a new version without stale-image collisions. Recently used art is retained up to the configured cache limit and older entries are pruned by last access time. SQLite stores only the resulting cache path.
 
+### Recover a legacy Unicode filename
+
+New scans preserve the exact Windows filename spelling. Older databases normalized Unicode paths, which could leave an old missing entry beside a playable entry when the actual filename uses combining characters. The old entry keeps its rating and playlist links; a rescan does not guess that the two entries represent the same track, since distinct files can normalize to the same spelling.
+
+If you can confirm which file belongs to the old entry, open **Missing files**, right-click that entry, choose **Locate missing file…**, and select the actual audio file. This restores the old track identity and its playlist links without changing the media. If you cannot distinguish the files, leave the entries separate rather than merging the wrong track.
+
 ## Browsing tabs
 
 Use **+** or **Ctrl+T** for a fresh Albums tab. Ordinary library clicks navigate the current tab; Ctrl-click or middle-click a rail view or collection to open it separately. A gallery card also has **Open in new tab** on its context menu. Opening a collection this way includes its whole record, independent of a search in the original tab.
