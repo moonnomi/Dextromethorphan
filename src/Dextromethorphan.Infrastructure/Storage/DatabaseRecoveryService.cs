@@ -279,7 +279,7 @@ public sealed class DatabaseRecoveryService(
                 """;
             update.Parameters.AddWithValue(
                 "$path",
-                CanonicalPath.Normalize(track.Path));
+                CanonicalPath.Physical(track.Path));
             update.Parameters.AddWithValue("$rating", track.Rating);
             update.Parameters.AddWithValue(
                 "$loved",
@@ -305,7 +305,7 @@ public sealed class DatabaseRecoveryService(
                       position_ms=excluded.position_ms,
                       updated_at=excluded.updated_at
                     """;
-                bookmark.Parameters.AddWithValue("$path", CanonicalPath.Normalize(track.Path));
+                bookmark.Parameters.AddWithValue("$path", CanonicalPath.Physical(track.Path));
                 bookmark.Parameters.AddWithValue("$position", track.BookmarkMilliseconds.Value);
                 bookmark.Parameters.AddWithValue("$now", DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
                 await bookmark.ExecuteNonQueryAsync(cancellationToken);
@@ -319,7 +319,7 @@ public sealed class DatabaseRecoveryService(
                     SELECT id,$name,$position,$created,$updated FROM tracks
                     WHERE path=$path COLLATE NOCASE
                     """;
-                bookmark.Parameters.AddWithValue("$path", CanonicalPath.Normalize(track.Path));
+                bookmark.Parameters.AddWithValue("$path", CanonicalPath.Physical(track.Path));
                 bookmark.Parameters.AddWithValue("$name", namedBookmark.Name);
                 bookmark.Parameters.AddWithValue("$position", namedBookmark.PositionMilliseconds);
                 bookmark.Parameters.AddWithValue("$created", namedBookmark.CreatedAtMilliseconds);
@@ -368,7 +368,7 @@ public sealed class DatabaseRecoveryService(
                     position++);
                 membership.Parameters.AddWithValue(
                     "$path",
-                    CanonicalPath.Normalize(path));
+                    CanonicalPath.Physical(path));
                 await membership.ExecuteNonQueryAsync(cancellationToken);
             }
             restoredPlaylists++;

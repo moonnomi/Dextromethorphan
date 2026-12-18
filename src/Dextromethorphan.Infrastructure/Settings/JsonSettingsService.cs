@@ -737,7 +737,7 @@ public sealed class JsonSettingsService(AppPaths paths) : ISettingsService
         {
             var trimmed = value.Trim();
             if (!Path.IsPathFullyQualified(trimmed)) return false;
-            path = CanonicalPath.Normalize(trimmed);
+            path = CanonicalPath.Physical(trimmed);
             return true;
         }
         catch (Exception exception) when (

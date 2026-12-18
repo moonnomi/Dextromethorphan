@@ -1137,7 +1137,7 @@ public sealed class LibraryScanner(
             string canonical;
             try
             {
-                canonical = CanonicalPath.Normalize(directory);
+                canonical = CanonicalPath.Physical(directory);
                 if (!visited.Add(canonical)) continue;
                 var attributes = File.GetAttributes(canonical);
                 if ((attributes & FileAttributes.ReparsePoint) != 0 && !canonical.Equals(root, StringComparison.OrdinalIgnoreCase))
@@ -1165,7 +1165,7 @@ public sealed class LibraryScanner(
                 .Where(file => Path.GetExtension(file).Equals(
                     ".cue",
                     StringComparison.OrdinalIgnoreCase))
-                .Select(CanonicalPath.Normalize)
+                .Select(CanonicalPath.Physical)
                 .OrderBy(file => file, StringComparer.OrdinalIgnoreCase)
                 .ToArray();
             var cueMedia = cueSheets
@@ -1176,7 +1176,7 @@ public sealed class LibraryScanner(
             {
                 if (!SupportedExtensions.Contains(Path.GetExtension(file)))
                     continue;
-                var normalized = CanonicalPath.Normalize(file);
+                var normalized = CanonicalPath.Physical(file);
                 if (!cueMedia.Contains(normalized)) yield return normalized;
             }
             foreach (var child in directories)
@@ -1201,7 +1201,7 @@ public sealed class LibraryScanner(
     private static string[] NormalizePaths(IEnumerable<string> paths) =>
         paths
             .Where(path => !string.IsNullOrWhiteSpace(path))
-            .Select(CanonicalPath.Normalize)
+            .Select(CanonicalPath.Physical)
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .OrderBy(path => path, StringComparer.OrdinalIgnoreCase)
             .ToArray();
@@ -1223,7 +1223,7 @@ public sealed class LibraryScanner(
     {
         var directory = Path.GetDirectoryName(mediaPath);
         if (directory is null || !Directory.Exists(directory)) return [];
-        var normalized = CanonicalPath.Normalize(mediaPath);
+        var normalized = CanonicalPath.Physical(mediaPath);
         try
         {
             return Directory.EnumerateFiles(
@@ -1232,7 +1232,7 @@ public sealed class LibraryScanner(
                     SearchOption.TopDirectoryOnly)
                 .Where(cue => CueSheetParser.ReferencedMediaFiles(cue)
                     .Contains(normalized))
-                .Select(CanonicalPath.Normalize)
+                .Select(CanonicalPath.Physical)
                 .ToArray();
         }
         catch (Exception exception) when (

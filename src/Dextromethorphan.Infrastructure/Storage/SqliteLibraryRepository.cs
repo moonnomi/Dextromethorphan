@@ -321,8 +321,18 @@ public sealed class SqliteLibraryRepository(
     {
         await using var connection = await OpenAsync(cancellationToken);
         await using var command = connection.CreateCommand();
-        command.CommandText = "SELECT * FROM tracks WHERE path = $path COLLATE NOCASE LIMIT 1";
-        command.Parameters.AddWithValue("$path", CanonicalPath.Normalize(path));
+        var physical = CanonicalPath.Physical(path);
+        if (CanonicalPath.MissingPathAlias(physical) is { } alias)
+        {
+            command.CommandText = """
+                SELECT * FROM tracks WHERE path COLLATE NOCASE IN ($path, $alias)
+                ORDER BY CASE WHEN path=$path COLLATE NOCASE THEN 0 ELSE 1 END LIMIT 1
+                """;
+            command.Parameters.AddWithValue("$alias", alias);
+        }
+        else
+            command.CommandText = "SELECT * FROM tracks WHERE path=$path COLLATE NOCASE LIMIT 1";
+        command.Parameters.AddWithValue("$path", physical);
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         return await reader.ReadAsync(cancellationToken) ? ReadTrack(reader) : null;
     }
@@ -333,11 +343,16 @@ public sealed class SqliteLibraryRepository(
         cancellationToken.ThrowIfCancellationRequested();
         var result = new Dictionary<string, Track>(StringComparer.OrdinalIgnoreCase);
         if (paths.Count == 0) return result;
-        var requests = paths.Select(path => (Path: path, Normalized: CanonicalPath.Normalize(path))).ToArray();
+        var requests = paths.Select(path =>
+        {
+            var physical = CanonicalPath.Physical(path);
+            return (Path: path, Physical: physical, Alias: CanonicalPath.MissingPathAlias(physical));
+        }).ToArray();
         var tracks = new Dictionary<string, Track>(StringComparer.OrdinalIgnoreCase);
 
         await using var connection = await OpenAsync(cancellationToken);
-        foreach (var batch in requests.Select(request => request.Normalized).Distinct(StringComparer.Ordinal).Chunk(256))
+        var keys = requests.Select(request => request.Physical).Concat(requests.Select(request => request.Alias).OfType<string>());
+        foreach (var batch in keys.Distinct(StringComparer.Ordinal).Chunk(256))
         {
             cancellationToken.ThrowIfCancellationRequested();
             await using var command = connection.CreateCommand();
@@ -357,7 +372,9 @@ public sealed class SqliteLibraryRepository(
             }
         }
         foreach (var request in requests)
-            if (tracks.TryGetValue(request.Normalized, out var track)) result[request.Path] = track;
+            if (tracks.TryGetValue(request.Physical, out var track)
+                || request.Alias is { } alias && tracks.TryGetValue(alias, out track))
+                result[request.Path] = track;
         return result;
     }
 
@@ -406,7 +423,7 @@ public sealed class SqliteLibraryRepository(
             SELECT DISTINCT media_path COLLATE NOCASE FROM tracks
             WHERE cue_sheet_path=$cue COLLATE NOCASE AND media_path IS NOT NULL AND is_missing=0
             """;
-        command.Parameters.AddWithValue("$cue", CanonicalPath.Normalize(cueSheetPath));
+        command.Parameters.AddWithValue("$cue", CanonicalPath.Physical(cueSheetPath));
         var result = new List<string>();
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
@@ -419,7 +436,7 @@ public sealed class SqliteLibraryRepository(
         IReadOnlyCollection<Track> tracks,
         CancellationToken cancellationToken = default)
     {
-        var normalizedCue = CanonicalPath.Normalize(cueSheetPath);
+        var normalizedCue = CanonicalPath.Physical(cueSheetPath);
         await using var connection = await OpenAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(
             cancellationToken);
@@ -443,7 +460,7 @@ public sealed class SqliteLibraryRepository(
         stale.Parameters.AddWithValue(
             "$retained",
             System.Text.Json.JsonSerializer.Serialize(
-                tracks.Select(track => CanonicalPath.Normalize(track.Path))));
+                tracks.Select(track => CanonicalPath.Physical(track.Path))));
         stale.Parameters.AddWithValue(
             "$now",
             DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
@@ -513,7 +530,7 @@ public sealed class SqliteLibraryRepository(
         var pathParameter = command.Parameters.Add("$path", SqliteType.Text);
         foreach (var path in paths)
         {
-            pathParameter.Value = CanonicalPath.Normalize(path);
+            pathParameter.Value = CanonicalPath.Physical(path);
             await command.ExecuteNonQueryAsync(cancellationToken);
         }
         await transaction.CommitAsync(cancellationToken);
@@ -615,7 +632,7 @@ public sealed class SqliteLibraryRepository(
         string root,
         CancellationToken cancellationToken = default)
     {
-        var normalized = CanonicalPath.Normalize(root)
+        var normalized = CanonicalPath.Physical(root)
             .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
         await using var connection = await OpenAsync(cancellationToken);
         await using var command = connection.CreateCommand();
@@ -789,7 +806,7 @@ public sealed class SqliteLibraryRepository(
         await using var connection = await OpenAsync(cancellationToken);
         await using var command = connection.CreateCommand();
         command.CommandText = "SELECT lyrics, lyrics_source FROM tracks WHERE path = $path COLLATE NOCASE LIMIT 1";
-        command.Parameters.AddWithValue("$path", CanonicalPath.Normalize(path));
+        command.Parameters.AddWithValue("$path", CanonicalPath.Physical(path));
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         if (!await reader.ReadAsync(cancellationToken)) return null;
         return new StoredTrackLyrics(
@@ -801,7 +818,7 @@ public sealed class SqliteLibraryRepository(
         ExecuteAsync(
             "UPDATE tracks SET lyrics=$lyrics, lyrics_source=$lyrics_source, updated_at=$now WHERE path=$path COLLATE NOCASE",
             [
-                ("$path", CanonicalPath.Normalize(path)),
+                ("$path", CanonicalPath.Physical(path)),
                 ("$lyrics", lyrics ?? ""),
                 ("$lyrics_source", FormatLyricsOrigin(source)),
                 ("$now", DateTimeOffset.UtcNow.ToUnixTimeMilliseconds())
@@ -962,7 +979,7 @@ public sealed class SqliteLibraryRepository(
             WHERE path=$path COLLATE NOCASE
             LIMIT 1
             """;
-        command.Parameters.AddWithValue("$path", CanonicalPath.Normalize(path));
+        command.Parameters.AddWithValue("$path", CanonicalPath.Physical(path));
         var value = await command.ExecuteScalarAsync(cancellationToken);
         return value is null or DBNull ? null : Convert.ToInt64(value);
     }
@@ -1063,7 +1080,7 @@ public sealed class SqliteLibraryRepository(
     {
         var values = new Dictionary<string, object?>
         {
-            ["$path"] = CanonicalPath.Normalize(t.Path), ["$media_path"] = t.MediaPath is null ? null : CanonicalPath.Normalize(t.MediaPath), ["$cue_sheet_path"] = t.CueSheetPath is null ? null : CanonicalPath.Normalize(t.CueSheetPath), ["$segment_start_ms"] = (long)t.SegmentStart.TotalMilliseconds, ["$segment_end_ms"] = t.SegmentEnd is null ? null : (long)t.SegmentEnd.Value.TotalMilliseconds, ["$title"] = t.Title, ["$artist"] = t.Artist, ["$album_artist"] = t.AlbumArtist, ["$album"] = t.Album, ["$genre"] = t.Genre, ["$comment"] = t.Comment,
+            ["$path"] = CanonicalPath.Physical(t.Path), ["$media_path"] = t.MediaPath is null ? null : CanonicalPath.Physical(t.MediaPath), ["$cue_sheet_path"] = t.CueSheetPath is null ? null : CanonicalPath.Physical(t.CueSheetPath), ["$segment_start_ms"] = (long)t.SegmentStart.TotalMilliseconds, ["$segment_end_ms"] = t.SegmentEnd is null ? null : (long)t.SegmentEnd.Value.TotalMilliseconds, ["$title"] = t.Title, ["$artist"] = t.Artist, ["$album_artist"] = t.AlbumArtist, ["$album"] = t.Album, ["$genre"] = t.Genre, ["$comment"] = t.Comment,
             ["$artist_sort"] = t.ArtistSort, ["$album_artist_sort"] = t.AlbumArtistSort, ["$album_sort"] = t.AlbumSort, ["$grouping"] = t.Grouping, ["$composer"] = t.Composer, ["$conductor"] = t.Conductor, ["$release_type"] = t.ReleaseType, ["$is_compilation"] = t.IsCompilation ? 1 : 0,
             ["$year"] = t.Year, ["$track_number"] = t.TrackNumber, ["$disc_number"] = t.DiscNumber, ["$duration_ms"] = (long)t.Duration.TotalMilliseconds, ["$bitrate"] = t.Bitrate, ["$sample_rate"] = t.SampleRate,
             ["$bits_per_sample"] = t.BitsPerSample, ["$channels"] = t.Channels, ["$codec"] = t.Codec, ["$replaygain_track"] = t.ReplayGainTrackDb, ["$replaygain_album"] = t.ReplayGainAlbumDb,
@@ -1088,8 +1105,8 @@ public sealed class SqliteLibraryRepository(
     private static bool IsWithin(string path, string root)
     {
         var relative = Path.GetRelativePath(
-            CanonicalPath.Normalize(root),
-            CanonicalPath.Normalize(path));
+            CanonicalPath.Physical(root),
+            CanonicalPath.Physical(path));
         return relative != ".." && !relative.StartsWith(".." + Path.DirectorySeparatorChar) && !Path.IsPathRooted(relative);
     }
 
