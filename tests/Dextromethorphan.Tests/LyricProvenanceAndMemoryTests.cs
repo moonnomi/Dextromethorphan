@@ -293,8 +293,9 @@ public sealed class LyricProvenanceAndMemoryTests : IDisposable
             Assert.Equal("Search online", panel.ActionText);
             Assert.False(expander.IsExpanded);
             Assert.Equal(0, handler.Requests);
-            Assert.True(panel.ActionCommand.CanExecute(null));
-            panel.ActionCommand.Execute(null);
+            var searchCommand = Assert.IsAssignableFrom<System.Windows.Input.ICommand>(panel.ActionCommand);
+            Assert.True(searchCommand.CanExecute(null));
+            searchCommand.Execute(null);
             await h.WaitUntilAsync(() => !vm.IsOnlineLyricsBusy && panel.Title == title);
             Assert.Equal(outcome == "miss" ? 2 : 1, handler.Requests);
             Assert.Null(vm.CurrentLyricsDocument);
