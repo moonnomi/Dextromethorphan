@@ -118,13 +118,17 @@ public partial class NowPlayingView : UserControl
                 $"Use this result from {document.Attribution ?? "LRCLIB"}? It will be remembered for this track, but your audio file and tags will not be changed.",
                 "Use lyrics"))
         {
-            ((ComboBox)sender).SelectedItem = _viewModel.CurrentLyricsDocument;
+            RestoreCurrentLyricSource((ComboBox)sender);
             return;
         }
 
         try { await _viewModel.SelectLyricsSourceAsync(document); }
         catch (Exception exception) { ErrorDialog.Show(Window.GetWindow(this), exception, "", true, "Lyrics could not be selected"); }
     }
+
+    // A direct SelectedItem assignment would remove the one-way binding for every subsequent track.
+    internal void RestoreCurrentLyricSource(ComboBox picker) =>
+        picker.SetCurrentValue(ComboBox.SelectedItemProperty, _viewModel?.CurrentLyricsDocument);
 
     private async void ChooseLyrics_Click(object sender, RoutedEventArgs e)
     {

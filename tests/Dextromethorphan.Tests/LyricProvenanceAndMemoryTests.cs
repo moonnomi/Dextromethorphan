@@ -322,6 +322,36 @@ public sealed class LyricProvenanceAndMemoryTests : IDisposable
         });
     }
 
+    [Fact]
+    public async Task RestoringLyricChoiceAfterCancelKeepsPickerBoundAcrossTracks()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await RunOnStaDispatcherAsync(async dispatcher =>
+        {
+            await using var h = await ProvenanceHarness.CreateAsync(_root, dispatcher, ct);
+            var first = new Track { Path = Path.Combine(_root, "first.flac"), Title = "First fixture",
+                Lyrics = "[00:01.00]First fixture cue", LyricsSource = LyricsOrigin.Embedded, HasLoadedLyrics = true };
+            var second = first with { Path = Path.Combine(_root, "second.flac"), Title = "Second fixture",
+                Lyrics = "[00:02.00]Second fixture cue" };
+            var vm = h.ViewModel;
+            var view = new Dextromethorphan.App.UI.Views.NowPlayingView { DataContext = vm };
+            var picker = Assert.IsType<System.Windows.Controls.ComboBox>(view.FindName("LyricsSourcePicker"));
+            h.Queue.Replace([first, second], 0);
+            await dispatcher.InvokeAsync(() => { }, DispatcherPriority.Background);
+            vm.PlayQueueEntryCommand.Execute(vm.Queue[0]);
+            await h.WaitUntilAsync(() => vm.CurrentLyricsDocument?.Content == first.Lyrics && picker.SelectedItem is not null);
+            var property = System.Windows.Controls.ComboBox.SelectedItemProperty;
+            var binding = picker.GetBindingExpression(property);
+            Assert.NotNull(binding);
+            view.RestoreCurrentLyricSource(picker);
+            Assert.Same(binding, picker.GetBindingExpression(property));
+            vm.NextCommand.Execute(null);
+            await h.WaitUntilAsync(() => vm.CurrentLyricsDocument?.Content == second.Lyrics);
+            await dispatcher.InvokeAsync(() => { }, DispatcherPriority.Background);
+            Assert.Same(vm.CurrentLyricsDocument, picker.SelectedItem);
+        });
+    }
+
     private sealed class ManualSearchHandler(string outcome) : HttpMessageHandler
     {
         public int Requests { get; private set; }
