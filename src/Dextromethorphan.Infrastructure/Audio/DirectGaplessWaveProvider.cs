@@ -7,6 +7,7 @@ namespace Dextromethorphan.Infrastructure.Audio;
 internal sealed class DirectGaplessWaveProvider : IWaveProvider, IDisposable
 {
     private readonly object _sync = new();
+    private readonly RetiredAudioOwners _retiredOwners = new();
     private readonly bool _isDsd;
     private Source _current;
     private Source? _next;
@@ -77,12 +78,12 @@ internal sealed class DirectGaplessWaveProvider : IWaveProvider, IDisposable
                 var nextIsDsd = isDsd ?? AudioDecoderFactory.IsDsdReader(stream);
                 if (!CanQueue(stream.WaveFormat, nextIsDsd))
                     throw new ArgumentException("Direct gapless playback requires identical PCM or DoP formats.", nameof(stream));
-                Retire(_next?.Owner);
+                _retiredOwners.Retire(_next?.Owner);
                 _next = new Source(stream, owner ?? stream, track);
             }
             else
             {
-                Retire(_next?.Owner);
+                _retiredOwners.Retire(_next?.Owner);
                 _next = null;
             }
             _completedRaised = false;
@@ -107,7 +108,7 @@ internal sealed class DirectGaplessWaveProvider : IWaveProvider, IDisposable
                 _next = null;
                 _lastPosition = TimeSpan.Zero;
                 _lastDuration = next.Stream.TotalTime;
-                Retire(previous.Owner);
+                _retiredOwners.Retire(previous.Owner);
                 SourceChanged?.Invoke(
                     this,
                     new PipelineSourceChangedEventArgs(previous.Track, next.Track, null, 0,
@@ -157,15 +158,7 @@ internal sealed class DirectGaplessWaveProvider : IWaveProvider, IDisposable
         return left.Length >= sizeof(int) + 18 + a.ExtraSize
             && left.AsSpan().SequenceEqual(FormatBytes(b));
     }
-    private static void Retire(IDisposable? owner)
-    {
-        if (owner is null) return;
-        ThreadPool.QueueUserWorkItem(static state =>
-        {
-            try { ((IDisposable)state!).Dispose(); }
-            catch { }
-        }, owner);
-    }
+    internal Task DrainRetiredOwnersAsync() => _retiredOwners.WhenIdleAsync();
 
     public void Dispose()
     {

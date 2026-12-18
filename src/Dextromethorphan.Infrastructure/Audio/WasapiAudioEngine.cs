@@ -23,6 +23,7 @@ public sealed class WasapiAudioEngine : IAudioEngine
     private readonly BoundaryEnvelopeAnalyzer _boundaryAnalyzer = new();
     // Canceled analyses can still be unwinding a decoder. Keep their lifetime tied to the engine.
     private readonly List<Task> _boundaryTasks = [];
+    private readonly List<Task> _retiredPipelineDrains = [];
     private CancellationTokenSource? _boundaryCancellation;
     private CancellationToken _boundaryToken;
     private string _dynamicStatus = "Dynamic crossfade: off";
@@ -1410,7 +1411,8 @@ public sealed class WasapiAudioEngine : IAudioEngine
             _direct = null;
             direct.SourceChanged -= OnPipelineSourceChanged;
             direct.Completed -= OnPipelineCompleted;
-            direct.Dispose();
+            try { direct.Dispose(); }
+            finally { RememberRetiredPipeline(direct.DrainRetiredOwnersAsync()); }
         }
         if (_transition is { } transition)
         {
@@ -1418,7 +1420,8 @@ public sealed class WasapiAudioEngine : IAudioEngine
             transition.Trace -= OnTransitionTrace;
             transition.SourceChanged -= OnPipelineSourceChanged;
             transition.Completed -= OnPipelineCompleted;
-            transition.Dispose();
+            try { transition.Dispose(); }
+            finally { RememberRetiredPipeline(transition.DrainRetiredOwnersAsync()); }
         }
         if (_timedProvider is { } timed)
             _callbackTiming.Capture(timed);
@@ -1429,6 +1432,14 @@ public sealed class WasapiAudioEngine : IAudioEngine
         _fade = null; _gain = null;
         _visualizationTap = null;
         _timedProvider = null;
+    }
+
+    private void RememberRetiredPipeline(Task drain)
+    {
+        // A track change/device rebuild must not wait for an old decoder.
+        // Keep its completion available until engine shutdown instead.
+        _retiredPipelineDrains.RemoveAll(static task => task.IsCompleted);
+        if (!drain.IsCompleted) _retiredPipelineDrains.Add(drain);
     }
 
     private void Publish()
@@ -1509,19 +1520,20 @@ public sealed class WasapiAudioEngine : IAudioEngine
             _endpointEnumerator.UnregisterEndpointNotificationCallback(
                 _endpointNotifications);
         _endpointEnumerator?.Dispose();
-        await _positionTimer.DisposeAsync();
-        await _gate.WaitAsync();
-        Task[] analyses;
+        await _positionTimer.DisposeAsync().ConfigureAwait(false);
+        await _gate.WaitAsync().ConfigureAwait(false);
+        Task[] decoderShutdown;
         try
         {
             DisposePlayback();
-            analyses = _boundaryTasks.ToArray();
+            decoderShutdown = [.. _boundaryTasks, .. _retiredPipelineDrains];
             _boundaryTasks.Clear();
+            _retiredPipelineDrains.Clear();
         }
         finally { _gate.Release(); }
-        // Canceled workers own read-only analysis/prepared-cue handles until their
-        // finally blocks run. Do not return "disposed" while they still own media.
-        try { await Task.WhenAll(analyses).ConfigureAwait(false); }
+        // Canceled analyses and retired decoders still own media handles.
+        // Await them after releasing the engine gate and stopping the output.
+        try { await Task.WhenAll(decoderShutdown).ConfigureAwait(false); }
         finally
         {
             _gate.Dispose();

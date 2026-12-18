@@ -9,6 +9,7 @@ public sealed record TransitionTrace(string Operation, long PositionSamples, lon
 public sealed class TransitionSampleProvider : ISampleProvider, IDisposable
 {
     private readonly object _sync = new();
+    private readonly RetiredAudioOwners _retiredOwners = new();
     private Source _current;
     private Source? _next;
     private Source? _originalNext;
@@ -166,8 +167,8 @@ public sealed class TransitionSampleProvider : ISampleProvider, IDisposable
             if (provider is not null && !FormatsMatch(provider.WaveFormat, WaveFormat))
                 throw new ArgumentException("The next source must be normalized to the pipeline format.", nameof(provider));
             if (_activeCrossfadeSamples > 0) EmitTrace("next-replaced-during-overlap", _crossfadeConsumed / (double)(WaveFormat.SampleRate * WaveFormat.Channels));
-            Retire(_next?.Owner);
-            Retire(_originalNext?.Owner);
+            _retiredOwners.Retire(_next?.Owner);
+            _retiredOwners.Retire(_originalNext?.Owner);
             _originalNext = null;
             _queueRevision++;
             _next = provider is null ? null : new Source(
@@ -278,7 +279,7 @@ public sealed class TransitionSampleProvider : ISampleProvider, IDisposable
                 _current.EndSamples = _current.TotalSamples;
                 if (_originalNext is not null)
                 {
-                    Retire(_next?.Owner);
+                    _retiredOwners.Retire(_next?.Owner);
                     _next = _originalNext;
                     _originalNext = null;
                 }
@@ -445,13 +446,13 @@ public sealed class TransitionSampleProvider : ISampleProvider, IDisposable
         ForgetPairPlan();
         _activeSmart = null;
         _preserveBoundary = false;
-        Retire(_originalNext?.Owner);
+        _retiredOwners.Retire(_originalNext?.Owner);
         _originalNext = null;
         _queueRevision++;
         _crossfadeConsumed = 0;
         _activeCrossfadeSamples = 0;
         _completedRaised = false;
-        Retire(retired);
+        _retiredOwners.Retire(retired);
         SourceChanged?.Invoke(
             this,
             new PipelineSourceChangedEventArgs(
@@ -501,15 +502,7 @@ public sealed class TransitionSampleProvider : ISampleProvider, IDisposable
         }
         return read;
     }
-    private static void Retire(IDisposable? disposable)
-    {
-        if (disposable is null) return;
-        ThreadPool.QueueUserWorkItem(static state =>
-        {
-            try { ((IDisposable)state!).Dispose(); }
-            catch { }
-        }, disposable);
-    }
+    internal Task DrainRetiredOwnersAsync() => _retiredOwners.WhenIdleAsync();
 
     public void Dispose()
     {
