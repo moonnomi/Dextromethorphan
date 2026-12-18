@@ -75,6 +75,34 @@ public sealed partial class PlaybackLifecycleAndCoordinatorTests
         finally { gate.TrySetResult(); }
     }
 
+    [Fact]
+    public async Task RemovingTheInitiallyLoadingOccurrenceFollowsTheNewQueueCursor()
+    {
+        await using var h = new MainViewModelHarness();
+        var first = FixtureSong(1); var next = FixtureSong(2);
+        h.Queue.Replace([first, next]);
+        var loadStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseLoad = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        h.Audio.OnLoad = (track, ct) =>
+        {
+            if (track.Id != first.Id) return Task.CompletedTask;
+            loadStarted.TrySetResult();
+            return releaseLoad.Task.WaitAsync(ct);
+        };
+        try
+        {
+            h.ViewModel.PlayQueueEntryCommand.Execute(h.ViewModel.Queue.First());
+            await loadStarted.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+            Assert.Null(h.Audio.Snapshot.Track);
+            h.ViewModel.RemoveQueueEntryCommand.Execute(h.ViewModel.Queue.First());
+            await h.WaitUntilAsync(() => h.Audio.Snapshot.State == PlaybackState.Playing && h.Audio.Snapshot.Track?.Id == next.Id);
+            Assert.Equal(next.Id, h.Queue.Current?.Id);
+            Assert.Single(h.Audio.LoadedTracks, track => track.Id == next.Id);
+            Assert.DoesNotContain(h.Audio.LoadedTracks, track => track.Id == first.Id);
+        }
+        finally { releaseLoad.TrySetResult(); }
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

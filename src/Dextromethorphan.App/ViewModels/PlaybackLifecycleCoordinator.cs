@@ -287,6 +287,14 @@ internal sealed class PlaybackLifecycleCoordinator : IDisposable
         await _audio.PauseAsync(token);
     }
 
+    internal PlaybackState? PendingQueueTransport
+    {
+        get
+        {
+            lock (_transitionGate) return _activeTransition?.PendingTransport;
+        }
+    }
+
     private bool OverridePendingTransport(PlaybackState intent)
     {
         lock (_transitionGate)

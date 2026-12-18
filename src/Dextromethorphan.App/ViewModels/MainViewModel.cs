@@ -1971,7 +1971,7 @@ public sealed partial class MainViewModel : ObservableObject
     {
         var selected = SelectedQueueEntries;
         if (selected.Count == 0) return;
-        var playingWasRemoved = selected.Any(entry => entry.IsPlaying);
+        var activeOccurrenceWasRemoved = selected.Any(entry => entry.Entry.Id == _queue.CurrentEntryId);
         var beforeRemoval = _audio.Snapshot;
         var removed = _queue.RemoveMany(selected.Select(entry => entry.Entry.Id).ToArray());
         if (removed == 0) return;
@@ -1981,7 +1981,7 @@ public sealed partial class MainViewModel : ObservableObject
                 ? "Removed 1 track from queue"
                 : $"Removed {removed} tracks from queue",
             ToastSeverity.Success);
-        if (playingWasRemoved) await FollowQueueRemovalAsync(beforeRemoval);
+        if (activeOccurrenceWasRemoved) await FollowQueueRemovalAsync(beforeRemoval);
     }
 
     private void MoveSelectedQueue(bool toTop)
@@ -5334,7 +5334,7 @@ public sealed partial class MainViewModel : ObservableObject
     private async Task RemoveQueueEntryAsync(QueueEntryViewModel? entry)
     {
         if (entry is null) return;
-        var wasCurrent = entry.IsPlaying;
+        var wasCurrent = entry.Entry.Id == _queue.CurrentEntryId;
         var beforeRemoval = _audio.Snapshot;
         if (_queue.Remove(entry.Entry.Id) && wasCurrent) await FollowQueueRemovalAsync(beforeRemoval);
     }
@@ -5358,14 +5358,18 @@ public sealed partial class MainViewModel : ObservableObject
             // Stop parks a track for replay. A removed occurrence must not remain armed.
             return _playback.UnloadQueueAsync(_lifetime.Token);
         }
-        if (before.Track is null)
+        // The decoder may not yet have published a track. An in-flight play/pause
+        // request still belongs to the occurrence the user is replacing.
+        var pendingIntent = _playback.PendingQueueTransport;
+        if (before.Track is null && pendingIntent is null)
         {
             _playback.InvalidateActiveTransition();
             return Task.CompletedTask; // queue may be edited before first playback
         }
-        return before.State == PlaybackState.Playing
+        var intent = pendingIntent ?? before.State;
+        return intent == PlaybackState.Playing
             ? ChangeTrackAsync(replacement)
-            : _playback.PrepareQueueCursorAsync(replacement, paused: before.State == PlaybackState.Paused);
+            : _playback.PrepareQueueCursorAsync(replacement, paused: intent == PlaybackState.Paused);
     }
 
     private void MoveQueueEntryNext(QueueEntryViewModel? entry)
