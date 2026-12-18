@@ -75,6 +75,54 @@ public sealed partial class PlaybackLifecycleAndCoordinatorTests
         finally { gate.TrySetResult(); }
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task UndoRedoOfDisjointQueueKeepsDockAndDecoderOnHighlightedOccurrence(bool paused)
+    {
+        await using var h = new MainViewModelHarness();
+        var a = FixtureSong(1); var b = FixtureSong(2);
+        await PlayFixture(h, a);
+        await h.WaitUntilAsync(() => h.ViewModel.PlayQueueEntryCommand.CanExecute(null));
+        await PlayFixture(h, b);
+        await h.WaitUntilAsync(() => h.ViewModel.PlayQueueEntryCommand.CanExecute(null));
+        if (paused) await h.Audio.PauseAsync(TestContext.Current.CancellationToken);
+        var intent = paused ? PlaybackState.Paused : PlaybackState.Playing;
+        h.ViewModel.UndoQueueCommand.Execute(null);
+        await h.WaitUntilAsync(() => h.Audio.Snapshot.Track?.Id == a.Id && h.ViewModel.CurrentTrack?.Id == a.Id && h.Audio.Snapshot.State == intent);
+        Assert.Equal(a.Id, h.Queue.Current?.Id);
+        h.ViewModel.RedoQueueCommand.Execute(null);
+        await h.WaitUntilAsync(() => h.Audio.Snapshot.Track?.Id == b.Id && h.ViewModel.CurrentTrack?.Id == b.Id && h.Audio.Snapshot.State == intent);
+        Assert.Equal(b.Id, h.Queue.Current?.Id);
+        if (paused) Assert.Equal(2, h.Audio.PlayedTracks.Count); // neither restore starts a parked source
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task EmptyQueueUnloadsTheDockAndDoesNotReplayItsRemovedTrack(bool clear)
+    {
+        await using var h = new MainViewModelHarness();
+        var a = FixtureSong(1);
+        await PlayFixture(h, a);
+        await h.WaitUntilAsync(() => h.ViewModel.PlayQueueEntryCommand.CanExecute(null));
+        if (clear) h.ViewModel.ClearQueueCommand.Execute(null);
+        else h.ViewModel.RemoveQueueEntryCommand.Execute(h.ViewModel.Queue.Single());
+        await h.WaitUntilAsync(() => h.Audio.Snapshot.Track is null && h.ViewModel.CurrentTrack is null);
+        h.ViewModel.TogglePlaybackCommand.Execute(null);
+        await h.WaitUntilAsync(() => h.ViewModel.TogglePlaybackCommand.CanExecute(null));
+        Assert.Empty(h.Queue.Items);
+        Assert.Null(h.Audio.Snapshot.Track);
+        Assert.Equal(PlaybackState.Stopped, h.Audio.Snapshot.State);
+        Assert.Equal(0, h.ViewModel.DurationSeconds);
+        Assert.Single(h.Audio.PlayedTracks);
+        h.ViewModel.UndoQueueCommand.Execute(null); // restoring structure alone should not autoplay
+        Assert.Equal(PlaybackState.Stopped, h.Audio.Snapshot.State);
+        h.ViewModel.TogglePlaybackCommand.Execute(null);
+        await h.WaitUntilAsync(() => h.Audio.Snapshot.State == PlaybackState.Playing);
+        Assert.Equal(a.Id, h.ViewModel.CurrentTrack?.Id);
+    }
+
     [Fact]
     public void QueueUndoRedoKeepsRelinksRatingsAndTagsEvenForRemovedOccurrences()
     {

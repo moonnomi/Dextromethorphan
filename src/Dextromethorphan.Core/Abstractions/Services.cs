@@ -189,6 +189,8 @@ public interface IAudioEngine : IAsyncDisposable
     Task PlayAsync(CancellationToken cancellationToken = default);
     Task PauseAsync(CancellationToken cancellationToken = default);
     Task StopAsync(CancellationToken cancellationToken = default);
+    // Unlike Stop, discard the loaded occurrence and its staged successor.
+    Task UnloadAsync(CancellationToken cancellationToken = default) => StopAsync(cancellationToken);
     Task SeekAsync(TimeSpan position, CancellationToken cancellationToken = default);
     Task SetVolumeAsync(double volume, CancellationToken cancellationToken = default);
     Task SetPlaybackOptionsAsync(AudioPlaybackOptions options, CancellationToken cancellationToken = default);

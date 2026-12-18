@@ -172,6 +172,13 @@ internal sealed class PlaybackLifecycleCoordinator : IDisposable
         previous?.CancelAndRelease();
     }
 
+    internal Task UnloadQueueAsync(CancellationToken token)
+    {
+        InvalidateActiveTransition();
+        Interlocked.Exchange(ref _unheardPreparedTrack, null);
+        return _audio.UnloadAsync(token);
+    }
+
     public void HandleStateChanged(PlaybackSnapshot snapshot, bool forceTimelineSync = false)
     {
         if (_shuttingDown || _disposed) return;
@@ -245,6 +252,7 @@ internal sealed class PlaybackLifecycleCoordinator : IDisposable
             await _ui.InvokeAsync(() => ResumeAsync(token), token).Unwrap();
             return;
         }
+        if (_queue.CurrentEntry is null) return; // a stopped/retiring decoder is not a queue item
         // An explicit play during a pending load belongs to that occurrence, not the outgoing file.
         if (OverridePendingTransport(PlaybackState.Playing)) return;
         if (_queue.CurrentEntry is { } current && !IsAudibleOccurrence(current, _audio.Snapshot.Track))

@@ -893,6 +893,14 @@ public sealed partial class PlaybackLifecycleAndCoordinatorTests
             return Task.CompletedTask;
         }
 
+        public Task UnloadAsync(CancellationToken cancellationToken = default)
+        {
+            StopCount++;
+            LastQueuedNext = null;
+            RaiseStateChanged(_snapshot with { State = PlaybackState.Stopped, Track = null, Position = TimeSpan.Zero, Duration = TimeSpan.Zero });
+            return Task.CompletedTask;
+        }
+
         public Task StopAsync(CancellationToken cancellationToken = default)
         {
             StopCount++;

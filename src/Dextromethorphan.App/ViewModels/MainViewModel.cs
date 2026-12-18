@@ -444,14 +444,14 @@ public sealed partial class MainViewModel : ObservableObject
         RebuildArtworkCacheCommand = new AsyncRelayCommand(_ => RebuildArtworkCacheAsync(), _ => !IsArtworkCacheBusy && _allTracks.Count > 0);
         UndoQueueCommand = new RelayCommand(_ =>
         {
-            var changed = _queue.Undo();
+            var changed = EditQueueStructure(_queue.Undo);
             ShowNotice(
                 changed ? "Queue change undone" : "Nothing to undo",
                 changed ? ToastSeverity.Success : ToastSeverity.Information);
         });
         RedoQueueCommand = new RelayCommand(_ =>
         {
-            var changed = _queue.Redo();
+            var changed = EditQueueStructure(_queue.Redo);
             ShowNotice(
                 changed ? "Queue change restored" : "Nothing to redo",
                 changed ? ToastSeverity.Success : ToastSeverity.Information);
@@ -459,7 +459,7 @@ public sealed partial class MainViewModel : ObservableObject
         ClearQueueCommand = new RelayCommand(_ =>
         {
             if (_queue.Items.Count == 0) return;
-            _queue.Replace([]);
+            EditQueueStructure(() => { _queue.Replace([]); return true; });
             ShowNotice("Queue cleared", ToastSeverity.Success);
         });
         RemoveSelectedQueueCommand = new AsyncRelayCommand(_ => RemoveSelectedQueueAsync(), _ => SelectedQueueEntries.Count > 0);
@@ -5302,7 +5302,7 @@ public sealed partial class MainViewModel : ObservableObject
     private async Task TogglePlaybackAsync()
     {
         if (_audio.Snapshot.State == PlaybackState.Playing) await _playback.PauseAsync(_lifetime.Token);
-        else if (_queue.Current is not null || _audio.Snapshot.Track is not null) await _playback.ResumeAsync(_lifetime.Token);
+        else if (_queue.Current is not null) await _playback.ResumeAsync(_lifetime.Token);
         else if (SelectedTrack is not null) await PlaySelectedAsync();
     }
 
@@ -5339,12 +5339,29 @@ public sealed partial class MainViewModel : ObservableObject
         if (_queue.Remove(entry.Entry.Id) && wasCurrent) await FollowQueueRemovalAsync(beforeRemoval);
     }
 
+    private bool EditQueueStructure(Func<bool> edit)
+    {
+        var before = _audio.Snapshot;
+        var previousId = _queue.CurrentEntryId;
+        if (!edit()) return false;
+        // A structural undo normally keeps the audible occurrence. A disjoint restore
+        // cannot: follow its cursor just like removing the active row, preserving intent.
+        if (previousId != _queue.CurrentEntryId)
+            _ = _tasks.RunTracked("audio", "follow-queue-edit", _ => FollowQueueRemovalAsync(before));
+        return true;
+    }
+
     private Task FollowQueueRemovalAsync(PlaybackSnapshot before)
     {
-        if (before.Track is null || _queue.Current is not { } replacement)
+        if (_queue.Current is not { } replacement)
+        {
+            // Stop parks a track for replay. A removed occurrence must not remain armed.
+            return _playback.UnloadQueueAsync(_lifetime.Token);
+        }
+        if (before.Track is null)
         {
             _playback.InvalidateActiveTransition();
-            return before.Track is null ? Task.CompletedTask : _audio.StopAsync(_lifetime.Token);
+            return Task.CompletedTask; // queue may be edited before first playback
         }
         return before.State == PlaybackState.Playing
             ? ChangeTrackAsync(replacement)

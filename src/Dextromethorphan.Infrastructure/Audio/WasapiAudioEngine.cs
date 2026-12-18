@@ -362,6 +362,24 @@ public sealed class WasapiAudioEngine : IAudioEngine
         finally { _gate.Release(); Publish(); }
     }
 
+    public async Task UnloadAsync(CancellationToken cancellationToken = default)
+    {
+        await _gate.WaitAsync(cancellationToken);
+        try
+        {
+            Interlocked.Increment(ref _transportRevision);
+            _recovery = null;
+            _parked = null;
+            _pipelineCompleted = false;
+            DisposePlayback();
+            Volatile.Write(ref _track, null);
+            _diagnostics = null;
+            _state = PlaybackState.Stopped;
+            _error = null;
+        }
+        finally { _gate.Release(); Publish(); }
+    }
+
     public async Task SeekAsync(TimeSpan position, CancellationToken cancellationToken = default)
     {
         await _gate.WaitAsync(cancellationToken);

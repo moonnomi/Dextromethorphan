@@ -25,6 +25,32 @@ public sealed class AudioTransportIntentTests : IDisposable
     [InlineData("gain")]
     [InlineData("overlap")]
     [InlineData("tempo")]
+    public async Task EmptyingTheQueueDropsTheDecoderAndStagedSuccessor(string mode)
+    {
+        await using var engine = await Engine(mode);
+        var a = MakeTrack("clear-A", 1); var b = MakeTrack("clear-B", 2);
+        await engine.LoadAsync(a, Token);
+        await engine.QueueNextAsync(b, Token);
+        await engine.PlayAsync(Token);
+        var original = Assert.Single(_outputs);
+        Assert.NotEmpty(original.ReadFrames(64));
+        if (mode == "tempo") await engine.StopAsync(Token); // parked and active variants
+        await engine.UnloadAsync(Token);
+        await engine.PlayAsync(Token);
+        Assert.Null(engine.Snapshot.Track);
+        Assert.Equal(State.Stopped, engine.Snapshot.State);
+        Assert.Equal(TimeSpan.Zero, engine.Snapshot.Position);
+        Assert.Equal(TimeSpan.Zero, engine.Snapshot.Duration);
+        Assert.Null(engine.Diagnostics);
+        Assert.True(original.Disposed);
+        Assert.Single(_outputs); // no decoder or endpoint is reopened by Play
+    }
+
+    [Theory]
+    [InlineData("direct")]
+    [InlineData("gain")]
+    [InlineData("overlap")]
+    [InlineData("tempo")]
     public async Task StopThenPlayRewindsActualSamplesWithoutPromoting(string mode)
     {
         await using var engine = await Engine(mode);
