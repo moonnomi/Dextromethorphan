@@ -121,16 +121,16 @@ public sealed class GlassMaterialTests
         Assert.Equal(expected, TransportOptics.CanUseHardware(tier, ps2, software));
 
     [Fact]
-    public void RealBackdropPlanIsRegisteredToTheSmallPhysicalIntersection()
+    public void TheFullFloatingCardMapsOneToOneToItsShelf()
     {
+        var lens = new Size(936, 94);
+        var registration = new Rect(147, 619, lens.Width, lens.Height);
         var plan = Assert.IsType<TransportBackdropPlan>(TransportBackdropPlan.Create(
-            new Rect(6, 572, 1348, 118), new Size(1360, 600), new Size(1348, 118)));
-        Assert.Equal(new Rect(6, 572, 1348, 28), plan.Crop);
-        Assert.Equal(28, plan.Overlap, 8);
-        Assert.Equal(0, plan.Destination.Y);
-        Assert.Equal(28d / 118, plan.Destination.Height / plan.Height, 8);
-        Assert.InRange(plan.Width, 1, TransportBackdropPlan.MaximumWidth);
-        Assert.InRange(plan.Height, 1, TransportBackdropPlan.MaximumHeight);
+            registration, new Size(1230, 731), lens, sourceOffset: new Vector(170, 0)));
+        Assert.Equal(registration, plan.Crop);
+        Assert.Equal(new Rect(lens), plan.Destination);
+        Assert.Equal(lens, plan.Lens);
+        Assert.Equal(new Vector(170, 0), plan.SourceOffset);
     }
 
     [Fact]
@@ -141,13 +141,13 @@ public sealed class GlassMaterialTests
     }
 
     [Fact]
-    public void EvenAnUltrawideKeepsTheSnapshotPixelBudgetBounded()
+    public void ClippedOrScaledSourcesKeepAbsoluteRegistrationRatherThanStretching()
     {
         var plan = Assert.IsType<TransportBackdropPlan>(TransportBackdropPlan.Create(
-            new Rect(6, 980, 5108, 145), new Size(5120, 1008), new Size(5108, 145)));
-        Assert.Equal(768, plan.Width);
-        Assert.InRange(plan.Height, 1, 88);
-        Assert.Equal(28, plan.Overlap, 8);
+            new Rect(-12, 162, 120, 80), new Size(280, 210), new Size(240, 160),
+            permitted: new Rect(10, 160, 160, 40)));
+        Assert.Equal(new Rect(10, 162, 98, 38), plan.Crop);
+        Assert.Equal(new Rect(44, 0, 196, 76), plan.Destination);
     }
 
     private static Color Mix(Color a, Color b, double t)

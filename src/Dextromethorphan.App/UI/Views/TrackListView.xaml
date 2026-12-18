@@ -46,7 +46,7 @@
                 </Grid>
             </Canvas>
         </Border>
-    <ListBox x:Name="TrackList" Grid.Row="1" Padding="0"
+    <ListBox x:Name="TrackList" ui:ScrollTail.Inset="{x:Static ui:ScrollTail.TransportInset}" Grid.Row="1" Padding="0"
              Style="{StaticResource TrackListStyle}"
              SelectionMode="Extended"
              SelectionChanged="TrackList_SelectionChanged"

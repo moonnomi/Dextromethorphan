@@ -1,93 +1,73 @@
-using System.ComponentModel;
-using System.Diagnostics;
 using System.IO;
 using System.Windows;
-using System.Windows.Controls;
 using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Effects;
 using System.Windows.Media.Imaging;
 using System.Windows.Media.Media3D;
-using System.Windows.Threading;
 
 namespace Dextromethorphan.App.UI;
 
-/// <summary>Theme-safe matte beneath the controls and base for the sampled viewport.</summary>
+/// <summary>Theme-safe body tint and the base behind otherwise transparent sibling content.</summary>
 public sealed record TransportOpticalProfile(Color Matte, Color Viewport);
 
 /// <summary>
-/// One retained GPU lens behind real controls. Snapshots only the small physical overlap
-/// with an opted-in sibling, at rest, with no desktop capture, image decode, or render loop.
+/// A single native lens behind (never around) the transport controls. Its input is a retained
+/// crop of a sibling in this window. WPF propagates artwork, scrolling and transitions directly;
+/// there is no screenshot, settle timer, polling, per-frame application callback or texture history.
 /// </summary>
 public sealed class TransportOptics : FrameworkElement
 {
-    private const int SettleMilliseconds = 210;
-    private const int MinCaptureInterval = 340;
-
     public static readonly DependencyProperty ProfileProperty = DependencyProperty.Register(
         nameof(Profile), typeof(TransportOpticalProfile), typeof(TransportOptics),
-        new PropertyMetadata(null, (d, _) => ((TransportOptics)d).RequestCapture()));
+        new PropertyMetadata(null, (d, _) => ((TransportOptics)d).RefreshPolicy()));
     public static readonly DependencyProperty BackdropSourceProperty = DependencyProperty.Register(
         nameof(BackdropSource), typeof(FrameworkElement), typeof(TransportOptics),
-        new PropertyMetadata(null, (d, _) => ((TransportOptics)d).OnBackdropReplaced()));
+        new PropertyMetadata(null, (d, _) => ((TransportOptics)d).RefreshPolicy()));
     public static readonly DependencyProperty BackdropViewportProperty = DependencyProperty.Register(
         nameof(BackdropViewport), typeof(FrameworkElement), typeof(TransportOptics),
-        new PropertyMetadata(null, (d, _) => ((TransportOptics)d).OnBackdropReplaced()));
+        new PropertyMetadata(null, (d, _) => ((TransportOptics)d).RefreshPolicy()));
+    public static readonly DependencyProperty CornerRadiusProperty = DependencyProperty.Register(
+        nameof(CornerRadius), typeof(double), typeof(TransportOptics),
+        new PropertyMetadata(19d, (d, _) => ((TransportOptics)d).ConfigureShader()),
+        static v => (double)v >= 0 && double.IsFinite((double)v));
     private static readonly DependencyPropertyKey IsActivePropertyKey = DependencyProperty.RegisterReadOnly(
         nameof(IsActive), typeof(bool), typeof(TransportOptics), new PropertyMetadata(false));
     public static readonly DependencyProperty IsActiveProperty = IsActivePropertyKey.DependencyProperty;
 
-    private static readonly HashSet<string> VisualChanges = new(StringComparer.Ordinal)
-    {
-        "CurrentView", "SearchText", "SelectedCard", "SelectedTrack", "SelectedFolder",
-        "GalleryRows", "HasGalleryResults", "IsCollectionDetailOpen", "AlbumTileSize", "Density",
-        "QueueVisible", "QueuePanelExpanded", "QueuePanelCollapsed", "QueuePanelDockSide",
-        "CurrentArtworkPath", "LibraryStateKind"
-    };
-
-    private readonly DispatcherTimer _settle;
     private OpticalEffect? _lens;
-    private FrameworkElement? _observedSource;
-    private FrameworkElement? _observedViewport;
-    private INotifyPropertyChanged? _observedViewModel;
+    private DrawingBrush? _liveBrush;
+    private FrameworkElement? _registeredSource;
+    private TransportOpticalProfile? _registeredProfile;
+    private TransportBackdropPlan? _registration;
     private Window? _window;
-    private BitmapSource? _snapshot;
-    private Rect _lastCrop;
-    private double _overlap;
-    private double _sampleLeft;
-    private double _sampleRight;
-    private bool _fresh;
-    private long _lastCapture;
+    private DpiScale _dpi;
+    private bool _watchingLayout;
     private bool _softwareForTesting;
-    private double _refraction = 1;
-    private int _tuningIndex = 1;
+    private double _strength = 1;
+    private int _tuning = 1;
+    private (double Down, double Up) _headroom;
 
     public TransportOptics()
     {
         Focusable = false;
         IsHitTestVisible = false;
-        _settle = new DispatcherTimer(DispatcherPriority.ContextIdle, Dispatcher);
-        _settle.Tick += (_, _) =>
-        {
-            _settle.Stop();
-            Capture();
-        };
         Loaded += (_, _) =>
         {
             RenderCapability.TierChanged += OnTierChanged;
             _window = Window.GetWindow(this);
             if (_window is not null) _window.StateChanged += OnWindowStateChanged;
-            RequestCapture();
+            RefreshPolicy();
         };
         Unloaded += (_, _) =>
         {
             RenderCapability.TierChanged -= OnTierChanged;
             if (_window is not null) _window.StateChanged -= OnWindowStateChanged;
             _window = null;
-            Clear();
+            StopTracking();
         };
-        IsEnabledChanged += (_, _) => RequestCapture();
-        IsVisibleChanged += (_, _) => RequestCapture();
+        IsEnabledChanged += (_, _) => RefreshPolicy();
+        IsVisibleChanged += (_, _) => RefreshPolicy();
     }
 
     public TransportOpticalProfile? Profile
@@ -95,300 +75,225 @@ public sealed class TransportOptics : FrameworkElement
         get => (TransportOpticalProfile?)GetValue(ProfileProperty);
         set => SetValue(ProfileProperty, value);
     }
-
     public FrameworkElement? BackdropSource
     {
         get => (FrameworkElement?)GetValue(BackdropSourceProperty);
         set => SetValue(BackdropSourceProperty, value);
     }
-
     public FrameworkElement? BackdropViewport
     {
         get => (FrameworkElement?)GetValue(BackdropViewportProperty);
         set => SetValue(BackdropViewportProperty, value);
     }
-
+    public double CornerRadius
+    {
+        get => (double)GetValue(CornerRadiusProperty);
+        set => SetValue(CornerRadiusProperty, value);
+    }
     public bool IsActive => (bool)GetValue(IsActiveProperty);
-    internal bool HasBackdrop => _fresh && _snapshot is not null;
-    internal int CaptureCount { get; private set; }
-    internal double LastCaptureMilliseconds { get; private set; }
-    internal BitmapSource? SnapshotForTesting => _snapshot;
+    internal bool HasBackdrop => _liveBrush is not null;
+    internal int RegistrationCount { get; private set; }
 
     internal static bool CanUseHardware(int tier, bool supportsShader, bool softwareRendering) =>
         tier >= 2 && supportsShader && !softwareRendering;
 
-    // Internal test seams only. The production has no setting to force software effects.
+    // Test seams only. Shipping on a software surface uses the normal native matte control.
     internal void SetSoftwareRenderForTesting(bool enabled)
     {
         if (_softwareForTesting == enabled) return;
         _softwareForTesting = enabled;
-        Clear();
-        RequestCapture();
+        StopTracking();
+        RefreshPolicy();
     }
-
     internal void SetRefractionStrengthForTesting(double strength)
     {
-        _refraction = strength;
+        if (!double.IsFinite(strength) || strength < 0 || strength > 2.5)
+            throw new ArgumentOutOfRangeException(nameof(strength));
+        _strength = strength;
         ConfigureShader();
     }
-
     internal void SetTuningForTesting(int preset)
     {
         if ((uint)preset >= Tunings.Length) throw new ArgumentOutOfRangeException(nameof(preset));
-        _tuningIndex = preset;
+        _tuning = preset;
         ConfigureShader();
     }
-
-    internal void CaptureNowForTesting()
-    {
-        _settle.Stop();
-        Capture();
-    }
+    // Older WPF comparison fixtures request a synchronous refresh using this name.
+    // This reconciles only geometry (not a raster capture).
+    internal void CaptureNowForTesting() => RefreshPolicy();
 
     protected override void OnRenderSizeChanged(SizeChangedInfo sizeInfo)
     {
         base.OnRenderSizeChanged(sizeInfo);
-        RequestCapture();
+        RefreshPolicy();
     }
-
     protected override void OnDpiChanged(DpiScale oldDpi, DpiScale newDpi)
     {
         base.OnDpiChanged(oldDpi, newDpi);
-        RequestCapture();
+        RefreshPolicy();
     }
-
-    protected override void OnRender(DrawingContext drawingContext)
+    protected override void OnRender(DrawingContext dc)
     {
-        base.OnRender(drawingContext);
-        if (IsActive)
-            // Transparent input establishes the bounds; there is never unfiltered art
-            // to leak if a hardware driver can't execute the optical shader.
-            drawingContext.DrawRectangle(Brushes.Transparent, null, new Rect(RenderSize));
+        base.OnRender(dc);
+        if (_liveBrush is not null && IsActive)
+            dc.DrawRectangle(_liveBrush, null, new Rect(RenderSize));
     }
-
-    private void OnWindowStateChanged(object? sender, EventArgs args) => RequestCapture();
+    private void OnWindowStateChanged(object? sender, EventArgs args) => RefreshPolicy();
     private void OnTierChanged(object? sender, EventArgs args)
     {
-        if (Dispatcher.CheckAccess()) RequestCapture();
-        else _ = Dispatcher.InvokeAsync(RequestCapture);
+        if (Dispatcher.CheckAccess()) RefreshPolicy();
+        else _ = Dispatcher.InvokeAsync(RefreshPolicy);
     }
 
-    private void OnBackdropReplaced()
+    private void RefreshPolicy()
     {
-        Clear();
-        RequestCapture();
-    }
-
-    private bool Prepare()
-    {
-        var (w, h) = (RenderSize.Width, RenderSize.Height);
+        var size = RenderSize;
         var dpi = VisualTreeHelper.GetDpi(this);
-        if (!IsLoaded || !IsVisible || !IsEnabled || Profile is null
-            || BackdropSource is not { IsVisible: true } source
-            || w < 34 || h < 34 || _window?.WindowState == WindowState.Minimized
-            || w * h * dpi.DpiScaleX * dpi.DpiScaleY > 800_000
-            || ReferenceEquals(source, this) || IsAncestorOf(source) || source.IsAncestorOf(this))
+        if (!IsLoaded || !IsVisible || !IsEnabled || Profile is null || BackdropSource is null
+            || _window?.WindowState == WindowState.Minimized || size.Width < 34 || size.Height < 34
+            || size.Width * dpi.DpiScaleX * size.Height * dpi.DpiScaleY > 800_000)
         {
-            Clear();
-            return false;
+            StopTracking();
+            return;
         }
-
         var target = PresentationSource.FromVisual(this)?.CompositionTarget as HwndTarget;
         var software = RenderOptions.ProcessRenderMode == RenderMode.SoftwareOnly
                        || target?.RenderMode == RenderMode.SoftwareOnly;
         if (!_softwareForTesting && !CanUseHardware(RenderCapability.Tier >> 16,
                 RenderCapability.IsPixelShaderVersionSupported(2, 0), software))
         {
-            Clear();
-            return false;
+            StopTracking();
+            return;
         }
-
         _lens ??= OpticalEffect.Create(_softwareForTesting);
         if (_lens is null)
         {
-            Clear();
-            return false;
-        }
-        Observe(source);
-        ObserveViewport(BackdropViewport);
-        return true;
-    }
-
-    private void RequestCapture()
-    {
-        if (!Prepare()) return;
-        // Keep the same shape but make its upper lip optically plain while moving:
-        // the real underlying pixels show through instead of a stale double image.
-        if (_fresh)
-        {
-            _fresh = false;
-            ConfigureShader();
-        }
-        _settle.Stop();
-        var elapsed = _lastCapture == 0 ? MinCaptureInterval : Stopwatch.GetElapsedTime(_lastCapture).TotalMilliseconds;
-        _settle.Interval = TimeSpan.FromMilliseconds(Math.Max(SettleMilliseconds, MinCaptureInterval - elapsed));
-        _settle.Start();
-    }
-
-    private void Capture()
-    {
-        if (!Prepare() || BackdropSource is not { } source || Profile is not { } profile || _lens is not { } lens)
-            return;
-        if (TransportBackdrop.Capture(this, source, BackdropViewport, profile.Matte, profile.Viewport) is not { } frame)
-        {
-            // Leave the observer available for the next meaningful layout/source change.
-            ClearSnapshot();
+            StopTracking();
             return;
         }
 
-        _lastCapture = Stopwatch.GetTimestamp();
-        CaptureCount++;
-        LastCaptureMilliseconds = frame.Milliseconds;
-        _snapshot = frame.Image;
-        _overlap = frame.Plan.Overlap;
-        _sampleLeft = frame.Plan.Destination.Left * RenderSize.Width / frame.Plan.Width;
-        _sampleRight = frame.Plan.Destination.Right * RenderSize.Width / frame.Plan.Width;
-        _lastCrop = frame.Plan.Crop;
-        _fresh = true;
-        var brush = new ImageBrush(frame.Image) { Stretch = Stretch.Fill };
-        brush.Freeze();
-        lens.SetBackdrop(brush);
+        // LayoutUpdated is notification of a completed layout pass, not a frame clock.
+        // Content redraws need no application callback. Even when other controls relayout,
+        // an unchanged physical crop keeps its same brush.
+        if (!_watchingLayout)
+        {
+            LayoutUpdated += OnLayoutUpdated;
+            _watchingLayout = true;
+        }
+        Reconcile(dpi);
+    }
+
+    private void OnLayoutUpdated(object? sender, EventArgs args) => Reconcile(VisualTreeHelper.GetDpi(this));
+
+    private void Reconcile(DpiScale dpi)
+    {
+        if (_lens is null || Profile is not { } profile || BackdropSource is not { } source ||
+            TransportBackdrop.TryGetPlan(this, source, BackdropViewport) is not { } plan)
+        {
+            ClearRegistration();
+            return;
+        }
+        if (ReferenceEquals(source, _registeredSource) && ReferenceEquals(profile, _registeredProfile)
+            && _registration == plan && _dpi.Equals(dpi))
+            return;
+        if (!ReferenceEquals(profile, _registeredProfile))
+            _headroom = Headroom(profile.Matte);
+        _registeredProfile = profile;
+        _registeredSource = source;
+        _registration = plan;
+        _dpi = dpi;
+        _liveBrush = TransportBackdrop.CreateBrush(source, plan, profile);
+        RegistrationCount++;
         ConfigureShader();
         if (!IsActive)
         {
-            Effect = lens;
+            Effect = _lens;
             SetValue(IsActivePropertyKey, true);
-            InvalidateVisual();
         }
+        InvalidateVisual();
     }
 
     private void ConfigureShader()
     {
-        if (_lens is null || Profile is not { } profile) return;
-        var w = Math.Max(1, RenderSize.Width);
-        var h = Math.Max(1, RenderSize.Height);
-        _lens.SetOptics(w, h, profile.Matte, _overlap, _sampleLeft, _sampleRight, Tunings[_tuningIndex], _refraction, _fresh);
+        if (_lens is null || _registeredProfile is not { } profile || _registration is not { } plan) return;
+        _lens.SetOptics(plan.Lens, _dpi, CornerRadius, profile.Matte, _headroom, Tunings[_tuning], _strength);
     }
-
-    private void Observe(FrameworkElement? source)
+    private void ClearRegistration()
     {
-        if (ReferenceEquals(source, _observedSource)) return;
-        if (_observedSource is { } old)
-        {
-            old.SizeChanged -= OnSourceSizeChanged;
-            old.DataContextChanged -= OnSourceDataContextChanged;
-            old.RemoveHandler(ScrollViewer.ScrollChangedEvent, new ScrollChangedEventHandler(OnSourceScrollChanged));
-            old.RemoveHandler(AsyncArtwork.ArtworkLoadedEvent, new RoutedEventHandler(OnSourceArtworkLoaded));
-        }
-        _observedSource = source;
-        ObserveViewModel(source?.DataContext as INotifyPropertyChanged);
-        if (source is null) return;
-        source.SizeChanged += OnSourceSizeChanged;
-        source.DataContextChanged += OnSourceDataContextChanged;
-        source.AddHandler(ScrollViewer.ScrollChangedEvent, new ScrollChangedEventHandler(OnSourceScrollChanged), true);
-        source.AddHandler(AsyncArtwork.ArtworkLoadedEvent, new RoutedEventHandler(OnSourceArtworkLoaded), true);
-    }
-
-    private void ObserveViewport(FrameworkElement? viewport)
-    {
-        if (ReferenceEquals(viewport, _observedViewport)) return;
-        if (_observedViewport is not null) _observedViewport.SizeChanged -= OnSourceSizeChanged;
-        _observedViewport = viewport;
-        if (viewport is not null) viewport.SizeChanged += OnSourceSizeChanged;
-    }
-
-    private void ObserveViewModel(INotifyPropertyChanged? model)
-    {
-        if (ReferenceEquals(_observedViewModel, model)) return;
-        if (_observedViewModel is not null) _observedViewModel.PropertyChanged -= OnVisualContentChanged;
-        _observedViewModel = model;
-        if (model is not null) model.PropertyChanged += OnVisualContentChanged;
-    }
-
-    private void OnSourceSizeChanged(object sender, SizeChangedEventArgs args) => RequestCapture();
-    private void OnSourceDataContextChanged(object sender, DependencyPropertyChangedEventArgs args)
-    {
-        ObserveViewModel(args.NewValue as INotifyPropertyChanged);
-        RequestCapture();
-    }
-
-    private void OnSourceScrollChanged(object sender, ScrollChangedEventArgs args)
-    {
-        if (args.HorizontalChange != 0 || args.VerticalChange != 0 || args.ExtentHeightChange != 0 || args.ViewportHeightChange != 0)
-            RequestCapture();
-    }
-
-    private void OnSourceArtworkLoaded(object sender, RoutedEventArgs args)
-    {
-        if (_observedSource is null || args.OriginalSource is not FrameworkElement art) return;
-        try
-        {
-            if (_snapshot is null || art.TransformToVisual(_observedSource).TransformBounds(new Rect(art.RenderSize)).IntersectsWith(_lastCrop))
-                RequestCapture();
-        }
-        catch (InvalidOperationException) { /* Recycled artwork no longer in the viewport. */ }
-    }
-
-    private void OnVisualContentChanged(object? sender, PropertyChangedEventArgs args)
-    {
-        if (args.PropertyName is { } name && !VisualChanges.Contains(name)) return;
-        if (Dispatcher.CheckAccess()) RequestCapture();
-        else _ = Dispatcher.InvokeAsync(RequestCapture);
-    }
-
-    private void ClearSnapshot()
-    {
-        _snapshot = null;
-        _fresh = false;
-        _lens?.SetBackdrop(null);
+        _registration = null;
+        _liveBrush = null;
+        _registeredProfile = null;
+        _registeredSource = null;
         if (!IsActive) return;
         Effect = null;
         SetValue(IsActivePropertyKey, false);
         InvalidateVisual();
     }
-
-    private void Clear()
+    private void StopTracking()
     {
-        _settle.Stop();
-        Observe(null);
-        ObserveViewport(null);
-        ClearSnapshot();
+        if (_watchingLayout)
+        {
+            LayoutUpdated -= OnLayoutUpdated;
+            _watchingLayout = false;
+        }
+        ClearRegistration();
         _lens = null;
     }
 
-    // Three deliberate optical settings, compared on the same WPF crops. Colors are
-    // kept in the theme; presets change only the glass's ray and transmission.
-    private readonly record struct LensTuning(double Bend, double Magnification, double Softness,
-        double Transmission, double Reflection, double Dispersion);
-    private static readonly LensTuning[] Tunings =
+    // Bound the tinted central text bed against the active, possibly custom palette.
+    // The two RGB extrema bound any chromatic sample in the channel-wise clamp.
+    private (double Down, double Up) Headroom(Color matte)
+    {
+        var foregrounds = new List<(Color Ink, double Ratio)>();
+        foreach (var (name, ratio) in InkKeys)
+            if (TryFindResource(name) is SolidColorBrush ink)
+                foregrounds.Add((ink.Color, Math.Min(ratio, ThemeManager.ContrastRatio(ink.Color, matte))));
+        int Bound(int direction)
+        {
+            const int maxStep = 34;
+            int low = 0, high = maxStep + 1;
+            while (high - low > 1)
+            {
+                int step = (low + high) / 2;
+                byte Shift(byte c) => (byte)Math.Clamp(c + direction * step, 0, 255);
+                var end = Color.FromRgb(Shift(matte.R), Shift(matte.G), Shift(matte.B));
+                if (foregrounds.TrueForAll(x => ThemeManager.ContrastRatio(x.Ink, end) + .0001 >= x.Ratio))
+                    low = step;
+                else high = step;
+            }
+            return low;
+        }
+        return (Bound(-1) / 255d, Bound(1) / 255d);
+    }
+    // A little extra headroom absorbs compositor quantization and small variations
+    // at the transition to the bevel. Never demand more than the theme already gives.
+    private static readonly (string, double)[] InkKeys =
+        [("TextBrush", 4.8), ("TextMutedBrush", 4.8), ("AccentBrush", 3.15), ("MaterialAccentBrush", 3.15)];
+
+    private readonly record struct Tuning(double Bend, double BlurDip, double Face, double Rim,
+        double Dispersion, double Glint);
+    private static readonly Tuning[] Tunings =
     [
-        new(7, .007, .42, .94, .070, .34),    // Clear
-        new(12, .014, .86, .86, .100, .68),  // Liquid
-        new(10, .010, 2.28, .64, .118, .56)  // Smoked
+        new(.80, 2.3, .25, .93, .043, .42), // Clear
+        new(1.0, 3.8, .25, .94, .079, .54), // Floating Glass
+        new(.86, 5.3, .16, .77, .050, .46)  // Smoked
     ];
 
     private sealed class OpticalEffect : ShaderEffect
     {
         private static readonly Lazy<PixelShader?> Hardware = new(() => Load(ShaderRenderMode.HardwareOnly));
         private static readonly Lazy<PixelShader?> Software = new(() => Load(ShaderRenderMode.SoftwareOnly));
-        private static readonly Lazy<ImageBrush> EmptyTexture = new(() =>
-        {
-            var pixel = BitmapSource.Create(1, 1, 96, 96, PixelFormats.Pbgra32, null, new byte[4], 4);
-            pixel.Freeze();
-            var brush = new ImageBrush(pixel);
-            brush.Freeze();
-            return brush;
-        });
-
-        private static readonly DependencyProperty BackdropProperty =
-            RegisterPixelShaderSamplerProperty("Backdrop", typeof(OpticalEffect), 0, SamplingMode.Bilinear);
-
+        private static readonly Lazy<ImageBrush> Field = new(SlabField.Create);
+        private static readonly DependencyProperty InputProperty =
+            RegisterPixelShaderSamplerProperty("Input", typeof(OpticalEffect), 0, SamplingMode.Bilinear);
+        private static readonly DependencyProperty FieldProperty =
+            RegisterPixelShaderSamplerProperty("Slab", typeof(OpticalEffect), 1, SamplingMode.Bilinear);
         private static readonly DependencyProperty GeometryProperty = Constant("Geometry", 0);
         private static readonly DependencyProperty RayProperty = Constant("Ray", 1);
         private static readonly DependencyProperty FloorProperty = Constant("Floor", 2);
         private static readonly DependencyProperty FinishProperty = Constant("Finish", 3);
-        private static readonly DependencyProperty PaneProperty = Constant("Pane", 4);
-
+        private static readonly DependencyProperty FrostProperty = Constant("Frost", 4);
+        private static readonly DependencyProperty GuardProperty = Constant("Guard", 5);
         private static DependencyProperty Constant(string name, int register) =>
             DependencyProperty.Register(name, typeof(Point4D), typeof(OpticalEffect),
                 new UIPropertyMetadata(new Point4D(), PixelShaderConstantCallback(register)));
@@ -396,17 +301,17 @@ public sealed class TransportOptics : FrameworkElement
         private OpticalEffect(PixelShader shader)
         {
             PixelShader = shader;
-            SetBackdrop(null);
-            UpdateShaderValue(BackdropProperty);
+            SetValue(FieldProperty, Field.Value);
+            UpdateShaderValue(InputProperty);
+            UpdateShaderValue(FieldProperty);
             UpdateShaderValue(GeometryProperty);
             UpdateShaderValue(RayProperty);
             UpdateShaderValue(FloorProperty);
             UpdateShaderValue(FinishProperty);
-            UpdateShaderValue(PaneProperty);
+            UpdateShaderValue(FrostProperty);
+            UpdateShaderValue(GuardProperty);
         }
-
         protected override Freezable CreateInstanceCore() => new OpticalEffect(PixelShader);
-
         internal static OpticalEffect? Create(bool software) =>
             (software ? Software : Hardware).Value is { } shader ? new OpticalEffect(shader) : null;
 
@@ -429,16 +334,86 @@ public sealed class TransportOptics : FrameworkElement
             }
         }
 
-        internal void SetBackdrop(ImageBrush? brush) => SetValue(BackdropProperty, brush ?? EmptyTexture.Value);
-
-        internal void SetOptics(double w, double h, Color floor, double overlap,
-            double left, double right, LensTuning optics, double strength, bool fresh)
+        internal void SetOptics(Size size, DpiScale dpi, double radius, Color matte,
+            (double Down, double Up) headroom, Tuning tuning, double strength)
         {
-            SetValue(GeometryProperty, new Point4D(w, h, 16, fresh ? 1 : 0));
-            SetValue(RayProperty, new Point4D(1 / w, 1 / h, optics.Bend * strength, optics.Magnification * strength));
-            SetValue(FloorProperty, new Point4D(floor.R / 255d, floor.G / 255d, floor.B / 255d, overlap));
-            SetValue(FinishProperty, new Point4D(optics.Softness, optics.Transmission, optics.Reflection, optics.Dispersion));
-            SetValue(PaneProperty, new Point4D(w * .5 - left, right - w * .5, 0, 0));
+            var w = size.Width;
+            var h = size.Height;
+            var scale = Math.Min(w / SlabField.Width, h / SlabField.Height);
+            var gain = (SlabField.Range / 127d) * scale * tuning.Bend * strength;
+            SetValue(GeometryProperty, new Point4D(w * .5, h * .5, Math.Clamp(radius, .6, Math.Min(w, h) * .5),
+                (dpi.DpiScaleX + dpi.DpiScaleY) * .5));
+            SetValue(RayProperty, new Point4D(gain / w, gain / h, 2 / (SlabField.Width * scale), .24));
+            SetValue(FloorProperty, new Point4D(matte.R / 255d, matte.G / 255d, matte.B / 255d, tuning.Face));
+            var light = matte.R * .2126 + matte.G * .7152 + matte.B * .0722 > 150;
+            SetValue(FinishProperty, new Point4D(tuning.Rim, tuning.Dispersion, tuning.Glint * .70, light ? .36 : .82));
+            SetValue(FrostProperty, new Point4D(tuning.BlurDip / w, tuning.BlurDip / h, headroom.Down, headroom.Up));
+            // The implicit input may include a transparent device-pixel gutter at fractional
+            // DPI. Even its outermost bilinear blur taps must hit the actual opaque sibling.
+            double padX = (tuning.BlurDip + 1.5 / dpi.DpiScaleX) / w;
+            double padY = (tuning.BlurDip + 1.5 / dpi.DpiScaleY) / h;
+            SetValue(GuardProperty, new Point4D(padX, padY, 1 - padX, 1 - padY));
+        }
+    }
+
+    /// <summary>
+    /// Geometry, not artwork. One immutable ~207 KiB map evaluates the approved study's
+    /// continuous ray equations once per process, so both hardware and the WPF test rasterizer
+    /// run exactly the same ps_2_0 fragment shader. It is independent of the window, album,
+    /// theme, controls, scrolling and time. No window or video pixels ever enter this map.
+    /// </summary>
+    private static class SlabField
+    {
+        internal const int Width = 296, Height = 179, Range = 96;
+
+        internal static ImageBrush Create()
+        {
+            static double Smooth(double a, double b, double x)
+            {
+                double t = Math.Clamp((x - a) / (b - a), 0, 1);
+                return t * t * (3 - 2 * t);
+            }
+            static double Square(double x) => x * x;
+            static byte Offset(double x) => (byte)Math.Clamp(Math.Round(128 + 127d * x / Range), 0, 255);
+            const double hx = Width / 2d, hy = Height / 2d;
+            var pixels = new byte[Width * Height * 4];
+            for (var y = 0; y < Height; y++)
+            {
+                double py = y + .5 - hy, ny = py / hy, top = hy + py, bottom = hy - py;
+                double t = Math.Exp(-Math.Pow(top / 18.3, 1.70)); // long top bevel
+                for (var x = 0; x < Width; x++)
+                {
+                    double px = x + .5 - hx, nx = px / hx, side = hx - Math.Abs(px);
+                    double s = Math.Exp(-side / (15 + 4.2 * Smooth(-.6, .5, nx)));
+                    double left = Smooth(.12, .72, -nx);
+                    double bd = bottom + .7 * left;
+                    // The lower edge rolls under sharply. A side ray also crosses the
+                    // vertical axis, as in a tilted piece of cut glass, not a fisheye.
+                    double b = .10 * Math.Exp(-bd / 19) + .935 / (1 + Math.Exp(Math.Min(30, (bd - 7.2) / 2.5)));
+                    double sidePower = 32 + 45 * Smooth(-.85, .35, ny);
+                    sidePower += (40 - sidePower) * Smooth(-.4, .4, nx);
+                    double dx = -nx * (sidePower * s * (1 - .85 * b) + 2 * t + 2 * b);
+                    double dy = (87 - 5 * Smooth(.18, .44, nx) - 34 * Smooth(.34, 1, nx)) * t
+                              - (91 - 26.5 * Smooth(.15, .97, nx)) * b
+                              - (py + 22.5) * .52 * Math.Pow(s, .83) * Square(1 - b) * Square(1 - t)
+                              - 2.8 * left * Math.Exp(-Square((bottom - 16.5) / 6.2));
+                    double bevel = Math.Clamp(Math.Max(t, Math.Max(b, s)) * 1.06, 0, 1);
+                    // The soft tail still bends the ray, but is not a second pass of
+                    // unrestricted artwork beneath timestamp/artist glyphs. Reserve full
+                    // transmission for the unoccupied outer wall of the plate.
+                    bevel *= Smooth(.075, .32, bevel);
+                    int i = (y * Width + x) * 4;
+                    pixels[i] = (byte)Math.Round(255 * bevel);
+                    pixels[i + 1] = Offset(dy);
+                    pixels[i + 2] = Offset(dx);
+                    pixels[i + 3] = 255; // BGRA, fully opaque: coefficients are not premultiplied.
+                }
+            }
+            var bitmap = BitmapSource.Create(Width, Height, 96, 96, PixelFormats.Bgra32, null, pixels, Width * 4);
+            bitmap.Freeze();
+            var brush = new ImageBrush(bitmap) { Stretch = Stretch.Fill, TileMode = TileMode.None };
+            brush.Freeze();
+            return brush;
         }
     }
 }

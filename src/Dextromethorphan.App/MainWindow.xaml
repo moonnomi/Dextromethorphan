@@ -109,7 +109,7 @@
     <Border x:Name="RootBorder" Background="{DynamicResource BackgroundBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1">
         <Grid x:Name="ShellRoot" RenderTransformOrigin="0.5,0.5">
             <Grid.RenderTransform><ScaleTransform ScaleX="1" ScaleY="1"/></Grid.RenderTransform>
-            <Grid.RowDefinitions><RowDefinition x:Name="TitleBarRow" Height="54"/><RowDefinition Height="*"/><RowDefinition Height="96"/></Grid.RowDefinitions>
+            <Grid.RowDefinitions><RowDefinition x:Name="TitleBarRow" Height="54"/><RowDefinition Height="*"/></Grid.RowDefinitions>
 
             <!-- App frame. Browsing and playback stay accessible while the record shelf scrolls. -->
             <Border x:Name="TitleBarHost" Grid.Row="0" Background="{DynamicResource SurfaceBrush}" Padding="0,0,0,1" MouseLeftButtonDown="TitleBar_MouseLeftButtonDown">
@@ -184,9 +184,7 @@
                 </Grid>
             </Border>
 
-            <!-- The dock may sample only its small physical overlap with this sibling.
-                 Keep the optical layer outside this grid to prevent recursive capture. -->
-            <Grid x:Name="TransportBackdropSource" Grid.Row="1">
+            <Grid x:Name="LibraryWorkspace" Grid.Row="1">
                 <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
                 <Border x:Name="LibraryRail" Width="170" Background="{DynamicResource SurfaceBrush}" Padding="0,0,1,0" Visibility="{Binding ElementName=TitleBarHost, Path=Visibility}">
                     <DockPanel Margin="7,0" LastChildFill="True">
@@ -228,7 +226,11 @@
                 </Border>
                 <Grid Grid.Column="1">
                 <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-                <Grid x:Name="ViewTransitionHost" Grid.Column="1" RenderTransformOrigin="0.5,0.5">
+                <!-- Only this in-app shelf is sampled. Rail, queue, transport, diagnostic
+                     surfaces, toasts and the desktop are never inputs to the shader. -->
+                <Grid x:Name="TransportBackdropSource" Grid.Column="1" Background="{DynamicResource BackgroundBrush}"
+                      ClipToBounds="True" GotKeyboardFocus="BrowseSurface_GotKeyboardFocus">
+                <Grid x:Name="ViewTransitionHost" RenderTransformOrigin="0.5,0.5">
                     <Grid.RenderTransform><TranslateTransform/></Grid.RenderTransform>
                     <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
                     <Border Padding="23,14,19,12">
@@ -307,7 +309,7 @@
                         <!-- Albums, artists and genres are cover-first gallery pages. -->
                         <Grid Visibility="{Binding IsGroupView, Converter={StaticResource BoolToVisibility}}" Margin="23,18,16,8">
                             <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
-                            <ListBox x:Name="GalleryList" Grid.Row="1" Margin="0" Style="{StaticResource GalleryListStyle}" ItemsSource="{Binding GalleryRows}" ItemTemplate="{StaticResource GalleryRowTemplate}" Loaded="GalleryList_Loaded" SizeChanged="GalleryList_SizeChanged" ScrollViewer.ScrollChanged="Gallery_ScrollChanged" ScrollViewer.PanningMode="VerticalOnly" AutomationProperties.Name="Library collections" AutomationProperties.HelpText="Use Tab to move through collection and play buttons.">
+                            <ListBox x:Name="GalleryList" Grid.Row="1" ui:ScrollTail.Inset="{x:Static ui:ScrollTail.TransportInset}" Margin="0" Style="{StaticResource GalleryListStyle}" ItemsSource="{Binding GalleryRows}" ItemTemplate="{StaticResource GalleryRowTemplate}" Loaded="GalleryList_Loaded" SizeChanged="GalleryList_SizeChanged" ScrollViewer.ScrollChanged="Gallery_ScrollChanged" ScrollViewer.PanningMode="VerticalOnly" AutomationProperties.Name="Library collections" AutomationProperties.HelpText="Use Tab to move through collection and play buttons.">
                                 <ListBox.ItemsPanel><ItemsPanelTemplate><VirtualizingStackPanel/></ItemsPanelTemplate></ListBox.ItemsPanel>
                             </ListBox>
                             <controls:StatePresenter Grid.Row="1"
@@ -320,7 +322,7 @@
                         </Grid>
 
                         <!-- One sleeve and a compact credits header, above a full-width track list. -->
-                        <Grid Visibility="{Binding IsCollectionDetailView, Converter={StaticResource BoolToVisibility}}" Margin="20,17,20,9">
+                        <Grid Visibility="{Binding IsCollectionDetailView, Converter={StaticResource BoolToVisibility}}" Margin="20,17,20,0">
                             <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
                             <Grid Margin="0,0,0,15"><Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
                             <ui:RoundedSleeve x:Name="CollectionSleeve" Width="120" Height="120" Margin="0,0,18,0" CornerRadius="7" ClipToBounds="True" Background="{DynamicResource SurfaceRaisedBrush}" VerticalAlignment="Top">
@@ -333,7 +335,7 @@
                         </Grid>
 
                         <!-- Songs and favorites -->
-                        <Grid Visibility="{Binding IsTrackView, Converter={StaticResource BoolToVisibility}}" Margin="24,18,24,16">
+                        <Grid Visibility="{Binding IsTrackView, Converter={StaticResource BoolToVisibility}}" Margin="24,18,24,0">
                             <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
                             <Grid Margin="0,0,0,12"><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions><StackPanel><TextBlock Text="{Binding SelectedGroupTitle}" FontSize="18" FontWeight="SemiBold"/><TextBlock Text="{Binding SelectedGroupSubtitle}" Foreground="{DynamicResource TextMutedBrush}" FontSize="11" Margin="0,3,0,0"/></StackPanel><Button Grid.Column="1" Style="{StaticResource PrimaryButton}" Command="{Binding PlaySelectedCommand}" Content="_Play selected" AutomationProperties.Name="Play selected tracks" VerticalAlignment="Center"/></Grid>
                             <views:TrackListView x:Name="SongsTrackList" Grid.Row="1" RetainRowsOnHide="True" TrackListReady="TrackList_Loaded" TrackScrollChanged="TrackList_ScrollChanged"/>
@@ -344,16 +346,114 @@
                             <Grid.ColumnDefinitions><ColumnDefinition x:Name="CollectionSidebarColumn" Width="210"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
                             <Border Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0,0,1,0">
                                 <Grid><Grid.RowDefinitions><RowDefinition Height="58"/><RowDefinition Height="*"/></Grid.RowDefinitions><TextBlock Text="{Binding CurrentView}" FontSize="14" FontWeight="SemiBold" VerticalAlignment="Center" Margin="18,0"/>
-                                    <TreeView x:Name="FolderTreeView" Grid.Row="1" ItemsSource="{Binding FolderTree}" Background="Transparent" BorderThickness="0" Padding="8,2,6,10" Visibility="{Binding IsFolderView, Converter={StaticResource BoolToVisibility}}" SelectedItemChanged="FolderTreeView_SelectedItemChanged" ScrollViewer.HorizontalScrollBarVisibility="Auto" ScrollViewer.VerticalScrollBarVisibility="Auto" ScrollViewer.PanningMode="VerticalOnly" VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling" VirtualizingPanel.ScrollUnit="Pixel" ui:SmoothScrollBehavior.Enabled="True" AutomationProperties.Name="Music folder tree" AutomationProperties.HelpText="Use arrow keys to navigate and expand folders."><TreeView.ItemContainerStyle><Style TargetType="TreeViewItem"><Setter Property="IsExpanded" Value="{Binding IsExpanded, Mode=TwoWay}"/><Setter Property="IsSelected" Value="{Binding IsSelected, Mode=TwoWay}"/><Setter Property="AutomationProperties.Name" Value="{Binding Name}"/><Setter Property="AutomationProperties.HelpText" Value="{Binding TrackCount, StringFormat={}{0} tracks. Right Arrow expands; Left Arrow collapses.}"/><Setter Property="Padding" Value="0"/><Setter Property="Margin" Value="0"/></Style></TreeView.ItemContainerStyle></TreeView>
-                                    <ListBox x:Name="SidebarList" Grid.Row="1" ItemsSource="{Binding SidebarCards}" ItemTemplate="{StaticResource SidebarCardTemplate}" Background="Transparent" BorderThickness="0" Loaded="SidebarList_Loaded" ScrollViewer.ScrollChanged="SidebarList_ScrollChanged" ScrollViewer.HorizontalScrollBarVisibility="Disabled" ScrollViewer.VerticalScrollBarVisibility="Auto" ScrollViewer.CanContentScroll="True" ScrollViewer.PanningMode="VerticalOnly" VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling" VirtualizingPanel.ScrollUnit="Pixel" ui:SmoothScrollBehavior.Enabled="True" Visibility="{Binding IsPlaylistView, Converter={StaticResource BoolToVisibility}}" AutomationProperties.Name="Playlists"><ListBox.ItemsPanel><ItemsPanelTemplate><VirtualizingStackPanel/></ItemsPanelTemplate></ListBox.ItemsPanel><ListBox.ItemContainerStyle><Style TargetType="ListBoxItem"><Setter Property="HorizontalContentAlignment" Value="Stretch"/><Setter Property="Padding" Value="0"/><Setter Property="Margin" Value="0"/><Setter Property="Background" Value="Transparent"/><Setter Property="IsTabStop" Value="False"/><Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ListBoxItem"><ContentPresenter/></ControlTemplate></Setter.Value></Setter></Style></ListBox.ItemContainerStyle></ListBox>
+                                    <TreeView x:Name="FolderTreeView" Grid.Row="1" ui:ScrollTail.Inset="{x:Static ui:ScrollTail.TransportInset}" ItemsSource="{Binding FolderTree}" Background="Transparent" BorderThickness="0" Padding="8,2,6,10" Visibility="{Binding IsFolderView, Converter={StaticResource BoolToVisibility}}" SelectedItemChanged="FolderTreeView_SelectedItemChanged" ScrollViewer.HorizontalScrollBarVisibility="Auto" ScrollViewer.VerticalScrollBarVisibility="Auto" ScrollViewer.PanningMode="VerticalOnly" VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling" VirtualizingPanel.ScrollUnit="Pixel" ui:SmoothScrollBehavior.Enabled="True" AutomationProperties.Name="Music folder tree" AutomationProperties.HelpText="Use arrow keys to navigate and expand folders."><TreeView.ItemContainerStyle><Style TargetType="TreeViewItem"><Setter Property="IsExpanded" Value="{Binding IsExpanded, Mode=TwoWay}"/><Setter Property="IsSelected" Value="{Binding IsSelected, Mode=TwoWay}"/><Setter Property="AutomationProperties.Name" Value="{Binding Name}"/><Setter Property="AutomationProperties.HelpText" Value="{Binding TrackCount, StringFormat={}{0} tracks. Right Arrow expands; Left Arrow collapses.}"/><Setter Property="Padding" Value="0"/><Setter Property="Margin" Value="0"/></Style></TreeView.ItemContainerStyle></TreeView>
+                                    <ListBox x:Name="SidebarList" Grid.Row="1" ui:ScrollTail.Inset="{x:Static ui:ScrollTail.TransportInset}" ItemsSource="{Binding SidebarCards}" ItemTemplate="{StaticResource SidebarCardTemplate}" Background="Transparent" BorderThickness="0" Loaded="SidebarList_Loaded" ScrollViewer.ScrollChanged="SidebarList_ScrollChanged" ScrollViewer.HorizontalScrollBarVisibility="Disabled" ScrollViewer.VerticalScrollBarVisibility="Auto" ScrollViewer.CanContentScroll="True" ScrollViewer.PanningMode="VerticalOnly" VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling" VirtualizingPanel.ScrollUnit="Pixel" ui:SmoothScrollBehavior.Enabled="True" Visibility="{Binding IsPlaylistView, Converter={StaticResource BoolToVisibility}}" AutomationProperties.Name="Playlists"><ListBox.ItemsPanel><ItemsPanelTemplate><VirtualizingStackPanel/></ItemsPanelTemplate></ListBox.ItemsPanel><ListBox.ItemContainerStyle><Style TargetType="ListBoxItem"><Setter Property="HorizontalContentAlignment" Value="Stretch"/><Setter Property="Padding" Value="0"/><Setter Property="Margin" Value="0"/><Setter Property="Background" Value="Transparent"/><Setter Property="IsTabStop" Value="False"/><Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ListBoxItem"><ContentPresenter/></ControlTemplate></Setter.Value></Setter></Style></ListBox.ItemContainerStyle></ListBox>
                                 </Grid>
                             </Border>
-                            <Grid Grid.Column="1" Margin="22,18,24,16"><Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions><Grid Margin="0,0,0,12"><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions><StackPanel><TextBlock Text="{Binding SelectedGroupTitle}" FontSize="20" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/><TextBlock Text="{Binding SelectedGroupSubtitle}" Foreground="{DynamicResource TextMutedBrush}" FontSize="11" Margin="0,4,0,0" TextTrimming="CharacterEllipsis"/></StackPanel><Button Grid.Column="1" Style="{StaticResource PrimaryButton}" Command="{Binding PlayGroupCommand}" CommandParameter="{Binding SelectedCard}" Content="_Play" AutomationProperties.Name="Play collection" VerticalAlignment="Center"/></Grid><views:TrackListView x:Name="SidebarTrackList" Grid.Row="1" TrackListReady="TrackList_Loaded" TrackScrollChanged="TrackList_ScrollChanged"/></Grid>
+                            <Grid Grid.Column="1" Margin="22,18,24,0"><Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions><Grid Margin="0,0,0,12"><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions><StackPanel><TextBlock Text="{Binding SelectedGroupTitle}" FontSize="20" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/><TextBlock Text="{Binding SelectedGroupSubtitle}" Foreground="{DynamicResource TextMutedBrush}" FontSize="11" Margin="0,4,0,0" TextTrimming="CharacterEllipsis"/></StackPanel><Button Grid.Column="1" Style="{StaticResource PrimaryButton}" Command="{Binding PlayGroupCommand}" CommandParameter="{Binding SelectedCard}" Content="_Play" AutomationProperties.Name="Play collection" VerticalAlignment="Center"/></Grid><views:TrackListView x:Name="SidebarTrackList" Grid.Row="1" TrackListReady="TrackList_Loaded" TrackScrollChanged="TrackList_ScrollChanged"/></Grid>
                         </Grid>
 
                         <!-- Focused now playing -->
                         <views:NowPlayingView x:Name="NowPlayingHost" Visibility="{Binding IsNowPlayingView, Converter={StaticResource BoolToVisibility}}"/>
                     </Grid>
+                </Grid>
+
+                </Grid>
+
+                <!-- A real overlay, in the same cell as the full-height shelf. The MaxWidth
+                     and margins are exterior gutters; no footer row is reserved. -->
+                <Grid x:Name="FloatingTransport" Grid.Column="1" Panel.ZIndex="12"
+                      Height="94" MaxWidth="940" VerticalAlignment="Bottom" Margin="20,0,20,18"
+                      SizeChanged="FloatingTransport_SizeChanged" PreviewMouseWheel="FloatingTransport_PreviewMouseWheel"
+                      AutomationProperties.Name="Floating playback controls">
+                    <!-- Shadow only the static rounded shape, never the changing visual or the controls. -->
+                    <Border CornerRadius="19" Background="#A5101214" IsHitTestVisible="False">
+                        <Border.Effect><DropShadowEffect ShadowDepth="3" Direction="270" BlurRadius="13" Opacity="0.28" Color="Black"/></Border.Effect>
+                        <Border.Style><Style TargetType="Border"><Setter Property="Visibility" Value="Collapsed"/>
+                            <Style.Triggers><DataTrigger Binding="{Binding IsActive, ElementName=PlayerOptics}" Value="True"><Setter Property="Visibility" Value="Visible"/></DataTrigger></Style.Triggers>
+                        </Style></Border.Style>
+                    </Border>
+                    <ui:RoundedSleeve CornerRadius="19">
+                        <Grid Background="Transparent">
+                            <Border x:Name="TransportGlass" CornerRadius="19" Background="{DynamicResource SurfaceBrush}"
+                                    BorderThickness="1" BorderBrush="{DynamicResource BorderBrush}" IsHitTestVisible="False">
+                                <Border.Style><Style TargetType="Border"><Style.Triggers>
+                                    <DataTrigger Binding="{Binding IsActive, ElementName=PlayerOptics}" Value="True"><Setter Property="Visibility" Value="Collapsed"/></DataTrigger>
+                                </Style.Triggers></Style></Border.Style>
+                            </Border>
+                            <ui:TransportOptics x:Name="PlayerOptics" CornerRadius="19"
+                                    Profile="{DynamicResource TransportOpticalProfile}"
+                                    BackdropSource="{Binding ElementName=TransportBackdropSource}">
+                    <ui:TransportOptics.Style>
+                        <Style TargetType="{x:Type ui:TransportOptics}">
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding IsSafeMode}" Value="True">
+                                    <Setter Property="IsEnabled" Value="False"/>
+                                </DataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </ui:TransportOptics.Style>
+                </ui:TransportOptics>
+                            <!-- These native controls are siblings of the optics; never part of its input. -->
+                            <Grid x:Name="PlayerBody" Margin="14,8">
+                                <Grid.RowDefinitions><RowDefinition Height="*"/><RowDefinition Height="24"/></Grid.RowDefinitions>
+                                <Grid.ColumnDefinitions><ColumnDefinition Width="238"/><ColumnDefinition Width="*"/><ColumnDefinition Width="220"/></Grid.ColumnDefinitions>
+                                <Grid x:Name="PlayerIdentity" Grid.RowSpan="2">
+                                    <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                    <Button Padding="0" Width="49" Height="49" VerticalAlignment="Center" Command="{Binding NavigateCommand}" CommandParameter="Now Playing" AutomationProperties.Name="Open Now Playing artwork">
+                                        <ui:RoundedSleeve Width="46" Height="46" ui:ArtworkGlow.Enabled="{Binding PlayerArtworkGlow}" ui:ArtworkGlow.Tint="{DynamicResource AccentBrush}" ui:ArtworkGlow.ArtworkPath="{Binding CurrentArtworkPath}" CornerRadius="7" Background="{DynamicResource SurfaceRaisedBrush}">
+                                            <Grid>
+                                                <TextBlock Text="&#xE8D6;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="17"
+                                                           Foreground="{DynamicResource TextMutedBrush}" HorizontalAlignment="Center" VerticalAlignment="Center" IsHitTestVisible="False"/>
+                                                <Image x:Name="TransportCoverImage" ui:AsyncArtwork.Path="{Binding CurrentArtworkPath}" ui:AsyncArtwork.DecodePixelWidth="96" ui:AsyncArtwork.Priority="Immediate" Stretch="UniformToFill"/>
+                                            </Grid>
+                                        </ui:RoundedSleeve>
+                                    </Button>
+                                    <StackPanel Grid.Column="1" Margin="6,0,0,0" VerticalAlignment="Center">
+                                        <Button Command="{Binding NavigateCommand}" CommandParameter="Now Playing" HorizontalContentAlignment="Left" Padding="2,1" AutomationProperties.Name="{Binding CurrentTitle, StringFormat=Open Now Playing for {0}}" AutomationProperties.HelpText="{Binding CurrentArtist}">
+                                            <StackPanel><TextBlock Text="{Binding CurrentTitle}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
+                                                <TextBlock Text="{Binding CurrentArtist}" Foreground="{DynamicResource TextMutedBrush}" FontSize="11" Margin="0,2,0,0" TextTrimming="CharacterEllipsis"/></StackPanel>
+                                        </Button>
+                                        <StackPanel x:Name="TransportRating" Orientation="Horizontal" Margin="0,1,0,0" TextElement.FontFamily="Segoe UI Symbol">
+                                            <Button Width="18" Height="18" Padding="0" FontFamily="Segoe UI Symbol" FontSize="11" Command="{Binding SetCurrentRatingCommand}" CommandParameter="1" ToolTip="Rate 1 star" AutomationProperties.Name="Rate current track 1 star" AutomationProperties.ItemStatus="{Binding CurrentRating, StringFormat=Current rating {0} of 5}"><Button.Style><Style TargetType="Button" BasedOn="{StaticResource IconButton}"><Setter Property="Content" Value="&#x2606;"/><Setter Property="Foreground" Value="{DynamicResource TextMutedBrush}"/><Style.Triggers><DataTrigger Binding="{Binding CurrentRating, Converter={StaticResource RatingAtLeast}, ConverterParameter=1}" Value="True"><Setter Property="Content" Value="&#x2605;"/><Setter Property="Foreground" Value="{DynamicResource AccentBrush}"/></DataTrigger></Style.Triggers></Style></Button.Style></Button>
+                <Button Width="18" Height="18" Padding="0" FontFamily="Segoe UI Symbol" FontSize="11" Command="{Binding SetCurrentRatingCommand}" CommandParameter="2" ToolTip="Rate 2 stars" AutomationProperties.Name="Rate current track 2 stars" AutomationProperties.ItemStatus="{Binding CurrentRating, StringFormat=Current rating {0} of 5}"><Button.Style><Style TargetType="Button" BasedOn="{StaticResource IconButton}"><Setter Property="Content" Value="&#x2606;"/><Setter Property="Foreground" Value="{DynamicResource TextMutedBrush}"/><Style.Triggers><DataTrigger Binding="{Binding CurrentRating, Converter={StaticResource RatingAtLeast}, ConverterParameter=2}" Value="True"><Setter Property="Content" Value="&#x2605;"/><Setter Property="Foreground" Value="{DynamicResource AccentBrush}"/></DataTrigger></Style.Triggers></Style></Button.Style></Button>
+                <Button Width="18" Height="18" Padding="0" FontFamily="Segoe UI Symbol" FontSize="11" Command="{Binding SetCurrentRatingCommand}" CommandParameter="3" ToolTip="Rate 3 stars" AutomationProperties.Name="Rate current track 3 stars" AutomationProperties.ItemStatus="{Binding CurrentRating, StringFormat=Current rating {0} of 5}"><Button.Style><Style TargetType="Button" BasedOn="{StaticResource IconButton}"><Setter Property="Content" Value="&#x2606;"/><Setter Property="Foreground" Value="{DynamicResource TextMutedBrush}"/><Style.Triggers><DataTrigger Binding="{Binding CurrentRating, Converter={StaticResource RatingAtLeast}, ConverterParameter=3}" Value="True"><Setter Property="Content" Value="&#x2605;"/><Setter Property="Foreground" Value="{DynamicResource AccentBrush}"/></DataTrigger></Style.Triggers></Style></Button.Style></Button>
+                <Button Width="18" Height="18" Padding="0" FontFamily="Segoe UI Symbol" FontSize="11" Command="{Binding SetCurrentRatingCommand}" CommandParameter="4" ToolTip="Rate 4 stars" AutomationProperties.Name="Rate current track 4 stars" AutomationProperties.ItemStatus="{Binding CurrentRating, StringFormat=Current rating {0} of 5}"><Button.Style><Style TargetType="Button" BasedOn="{StaticResource IconButton}"><Setter Property="Content" Value="&#x2606;"/><Setter Property="Foreground" Value="{DynamicResource TextMutedBrush}"/><Style.Triggers><DataTrigger Binding="{Binding CurrentRating, Converter={StaticResource RatingAtLeast}, ConverterParameter=4}" Value="True"><Setter Property="Content" Value="&#x2605;"/><Setter Property="Foreground" Value="{DynamicResource AccentBrush}"/></DataTrigger></Style.Triggers></Style></Button.Style></Button>
+                <Button Width="18" Height="18" Padding="0" FontFamily="Segoe UI Symbol" FontSize="11" Command="{Binding SetCurrentRatingCommand}" CommandParameter="5" ToolTip="Rate 5 stars" AutomationProperties.Name="Rate current track 5 stars" AutomationProperties.ItemStatus="{Binding CurrentRating, StringFormat=Current rating {0} of 5}"><Button.Style><Style TargetType="Button" BasedOn="{StaticResource IconButton}"><Setter Property="Content" Value="&#x2606;"/><Setter Property="Foreground" Value="{DynamicResource TextMutedBrush}"/><Style.Triggers><DataTrigger Binding="{Binding CurrentRating, Converter={StaticResource RatingAtLeast}, ConverterParameter=5}" Value="True"><Setter Property="Content" Value="&#x2605;"/><Setter Property="Foreground" Value="{DynamicResource AccentBrush}"/></DataTrigger></Style.Triggers></Style></Button.Style></Button>
+                                        </StackPanel>
+                                    </StackPanel>
+                                    <Button x:Name="LoveButton" Grid.Column="2" Style="{StaticResource IconButton}" Width="30" Height="34" Command="{Binding LoveCommand}" Content="{Binding LoveGlyph}" FontFamily="Segoe UI Symbol" FontSize="17" ToolTip="Love" AutomationProperties.Name="{Binding LoveText}" AutomationProperties.ItemStatus="{Binding LoveText}"/>
+                                </Grid>
+                                <StackPanel x:Name="PlaybackButtons" Grid.Column="1" Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center">
+                                    <Button x:Name="ShuffleButton" Command="{Binding ToggleShuffleCommand}" ToolTip="{Binding ShuffleText}" AutomationProperties.Name="{Binding ShuffleText}" AutomationProperties.ItemStatus="{Binding ShuffleText}"><Button.Style><Style TargetType="Button" BasedOn="{StaticResource IconButton}"><Style.Triggers><DataTrigger Binding="{Binding IsShuffleEnabled}" Value="True"><Setter Property="Foreground" Value="{DynamicResource AccentBrush}"/><Setter Property="Background" Value="{DynamicResource AccentSoftBrush}"/></DataTrigger></Style.Triggers></Style></Button.Style><Grid Width="40" Height="40"><TextBlock Text="&#xE8B1;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="16" HorizontalAlignment="Center" VerticalAlignment="Center"/><Border Width="4" Height="4" CornerRadius="2" Background="{DynamicResource AccentBrush}" HorizontalAlignment="Center" VerticalAlignment="Bottom" Margin="0,0,0,3" Visibility="{Binding IsShuffleEnabled, Converter={StaticResource BoolToVisibility}}"/></Grid></Button>
+                                    <Button Style="{StaticResource IconButton}" Command="{Binding PreviousCommand}" Content="&#xE892;" ToolTip="Previous" AutomationProperties.Name="Previous track" AutomationProperties.HelpText="Restarts the current track when playback is past the restart threshold; activate again to play the previous track."/>
+                                    <Button Style="{StaticResource PrimaryTransportButton}" Command="{Binding TogglePlaybackCommand}" Content="{Binding PlayGlyph}" AutomationProperties.Name="{Binding PlaybackActionText}"/>
+                                    <Button Style="{StaticResource IconButton}" Command="{Binding NextCommand}" Content="&#xE893;" ToolTip="Next" AutomationProperties.Name="Next track"/>
+                                    <Button x:Name="RepeatButton" Command="{Binding CycleRepeatCommand}" ToolTip="{Binding RepeatText}" AutomationProperties.Name="{Binding RepeatText}" AutomationProperties.ItemStatus="{Binding RepeatText}"><Button.Style><Style TargetType="Button" BasedOn="{StaticResource IconButton}"><Style.Triggers><DataTrigger Binding="{Binding IsRepeatEnabled}" Value="True"><Setter Property="Foreground" Value="{DynamicResource AccentBrush}"/><Setter Property="Background" Value="{DynamicResource AccentSoftBrush}"/></DataTrigger></Style.Triggers></Style></Button.Style><Grid Width="40" Height="40"><TextBlock Text="&#xE8EE;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="16" HorizontalAlignment="Center" VerticalAlignment="Center"/><Border Width="13" Height="13" CornerRadius="7" Background="{DynamicResource AccentBrush}" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,3,3,0" Visibility="{Binding IsRepeatOne, Converter={StaticResource BoolToVisibility}}"><TextBlock Text="1" Foreground="{DynamicResource AccentForegroundBrush}" FontFamily="Segoe UI" FontWeight="Bold" FontSize="9" HorizontalAlignment="Center" VerticalAlignment="Center"/></Border><Border Width="4" Height="4" CornerRadius="2" Background="{DynamicResource AccentBrush}" HorizontalAlignment="Center" VerticalAlignment="Bottom" Margin="0,0,0,3" Visibility="{Binding IsRepeatEnabled, Converter={StaticResource BoolToVisibility}}"/></Grid></Button>
+                                </StackPanel>
+                                <Grid x:Name="TransportSeek" Grid.Column="1" Grid.Row="1" Margin="9,0">
+                                    <Grid.ColumnDefinitions><ColumnDefinition Width="36"/><ColumnDefinition/><ColumnDefinition Width="36"/></Grid.ColumnDefinitions>
+                                    <TextBlock Text="{Binding PositionText}" FontSize="10" Foreground="{DynamicResource TextMutedBrush}" VerticalAlignment="Center"/>
+                                    <Slider x:Name="SeekSlider" Grid.Column="1" Foreground="{DynamicResource MaterialAccentBrush}" Minimum="0" Maximum="{Binding DurationSeconds}" SmallChange="1" LargeChange="10" Value="{Binding PositionSeconds, Mode=OneWay}" ui:SliderAccessibilityBehavior.Enabled="True" ui:SliderAccessibilityBehavior.CommitPlaybackSeek="True" AutomationProperties.Name="Playback position" AutomationProperties.ItemStatus="{Binding SeekStatusText}" AutomationProperties.HelpText="Use Arrow keys for one-second steps, Control plus Arrow or Page Up and Page Down for ten-second steps, and Home or End for track boundaries." PreviewMouseLeftButtonDown="SeekSlider_MouseLeftButtonDown" PreviewMouseMove="SeekSlider_MouseMove" PreviewMouseLeftButtonUp="SeekSlider_MouseLeftButtonUp"/>
+                                    <TextBlock Grid.Column="2" Text="{Binding DurationText}" FontSize="10" Foreground="{DynamicResource TextMutedBrush}" VerticalAlignment="Center" HorizontalAlignment="Right"/>
+                                </Grid>
+                                <Grid x:Name="PlayerUtilities" Grid.Column="2" Grid.RowSpan="2" Margin="5,0,0,0" VerticalAlignment="Center">
+                                    <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="16"/><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                                            <Button x:Name="VisualizerButton" Width="32" Height="32" Command="{Binding ToggleVisualizerCommand}" ToolTip="{Binding VisualizerText}" AutomationProperties.Name="{Binding VisualizerText}" AutomationProperties.ItemStatus="{Binding VisualizerText}">
+                            <Button.Style><Style TargetType="Button" BasedOn="{StaticResource IconButton}"><Style.Triggers><DataTrigger Binding="{Binding VisualizerEnabled}" Value="True"><Setter Property="Foreground" Value="{DynamicResource AccentBrush}"/><Setter Property="Background" Value="{DynamicResource AccentSoftBrush}"/></DataTrigger></Style.Triggers></Style></Button.Style>
+                            <Grid Width="30" Height="30"><TextBlock FontFamily="Segoe Fluent Icons" Text="&#xE9D2;" FontSize="15" HorizontalAlignment="Center" VerticalAlignment="Center"/><Border Width="4" Height="4" CornerRadius="2" Background="{DynamicResource AccentBrush}" HorizontalAlignment="Center" VerticalAlignment="Bottom" Visibility="{Binding VisualizerEnabled, Converter={StaticResource BoolToVisibility}}"/></Grid>
+                        </Button>
+                        <ui:SpectrumVisualizer x:Name="LiveSpectrum" Grid.Column="1" Width="58" Height="30" Margin="5,0" IsActive="{Binding IsSpectrumRenderingActive}" Visibility="{Binding IsSpectrumSurfaceVisible, Converter={StaticResource BoolToVisibility}}"/>
+                        <Button x:Name="FullScreenButton" Grid.Column="2" Style="{StaticResource IconButton}" Width="32" Height="32" Click="FullScreen_Click" Content="&#xE740;" ToolTip="Full screen (F11)" AutomationProperties.Name="Enter full screen"/>
+                        <TextBlock Grid.Column="3" FontFamily="Segoe Fluent Icons" Text="&#xE767;" VerticalAlignment="Center" Foreground="{DynamicResource TextMutedBrush}"/>
+                        <Slider x:Name="VolumeSlider" Grid.Column="4" Margin="5,0,0,0" Minimum="0" Maximum="1" SmallChange="0.01" LargeChange="0.1" Value="{Binding Volume, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" ui:SliderAccessibilityBehavior.Enabled="True" AutomationProperties.Name="Volume" AutomationProperties.ItemStatus="{Binding Volume, StringFormat={}{0:P0}}" AutomationProperties.HelpText="Independent app volume. Use Arrow keys for one-percent steps, Control plus Arrow or Page Up and Page Down for ten-percent steps, and Home or End for mute or full volume." VerticalAlignment="Center" PreviewMouseLeftButtonDown="VolumeSlider_MouseLeftButtonDown" PreviewMouseMove="VolumeSlider_MouseMove" PreviewMouseLeftButtonUp="VolumeSlider_MouseLeftButtonUp"/>
+                                    <Button x:Name="PlaybackMenuButton" Grid.Column="5" Style="{StaticResource IconButton}" Width="30" Height="26"
+                                            Content="&#xE712;" Margin="2,0,0,0" Click="OpenPlaybackMenu_Click" ToolTip="More playback options"
+                                            AutomationProperties.Name="Bookmarks and playback options"/>
+                                </Grid>
+                            </Grid>
+                        </Grid>
+                    </ui:RoundedSleeve>
                 </Grid>
 
                 <!-- Queue inspector -->
@@ -402,69 +502,12 @@
 
             </Grid>
 
-            <!-- Only the decorative lip overlaps the browse surface. Controls and their
-                 hit targets are still in the original row; no part of the dock is captured. -->
-            <Grid Grid.Row="2">
-                <Border Background="{DynamicResource BackgroundBrush}" IsHitTestVisible="False"/>
-                <Grid IsHitTestVisible="False">
-                    <Grid.Style>
-                        <Style TargetType="Grid">
-                            <Style.Triggers>
-                                <DataTrigger Binding="{Binding IsActive, ElementName=PlayerOptics}" Value="True">
-                                    <Setter Property="Visibility" Value="Collapsed"/>
-                                </DataTrigger>
-                            </Style.Triggers>
-                        </Style>
-                    </Grid.Style>
-                    <Border x:Name="TransportGlass" Margin="6" CornerRadius="16" Background="{DynamicResource SurfaceBrush}"
-                            BorderThickness="1" BorderBrush="{DynamicResource BorderBrush}"/>
-                </Grid>
-                <ui:TransportOptics x:Name="PlayerOptics" Margin="6,-28,6,6"
-                                    Profile="{DynamicResource TransportOpticalProfile}"
-                                    BackdropSource="{Binding ElementName=TransportBackdropSource}"
-                                    BackdropViewport="{Binding ElementName=ViewTransitionHost}">
-                    <ui:TransportOptics.Style>
-                        <Style TargetType="{x:Type ui:TransportOptics}">
-                            <Style.Triggers>
-                                <DataTrigger Binding="{Binding IsSafeMode}" Value="True">
-                                    <Setter Property="IsEnabled" Value="False"/>
-                                </DataTrigger>
-                            </Style.Triggers>
-                        </Style>
-                    </ui:TransportOptics.Style>
-                </ui:TransportOptics>
-                <Grid x:Name="PlayerBody" Margin="14,9"><Grid.ColumnDefinitions><ColumnDefinition Width="310"/><ColumnDefinition Width="*"/><ColumnDefinition Width="250"/></Grid.ColumnDefinitions>
-                    <Grid><Grid.ColumnDefinitions><ColumnDefinition Width="62"/><ColumnDefinition Width="*"/><ColumnDefinition Width="42"/></Grid.ColumnDefinitions><Button Padding="0" Command="{Binding NavigateCommand}" CommandParameter="Now Playing" AutomationProperties.Name="Open Now Playing artwork"><Border ui:ArtworkGlow.Enabled="{Binding PlayerArtworkGlow}" ui:ArtworkGlow.Tint="{DynamicResource AccentBrush}" ui:ArtworkGlow.ArtworkPath="{Binding CurrentArtworkPath}" Width="56" Height="56" CornerRadius="9" ClipToBounds="True" Background="{DynamicResource SurfaceRaisedBrush}"><Image x:Name="TransportCoverImage" ui:AsyncArtwork.Path="{Binding CurrentArtworkPath}" ui:AsyncArtwork.DecodePixelWidth="96" ui:AsyncArtwork.Priority="Immediate" Stretch="UniformToFill"/></Border></Button><Button Grid.Column="1" Command="{Binding NavigateCommand}" CommandParameter="Now Playing" HorizontalContentAlignment="Left" Padding="8,4" AutomationProperties.Name="{Binding CurrentTitle, StringFormat=Open Now Playing for {0}}" AutomationProperties.HelpText="{Binding CurrentArtist}"><StackPanel VerticalAlignment="Center"><TextBlock Text="{Binding CurrentTitle}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/><TextBlock Text="{Binding CurrentArtist}" Foreground="{DynamicResource TextMutedBrush}" FontSize="10" Margin="0,4,0,0" TextTrimming="CharacterEllipsis"/></StackPanel></Button><Button Grid.Column="2" Style="{StaticResource IconButton}" Command="{Binding LoveCommand}" Content="{Binding LoveGlyph}" FontFamily="Segoe UI Symbol" FontSize="18" ToolTip="Love" AutomationProperties.Name="{Binding LoveText}" AutomationProperties.ItemStatus="{Binding LoveText}"/></Grid>
-                    <Grid Grid.Column="1" Margin="18,0"><Grid.RowDefinitions><RowDefinition Height="46"/><RowDefinition Height="Auto"/></Grid.RowDefinitions><StackPanel Orientation="Horizontal" HorizontalAlignment="Center"><Button Command="{Binding ToggleShuffleCommand}" ToolTip="{Binding ShuffleText}" AutomationProperties.Name="{Binding ShuffleText}" AutomationProperties.ItemStatus="{Binding ShuffleText}"><Button.Style><Style TargetType="Button" BasedOn="{StaticResource IconButton}"><Style.Triggers><DataTrigger Binding="{Binding IsShuffleEnabled}" Value="True"><Setter Property="Foreground" Value="{DynamicResource AccentBrush}"/><Setter Property="Background" Value="{DynamicResource AccentSoftBrush}"/></DataTrigger></Style.Triggers></Style></Button.Style><Grid Width="40" Height="40"><TextBlock Text="&#xE8B1;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="16" HorizontalAlignment="Center" VerticalAlignment="Center"/><Border Width="4" Height="4" CornerRadius="2" Background="{DynamicResource AccentBrush}" HorizontalAlignment="Center" VerticalAlignment="Bottom" Margin="0,0,0,3" Visibility="{Binding IsShuffleEnabled, Converter={StaticResource BoolToVisibility}}"/></Grid></Button><Button Style="{StaticResource IconButton}" Command="{Binding PreviousCommand}" Content="&#xE892;" ToolTip="Previous" AutomationProperties.Name="Previous track" AutomationProperties.HelpText="Restarts the current track when playback is past the restart threshold; activate again to play the previous track."/><Button Style="{StaticResource PrimaryTransportButton}" Command="{Binding TogglePlaybackCommand}" Content="{Binding PlayGlyph}" AutomationProperties.Name="{Binding PlaybackActionText}"/><Button Style="{StaticResource IconButton}" Command="{Binding NextCommand}" Content="&#xE893;" ToolTip="Next" AutomationProperties.Name="Next track"/><Button Command="{Binding CycleRepeatCommand}" ToolTip="{Binding RepeatText}" AutomationProperties.Name="{Binding RepeatText}" AutomationProperties.ItemStatus="{Binding RepeatText}"><Button.Style><Style TargetType="Button" BasedOn="{StaticResource IconButton}"><Style.Triggers><DataTrigger Binding="{Binding IsRepeatEnabled}" Value="True"><Setter Property="Foreground" Value="{DynamicResource AccentBrush}"/><Setter Property="Background" Value="{DynamicResource AccentSoftBrush}"/></DataTrigger></Style.Triggers></Style></Button.Style><Grid Width="40" Height="40"><TextBlock Text="&#xE8EE;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="16" HorizontalAlignment="Center" VerticalAlignment="Center"/><Border Width="13" Height="13" CornerRadius="7" Background="{DynamicResource AccentBrush}" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,3,3,0" Visibility="{Binding IsRepeatOne, Converter={StaticResource BoolToVisibility}}"><TextBlock Text="1" Foreground="{DynamicResource AccentForegroundBrush}" FontFamily="Segoe UI" FontWeight="Bold" FontSize="9" HorizontalAlignment="Center" VerticalAlignment="Center"/></Border><Border Width="4" Height="4" CornerRadius="2" Background="{DynamicResource AccentBrush}" HorizontalAlignment="Center" VerticalAlignment="Bottom" Margin="0,0,0,3" Visibility="{Binding IsRepeatEnabled, Converter={StaticResource BoolToVisibility}}"/></Grid></Button></StackPanel><Grid Grid.Row="1"><Grid.ColumnDefinitions><ColumnDefinition Width="48"/><ColumnDefinition/><ColumnDefinition Width="48"/></Grid.ColumnDefinitions><TextBlock Text="{Binding PositionText}" FontSize="10" Foreground="{DynamicResource TextMutedBrush}" VerticalAlignment="Center"/><Slider x:Name="SeekSlider" Grid.Column="1" Foreground="{DynamicResource MaterialAccentBrush}" Minimum="0" Maximum="{Binding DurationSeconds}" SmallChange="1" LargeChange="10" Value="{Binding PositionSeconds, Mode=OneWay}" ui:SliderAccessibilityBehavior.Enabled="True" ui:SliderAccessibilityBehavior.CommitPlaybackSeek="True" AutomationProperties.Name="Playback position" AutomationProperties.ItemStatus="{Binding SeekStatusText}" AutomationProperties.HelpText="Use Arrow keys for one-second steps, Control plus Arrow or Page Up and Page Down for ten-second steps, and Home or End for track boundaries." PreviewMouseLeftButtonDown="SeekSlider_MouseLeftButtonDown" PreviewMouseMove="SeekSlider_MouseMove" PreviewMouseLeftButtonUp="SeekSlider_MouseLeftButtonUp"/><TextBlock Grid.Column="2" Text="{Binding DurationText}" FontSize="10" Foreground="{DynamicResource TextMutedBrush}" VerticalAlignment="Center" HorizontalAlignment="Right"/></Grid></Grid>
-                    <Grid Grid.Column="2" Margin="4,0,2,0">
-                        <Grid.ColumnDefinitions><ColumnDefinition Width="36"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="36"/><ColumnDefinition Width="20"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
-                        <Button Command="{Binding ToggleVisualizerCommand}" ToolTip="{Binding VisualizerText}" AutomationProperties.Name="{Binding VisualizerText}" AutomationProperties.ItemStatus="{Binding VisualizerText}">
-                            <Button.Style><Style TargetType="Button" BasedOn="{StaticResource IconButton}"><Style.Triggers><DataTrigger Binding="{Binding VisualizerEnabled}" Value="True"><Setter Property="Foreground" Value="{DynamicResource AccentBrush}"/><Setter Property="Background" Value="{DynamicResource AccentSoftBrush}"/></DataTrigger></Style.Triggers></Style></Button.Style>
-                            <Grid Width="30" Height="30"><TextBlock FontFamily="Segoe Fluent Icons" Text="&#xE9D2;" FontSize="15" HorizontalAlignment="Center" VerticalAlignment="Center"/><Border Width="4" Height="4" CornerRadius="2" Background="{DynamicResource AccentBrush}" HorizontalAlignment="Center" VerticalAlignment="Bottom" Visibility="{Binding VisualizerEnabled, Converter={StaticResource BoolToVisibility}}"/></Grid>
-                        </Button>
-                        <ui:SpectrumVisualizer x:Name="LiveSpectrum" Grid.Column="1" Width="58" Height="30" Margin="5,0" IsActive="{Binding IsSpectrumRenderingActive}" Visibility="{Binding IsSpectrumSurfaceVisible, Converter={StaticResource BoolToVisibility}}"/>
-                        <Button x:Name="FullScreenButton" Grid.Column="2" Style="{StaticResource IconButton}" Width="36" Height="36" Click="FullScreen_Click" Content="&#xE740;" ToolTip="Full screen (F11)" AutomationProperties.Name="Enter full screen"/>
-                        <TextBlock Grid.Column="3" FontFamily="Segoe Fluent Icons" Text="&#xE767;" VerticalAlignment="Center" Foreground="{DynamicResource TextMutedBrush}"/>
-                        <Slider x:Name="VolumeSlider" Grid.Column="4" Margin="5,0,0,0" Minimum="0" Maximum="1" SmallChange="0.01" LargeChange="0.1" Value="{Binding Volume, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" ui:SliderAccessibilityBehavior.Enabled="True" AutomationProperties.Name="Volume" AutomationProperties.ItemStatus="{Binding Volume, StringFormat={}{0:P0}}" AutomationProperties.HelpText="Independent app volume. Use Arrow keys for one-percent steps, Control plus Arrow or Page Up and Page Down for ten-percent steps, and Home or End for mute or full volume." VerticalAlignment="Center" PreviewMouseLeftButtonDown="VolumeSlider_MouseLeftButtonDown" PreviewMouseMove="VolumeSlider_MouseMove" PreviewMouseLeftButtonUp="VolumeSlider_MouseLeftButtonUp"/>
-                    </Grid>
-                </Grid>
-            </Grid>
-
-            <StackPanel Grid.Row="2" Panel.ZIndex="20" Orientation="Horizontal" HorizontalAlignment="Left" VerticalAlignment="Bottom" Margin="102,0,0,8" TextElement.FontFamily="Segoe UI Symbol">
-                <Button Width="20" Height="20" Padding="0" FontFamily="Segoe UI Symbol" FontSize="11" Command="{Binding SetCurrentRatingCommand}" CommandParameter="1" ToolTip="Rate 1 star" AutomationProperties.Name="Rate current track 1 star" AutomationProperties.ItemStatus="{Binding CurrentRating, StringFormat=Current rating {0} of 5}"><Button.Style><Style TargetType="Button" BasedOn="{StaticResource IconButton}"><Setter Property="Content" Value="&#x2606;"/><Setter Property="Foreground" Value="{DynamicResource TextMutedBrush}"/><Style.Triggers><DataTrigger Binding="{Binding CurrentRating, Converter={StaticResource RatingAtLeast}, ConverterParameter=1}" Value="True"><Setter Property="Content" Value="&#x2605;"/><Setter Property="Foreground" Value="{DynamicResource AccentBrush}"/></DataTrigger></Style.Triggers></Style></Button.Style></Button>
-                <Button Width="20" Height="20" Padding="0" FontFamily="Segoe UI Symbol" FontSize="11" Command="{Binding SetCurrentRatingCommand}" CommandParameter="2" ToolTip="Rate 2 stars" AutomationProperties.Name="Rate current track 2 stars" AutomationProperties.ItemStatus="{Binding CurrentRating, StringFormat=Current rating {0} of 5}"><Button.Style><Style TargetType="Button" BasedOn="{StaticResource IconButton}"><Setter Property="Content" Value="&#x2606;"/><Setter Property="Foreground" Value="{DynamicResource TextMutedBrush}"/><Style.Triggers><DataTrigger Binding="{Binding CurrentRating, Converter={StaticResource RatingAtLeast}, ConverterParameter=2}" Value="True"><Setter Property="Content" Value="&#x2605;"/><Setter Property="Foreground" Value="{DynamicResource AccentBrush}"/></DataTrigger></Style.Triggers></Style></Button.Style></Button>
-                <Button Width="20" Height="20" Padding="0" FontFamily="Segoe UI Symbol" FontSize="11" Command="{Binding SetCurrentRatingCommand}" CommandParameter="3" ToolTip="Rate 3 stars" AutomationProperties.Name="Rate current track 3 stars" AutomationProperties.ItemStatus="{Binding CurrentRating, StringFormat=Current rating {0} of 5}"><Button.Style><Style TargetType="Button" BasedOn="{StaticResource IconButton}"><Setter Property="Content" Value="&#x2606;"/><Setter Property="Foreground" Value="{DynamicResource TextMutedBrush}"/><Style.Triggers><DataTrigger Binding="{Binding CurrentRating, Converter={StaticResource RatingAtLeast}, ConverterParameter=3}" Value="True"><Setter Property="Content" Value="&#x2605;"/><Setter Property="Foreground" Value="{DynamicResource AccentBrush}"/></DataTrigger></Style.Triggers></Style></Button.Style></Button>
-                <Button Width="20" Height="20" Padding="0" FontFamily="Segoe UI Symbol" FontSize="11" Command="{Binding SetCurrentRatingCommand}" CommandParameter="4" ToolTip="Rate 4 stars" AutomationProperties.Name="Rate current track 4 stars" AutomationProperties.ItemStatus="{Binding CurrentRating, StringFormat=Current rating {0} of 5}"><Button.Style><Style TargetType="Button" BasedOn="{StaticResource IconButton}"><Setter Property="Content" Value="&#x2606;"/><Setter Property="Foreground" Value="{DynamicResource TextMutedBrush}"/><Style.Triggers><DataTrigger Binding="{Binding CurrentRating, Converter={StaticResource RatingAtLeast}, ConverterParameter=4}" Value="True"><Setter Property="Content" Value="&#x2605;"/><Setter Property="Foreground" Value="{DynamicResource AccentBrush}"/></DataTrigger></Style.Triggers></Style></Button.Style></Button>
-                <Button Width="20" Height="20" Padding="0" FontFamily="Segoe UI Symbol" FontSize="11" Command="{Binding SetCurrentRatingCommand}" CommandParameter="5" ToolTip="Rate 5 stars" AutomationProperties.Name="Rate current track 5 stars" AutomationProperties.ItemStatus="{Binding CurrentRating, StringFormat=Current rating {0} of 5}"><Button.Style><Style TargetType="Button" BasedOn="{StaticResource IconButton}"><Setter Property="Content" Value="&#x2606;"/><Setter Property="Foreground" Value="{DynamicResource TextMutedBrush}"/><Style.Triggers><DataTrigger Binding="{Binding CurrentRating, Converter={StaticResource RatingAtLeast}, ConverterParameter=5}" Value="True"><Setter Property="Content" Value="&#x2605;"/><Setter Property="Foreground" Value="{DynamicResource AccentBrush}"/></DataTrigger></Style.Triggers></Style></Button.Style></Button>
-                <Button Style="{StaticResource IconButton}" Width="24" Height="20" Padding="0" FontFamily="Segoe Fluent Icons" FontSize="11" Content="&#xE8A4;" Click="OpenPlaybackMenu_Click" ToolTip="Bookmarks and playback options" AutomationProperties.Name="Bookmarks and playback options"/>
-            </StackPanel>
-
             <Border x:Name="NoticeToast"
                     Grid.Row="1"
                     Panel.ZIndex="120"
                     HorizontalAlignment="Center"
                     VerticalAlignment="Bottom"
-                    Margin="0,0,0,18"
+                    Margin="0,0,0,124"
                     Padding="12,8,8,8"
                     CornerRadius="10"
                     BorderThickness="1"
@@ -526,14 +569,14 @@
                 </Grid>
             </Border>
 
-            <Grid x:Name="DropOverlay" Grid.RowSpan="3" Panel.ZIndex="950" Background="#D90B0C10" Visibility="Collapsed" IsHitTestVisible="False">
+            <Grid x:Name="DropOverlay" Grid.RowSpan="2" Panel.ZIndex="950" Background="#D90B0C10" Visibility="Collapsed" IsHitTestVisible="False">
                 <Border Width="460" Padding="30" CornerRadius="18" Background="{DynamicResource SurfaceRaisedBrush}" BorderBrush="{DynamicResource AccentBrush}" BorderThickness="2" HorizontalAlignment="Center" VerticalAlignment="Center" Effect="{StaticResource SoftShadow}">
                     <StackPanel><TextBlock FontFamily="Segoe Fluent Icons" Text="&#xE8B7;" FontSize="42" Foreground="{DynamicResource AccentBrush}" HorizontalAlignment="Center"/><TextBlock Text="Drop music here" FontSize="24" FontWeight="SemiBold" HorizontalAlignment="Center" Margin="0,14,0,0"/><TextBlock x:Name="DropOverlayHint" Text="Folders become library sources; audio files open in the queue." Foreground="{DynamicResource TextMutedBrush}" TextAlignment="Center" TextWrapping="Wrap" Margin="0,7,0,0"/></StackPanel>
                 </Border>
             </Grid>
 
             <!-- Lightweight in-window startup presentation. It covers initialization, then yields in under a second. -->
-            <Grid x:Name="StartupOverlay" Grid.RowSpan="3" Panel.ZIndex="1000" Background="{DynamicResource BackgroundBrush}">
+            <Grid x:Name="StartupOverlay" Grid.RowSpan="2" Panel.ZIndex="1000" Background="{DynamicResource BackgroundBrush}">
                 <StackPanel x:Name="StartupBrand" HorizontalAlignment="Center" VerticalAlignment="Center" Opacity="0" RenderTransformOrigin="0.5,0.5">
                     <StackPanel.RenderTransform><ScaleTransform ScaleX="0.9" ScaleY="0.9"/></StackPanel.RenderTransform>
                     <Grid Width="154" Height="154" HorizontalAlignment="Center">

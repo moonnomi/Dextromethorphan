@@ -38,7 +38,6 @@ public partial class MainWindow
         _maximizeWindowButton = MaxRestoreButton;
         _queuePanel = QueueInspectorPanel;
         _playerGrid = PlayerBody;
-        _spectrumVisualizer = LiveSpectrum;
     }
 
     private void InstallCompactTitleBarActions()
@@ -100,7 +99,7 @@ public partial class MainWindow
 
     private void FocusSearchBox()
     {
-        if (!ResponsiveShellMetrics.ForWidth(ShellRoot.ActualWidth).ShowFullSearch)
+        if (!ResponsiveShellMetrics.ForWidth(ActualWidth).ShowFullSearch)
         {
             _compactSearchOpen = true;
             ApplyResponsiveShellLayout();
@@ -133,7 +132,7 @@ public partial class MainWindow
 
     private void ApplyResponsiveShellLayout()
     {
-        if (ShellRoot.IsLoaded && ShellRoot.ActualWidth > 0) ApplyShellLayoutForWidth(ShellRoot.ActualWidth);
+        if (ShellRoot.IsLoaded && ShellRoot.ActualWidth > 0) ApplyShellLayoutForWidth(ActualWidth);
     }
 
     // The same layout operation is used for real resizes and offscreen WPF qualification.
@@ -181,22 +180,7 @@ public partial class MainWindow
         CollectionSleeve.Width = CollectionSleeve.Height = wideRail ? 120 : metrics.WidthClass == ShellWidthClass.Compact ? 76 : 96;
         if (_queuePanel is not null)
             _queuePanel.MaxWidth = metrics.QueueMaximumWidth;
-        if (_playerGrid?.ColumnDefinitions.Count >= 3)
-        {
-            _playerGrid.ColumnDefinitions[0].Width =
-                new GridLength(metrics.PlayerIdentityWidth);
-            _playerGrid.ColumnDefinitions[2].Width =
-                new GridLength(metrics.PlayerUtilitiesWidth);
-        }
-        if (_spectrumVisualizer is not null)
-        {
-            var hasSpace = metrics.VisualizerWidth > 0;
-            ViewModel.SetShellAllowsSpectrum(hasSpace);
-            _spectrumVisualizer.Width = metrics.VisualizerWidth;
-            _spectrumVisualizer.Margin = hasSpace
-                ? new Thickness(5, 0, 5, 0)
-                : new Thickness(0);
-        }
+        ApplyTransportLayout(FloatingTransport.ActualWidth, metrics);
     }
 
     private void UpdateMaximizePresentation()

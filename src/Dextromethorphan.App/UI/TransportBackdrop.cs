@@ -1,106 +1,81 @@
-using System.Diagnostics;
 using System.Windows;
 using System.Windows.Media;
-using System.Windows.Media.Imaging;
 
 namespace Dextromethorphan.App.UI;
 
-/// <summary>Projects only an overlapping sibling's in-app pixels into a small frozen texture.</summary>
-internal readonly record struct TransportBackdropPlan(Rect Crop, Rect Destination, int Width, int Height, double Overlap)
+/// <summary>All rectangles are in device-independent pixels. No raster or desktop is read back.</summary>
+internal readonly record struct TransportBackdropPlan(Rect Crop, Rect Destination, Size Lens, Vector SourceOffset)
 {
-    internal const int MaximumWidth = 768;
-    internal const int MaximumHeight = 88;
-
-    internal static TransportBackdropPlan? Create(Rect lensInSource, Size source, Size lens, Rect? permitted = null)
+    internal static TransportBackdropPlan? Create(Rect lensInSource, Size source, Size lens, Rect? permitted = null,
+        Vector sourceOffset = default)
     {
-        if (lensInSource.IsEmpty || !double.IsFinite(lensInSource.Width) || !double.IsFinite(lensInSource.Height)
-            || lensInSource.Width < 1 || lensInSource.Height < 1 || lens.Width < 1 || lens.Height < 1)
+        if (!Valid(lensInSource.Width) || !Valid(lensInSource.Height)
+            || !Valid(lens.Width) || !Valid(lens.Height) || !Valid(source.Width) || !Valid(source.Height))
             return null;
-        var visible = Rect.Intersect(lensInSource, new Rect(new Point(0, 0), source));
+        var visible = Rect.Intersect(lensInSource, new Rect(new Point(), source));
         if (permitted is { } scope) visible.Intersect(scope);
-        if (visible.IsEmpty || visible.Width < 12 || visible.Height < 4) return null;
+        if (visible.IsEmpty || visible.Width < 1 || visible.Height < 1) return null;
 
-        var scale = Math.Min(.56, Math.Min(MaximumWidth / lens.Width, MaximumHeight / lens.Height));
-        var w = Math.Min(MaximumWidth, Math.Max(1, (int)Math.Ceiling(lens.Width * scale)));
-        var h = Math.Min(MaximumHeight, Math.Max(1, (int)Math.Ceiling(lens.Height * scale)));
-        var sx = w / lensInSource.Width;
-        var sy = h / lensInSource.Height;
-
-        return new(visible, new Rect(
-                (visible.X - lensInSource.X) * sx, (visible.Y - lensInSource.Y) * sy,
-                visible.Width * sx, visible.Height * sy),
-            w, h, (visible.Bottom - lensInSource.Top) * lens.Height / lensInSource.Height);
+        var sx = lens.Width / lensInSource.Width;
+        var sy = lens.Height / lensInSource.Height;
+        return new(visible, new Rect((visible.X - lensInSource.X) * sx, (visible.Y - lensInSource.Y) * sy,
+            visible.Width * sx, visible.Height * sy), lens, sourceOffset);
     }
-}
 
-internal readonly record struct TransportBackdropFrame(BitmapSource Image, TransportBackdropPlan Plan, double Milliseconds);
+    private static bool Valid(double value) => double.IsFinite(value) && value >= 1;
+}
 
 internal static class TransportBackdrop
 {
-    internal static Rect? GetLensBounds(FrameworkElement lens, FrameworkElement source)
+    internal static TransportBackdropPlan? TryGetPlan(FrameworkElement lens, FrameworkElement source, FrameworkElement? viewport)
     {
-        // The opted-in sibling is the only permitted capture surface, never the
-        // containing Window, shell, dock itself or a subtree behind another HWND.
+        // Only same-HWND sibling content can ever be a source. The transport, all
+        // its controls, the window, desktop and other applications are out of scope.
         if (ReferenceEquals(lens, source) || lens.IsAncestorOf(source) || source.IsAncestorOf(lens)
-            || PresentationSource.FromVisual(lens) is not { } host
+            || !source.IsVisible || PresentationSource.FromVisual(lens) is not { } host
             || !ReferenceEquals(host, PresentationSource.FromVisual(source)))
             return null;
         try
         {
-            return lens.TransformToVisual(source).TransformBounds(new Rect(lens.RenderSize));
+            var bounds = lens.TransformToVisual(source).TransformBounds(new Rect(lens.RenderSize));
+            Rect? scope = null;
+            if (viewport is not null)
+            {
+                if (!viewport.IsVisible || !ReferenceEquals(source, viewport) && !source.IsAncestorOf(viewport)) return null;
+                scope = viewport.TransformToVisual(source).TransformBounds(new Rect(viewport.RenderSize));
+            }
+            return TransportBackdropPlan.Create(bounds, source.RenderSize, lens.RenderSize, scope,
+                VisualTreeHelper.GetOffset(source));
         }
-        catch (InvalidOperationException) { return null; }
+        catch (InvalidOperationException) { return null; } // The view was unloaded or reparented.
     }
 
-    internal static TransportBackdropFrame? Capture(FrameworkElement lens, FrameworkElement source,
-        FrameworkElement? viewport, Color matte, Color viewportBase)
+    internal static DrawingBrush CreateBrush(FrameworkElement source, TransportBackdropPlan plan, TransportOpticalProfile profile)
     {
-        if (GetLensBounds(lens, source) is not { } bounds) return null;
-        Rect? permitted = null;
-        if (viewport is not null)
+        // Explicit source and destination crops prevent the tile brush from sizing
+        // the source to the transport (or the GPU effect to the entire shelf).
+        // An absolute VisualBrush viewbox includes the source's in-parent layout offset.
+        var crop = plan.Crop;
+        crop.Offset(plan.SourceOffset);
+        var live = new VisualBrush(source)
         {
-            if (!source.IsAncestorOf(viewport)) return null;
-            Rect pane;
-            try { pane = viewport.TransformToVisual(source).TransformBounds(new Rect(viewport.RenderSize)); }
-            catch (InvalidOperationException) { return null; }
-            // Only the actual library pane belongs in the lens lip; never refract
-            // the person's Add Folder or queue-footer buttons into unreadability.
-            permitted = new Rect(pane.X, 0, pane.Width, source.RenderSize.Height);
-        }
-        if (TransportBackdropPlan.Create(bounds, source.RenderSize, lens.RenderSize, permitted) is not { } plan)
-            return null;
-        var elapsed = Stopwatch.StartNew();
-        var drawing = new DrawingVisual();
-        // A VisualBrush's absolute viewbox is in the layout space of its
-        // source parent, not the source-local space used for hit testing.
-        var brushCrop = plan.Crop;
-        brushCrop.Offset(VisualTreeHelper.GetOffset(source));
-        var sample = new VisualBrush(source)
-        {
-            AutoLayoutContent = false,
-            ViewboxUnits = BrushMappingMode.Absolute,
-            Viewbox = brushCrop,
-            Stretch = Stretch.Fill,
-            TileMode = TileMode.None
+            AutoLayoutContent = false, ViewboxUnits = BrushMappingMode.Absolute, Viewbox = crop,
+            Stretch = Stretch.Fill, TileMode = TileMode.None
         };
-        var bitmap = new RenderTargetBitmap(plan.Width, plan.Height, 96, 96, PixelFormats.Pbgra32);
-        using (var c = drawing.RenderOpen())
+        // Retain only vector instructions plus a reference to the live sibling.
+        // WPF propagates scrolling, image arrival and navigation through that visual.
+        var bounds = new Rect(plan.Lens);
+        var drawing = new DrawingGroup();
+        using (var dc = drawing.Open())
         {
-            c.DrawRectangle(new SolidColorBrush(matte), null, new Rect(0, 0, plan.Width, plan.Height));
-            c.DrawRectangle(new SolidColorBrush(viewportBase), null, plan.Destination);
-            c.DrawRectangle(sample, null, plan.Destination);
+            dc.DrawRectangle(new SolidColorBrush(profile.Matte), null, bounds);
+            dc.DrawRectangle(new SolidColorBrush(profile.Viewport), null, plan.Destination);
+            dc.DrawRectangle(live, null, plan.Destination);
         }
-        try
+        return new DrawingBrush(drawing)
         {
-            bitmap.Render(drawing);
-            bitmap.Freeze();
-            return new TransportBackdropFrame(bitmap, plan, elapsed.Elapsed.TotalMilliseconds);
-        }
-        catch (Exception e) when (e is InvalidOperationException or ArgumentException or System.Runtime.InteropServices.COMException)
-        {
-            // Some rendering hosts cannot supply a sibling visual. The old solid
-            // native dock remains in place instead of trying to capture elsewhere.
-            return null;
-        }
+            ViewboxUnits = BrushMappingMode.Absolute, Viewbox = bounds,
+            Stretch = Stretch.Fill, TileMode = TileMode.None
+        };
     }
 }

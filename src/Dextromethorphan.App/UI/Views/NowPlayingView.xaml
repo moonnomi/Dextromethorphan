@@ -257,7 +257,7 @@
                     <Grid Grid.Row="2"
                           Visibility="{Binding IsLyricsInspectorSelected, Converter={StaticResource BoolToVisibility}}"
                           AutomationProperties.Name="Lyrics inspector content">
-                        <ListBox x:Name="LyricsList"
+                        <ListBox x:Name="LyricsList" ui:ScrollTail.Inset="{x:Static ui:ScrollTail.TransportInset}"
                                  ItemsSource="{Binding Lyrics}"
                                  Background="Transparent"
                                  BorderThickness="0"
@@ -404,38 +404,45 @@
                                                  ActionText="{Binding LyricsStateActionText}"
                                                  ActionCommand="{Binding FetchOnlineLyricsCommand}"
                                                  Visibility="{Binding HasLyrics, Converter={StaticResource InverseBoolToVisibility}}"/>
-                        <Border Background="{DynamicResource SurfaceRaisedBrush}"
-                                CornerRadius="10"
-                                Padding="12"
-                                Visibility="{Binding LyricsEditorVisible, Converter={StaticResource BoolToVisibility}}"
-                                Panel.ZIndex="5">
-                            <Grid KeyboardNavigation.TabNavigation="Cycle">
-                                <Grid.RowDefinitions>
-                                    <RowDefinition Height="*"/>
-                                    <RowDefinition Height="Auto"/>
-                                </Grid.RowDefinitions>
-                                <TextBox Text="{Binding LyricsEditorText, UpdateSourceTrigger=PropertyChanged}"
-                                         AcceptsReturn="True"
-                                         AcceptsTab="True"
-                                         TextWrapping="NoWrap"
-                                         VerticalScrollBarVisibility="Auto"
-                                         HorizontalScrollBarVisibility="Auto"
-                                         FontFamily="Cascadia Mono"
-                                         AutomationProperties.Name="Lyrics editor"
-                                         AutomationProperties.HelpText="Edit LRC or plain-text lyrics."/>
-                                <StackPanel Grid.Row="1" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,10,0,0">
-                                    <Button Command="{Binding CancelLyricsEditorCommand}"
-                                            Content="_Cancel"
-                                            AutomationProperties.Name="Cancel lyric editing"
-                                            Margin="0,0,8,0"/>
-                                    <Button Style="{DynamicResource PrimaryButton}"
-                                            Command="{Binding SaveLyricsCommand}"
-                                            Content="_Save sidecar"
-                                            AutomationProperties.Name="Save lyric sidecar"/>
-                                </StackPanel>
-                            </Grid>
-                        </Border>
+
                     </Grid>
+                    <!-- Keep edit actions above the floating card, even with Sources &amp; timing expanded. -->
+                    <Border Grid.Row="1" Grid.RowSpan="2" Background="{DynamicResource SurfaceRaisedBrush}"
+                            CornerRadius="10"
+                            Padding="12"
+                            Panel.ZIndex="5">
+                        <Border.Style><Style TargetType="Border"><Setter Property="Visibility" Value="Collapsed"/>
+                            <Style.Triggers><MultiDataTrigger><MultiDataTrigger.Conditions>
+                                <Condition Binding="{Binding IsLyricsInspectorSelected}" Value="True"/>
+                                <Condition Binding="{Binding LyricsEditorVisible}" Value="True"/>
+                            </MultiDataTrigger.Conditions><Setter Property="Visibility" Value="Visible"/></MultiDataTrigger></Style.Triggers>
+                        </Style></Border.Style>
+                        <Grid KeyboardNavigation.TabNavigation="Cycle">
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="*"/>
+                            </Grid.RowDefinitions>
+                            <TextBox Grid.Row="1" Text="{Binding LyricsEditorText, UpdateSourceTrigger=PropertyChanged}"
+                                     AcceptsReturn="True"
+                                     AcceptsTab="True"
+                                     TextWrapping="NoWrap"
+                                     VerticalScrollBarVisibility="Auto"
+                                     HorizontalScrollBarVisibility="Auto"
+                                     FontFamily="Cascadia Mono"
+                                     AutomationProperties.Name="Lyrics editor"
+                                     AutomationProperties.HelpText="Edit LRC or plain-text lyrics."/>
+                            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,0,0,8">
+                                <Button Command="{Binding CancelLyricsEditorCommand}"
+                                        Content="_Cancel"
+                                        AutomationProperties.Name="Cancel lyric editing"
+                                        Margin="0,0,8,0"/>
+                                <Button Style="{DynamicResource PrimaryButton}"
+                                        Command="{Binding SaveLyricsCommand}"
+                                        Content="_Save sidecar"
+                                        AutomationProperties.Name="Save lyric sidecar"/>
+                            </StackPanel>
+                        </Grid>
+                    </Border>
                     <Grid Grid.Row="1"
                           Grid.RowSpan="2"
                           Visibility="{Binding IsMetadataInspectorSelected, Converter={StaticResource BoolToVisibility}}"
@@ -449,7 +456,7 @@
                                       ui:SmoothScrollBehavior.Enabled="True"
                                       Visibility="{Binding HasCurrentTrack, Converter={StaticResource BoolToVisibility}}"
                                       AutomationProperties.Name="Track details">
-                            <StackPanel Margin="7,18,12,14">
+                            <StackPanel Margin="7,18,12,124">
                                 <TextBlock Text="{Binding CurrentTrack.Title}"
                                            FontSize="24"
                                            FontWeight="SemiBold"

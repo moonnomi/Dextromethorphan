@@ -1,44 +1,50 @@
-// Native WPF translation of the Liquid Glass Lab's optical idea:
-// keep the texture registered to the background and bend its rays, not a colored rim.
-// The only texture is the cached, downsampled in-app strip under the narrow overlap.
-sampler2D camera : register(s0);
-float4 size : register(c0);    // width, height, corner radius, snapshot is fresh
-float4 ray : register(c1);     // inverse size, maximum bend (DIP), magnification
-float4 floor : register(c2);   // matte floor RGB, overlapped strip depth (DIP)
-float4 finish : register(c3);  // softening dither, transmission, reflection, dispersion
-float4 pane : register(c4);    // signed distances to the clear region's left/right at center
+// The live WPF sibling is registered in lens space before this effect runs.
+// No baked artwork, generated background, previous frame, or desktop capture.
+// The immutable field stores ray offsets (R,G) and bevel weight (B), not colors.
+sampler2D scene : register(s0); // WPF implicit input, before the native controls
+sampler2D field : register(s1); // the Floating Glass Study's asymmetric slab
+float4 size : register(c0);    // half-width/height (DIP), corner radius, device pixels/DIP
+float4 ray : register(c1);     // byte-to-UV offsets, inverse reference half-width, center span
+float4 floor : register(c2);   // theme matte RGB, face transmission
+float4 finish : register(c3);  // edge transmission, dispersion, glint bias, highlight value
+float4 frost : register(c4);   // blur radius in UV, bounded down/up deviation on the text bed
+float4 guard : register(c5);   // inner UV bounds: do not read WPF's transparent RT gutter
 
 float4 main(float2 uv : TEXCOORD0) : COLOR0
 {
-    float2 halfSize = size.xy * .5;
-    float2 p = uv * size.xy - halfSize;
-    float2 corner = max(abs(p) - halfSize + size.zz, 0);
-    float reciprocal = rsqrt(dot(corner, corner) + .0001);
-    float depth = size.z - rcp(reciprocal);
-    float2 normal = sign(p) * corner * reciprocal;
+    float2 n = uv * 2 - 1;
+    float2 inset = (1 - abs(n)) * size.xy;
+    float2 q = size.z - inset;
+    float2 fillet = max(q, 0);
+    // Rounded-box signed distance, positive inside; truncated after the fillet.
+    // The mask and hairline are already constant there. epsilon avoids rsq(0).
+    float depth = size.z - sqrt(dot(fillet, fillet) + .00001);
 
-    // Squared falloff approximates the steep part of a bent ray through the convex
-    // fillet, with gentle whole-face magnification like the original demo.
-    float shoulder = saturate(1 - depth * .070);
-    float bevel = shoulder * shoulder;
-    float2 hit = uv - (uv - .5) * ray.w - normal * bevel * ray.xy * ray.z;
-    float2 split = (normal * (bevel * finish.w) + float2(.83, 1.28) * finish.x) * ray.xy;
-    float3 center = tex2D(camera, hit).rgb;
-    float3 first = tex2D(camera, hit + split).rgb;
-    float3 second = tex2D(camera, hit - split).rgb;
-    float3 backdrop = center * .68 + float3(first.r, (first.g + second.g) * .5, second.b) * .32;
+    // A nine-slice mapping, not a stretched normal map: a long dock still has
+    // the narrow cut sidewalls of the reference. The central run stays quiet.
+    float fieldX = max(abs(n.x) * ray.w, 1 - inset.x * ray.z) * (n.x < 0 ? -1 : 1);
+    float3 shape = tex2D(field, float2(fieldX * .5 + .5, uv.y)).rgb;
+    float2 shift = (shape.rg * 255 - 128) * ray.xy;
+    float2 hit = clamp(uv + shift, guard.xy, guard.zw);
+    float2 split = shift * finish.y; // spectral separation only where a ray actually bends
+    float3 spectral = float3(tex2D(scene, hit + split).r, tex2D(scene, hit).g,
+                             tex2D(scene, hit - split).b);
 
-    // The upper lip visibly transmits the real shelf. Fade that transmission
-    // *before* the native control labels so contrast never depends on a cover.
-    float strip = saturate((floor.a + 1 - (p.y + halfSize.y)) * .104);
-    float withinShelf = saturate(min(p.x + pane.x, pane.y - p.x) * .098);
-    float3 body = lerp(floor.rgb, backdrop, withinShelf * strip * finish.y * size.w);
-    float facing = saturate(dot(normal, float2(-.54, -.84)));
-    // This narrow light pickup follows the transmitted color, not a white outline.
-    float reflection = bevel * bevel * facing * finish.z;
-    body += (body * .48 + .13) * reflection;
-    // During scrolling/resizing, let the underlying moving visuals show through
-    // directly instead of ghosting an older frozen frame.
-    float alpha = saturate(depth + .45) * (1 - strip * (1 - withinShelf * (.24 + .76 * size.w)));
-    return float4(body * alpha, alpha);
+    // Tangible, softened transmission, not a flat gradient. The center gets a
+    // wider footprint; the steep outer bevel still resolves the bent artwork.
+    float2 d = frost.xy * (1 - .68 * shape.b);
+    float2 cross = float2(-d.x, d.y);
+    float3 soft = .25 * (tex2D(scene, hit + d).rgb + tex2D(scene, hit - d).rgb
+                       + tex2D(scene, hit + cross).rgb + tex2D(scene, hit - cross).rgb);
+    float3 glass = lerp(soft, spectral, .26 + .59 * shape.b);
+    float3 face = floor.rgb + clamp((glass - floor.rgb) * floor.a, -frost.z, frost.w);
+    float3 body = lerp(face, glass, shape.b * finish.x);
+
+    // Subpixel escape-cone glint runs along the rounded isocontour. Optical color
+    // comes from the scene; the contour has no painted iridescent stripes.
+    float key = dot(n, float2(-.11, -.17)) + finish.z;
+    float glint = saturate(1.46 - depth * size.w);
+    body = lerp(body, finish.www, glint * key);
+    float coverage = saturate(depth * size.w + .50);
+    return float4(body * coverage, coverage); // WPF requires premultiplied alpha
 }

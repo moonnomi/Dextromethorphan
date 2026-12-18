@@ -83,7 +83,6 @@ public partial class MainWindow : Window
     private MenuItem? _overflowMissingFilesItem;
     private FrameworkElement? _queuePanel;
     private Grid? _playerGrid;
-    private SpectrumVisualizer? _spectrumVisualizer;
     private IReadOnlyList<Button> _secondaryTitleUtilities = [];
 
     private ListBox QueueList => QueueInspectorPanel.QueueListControl;
@@ -478,6 +477,7 @@ public partial class MainWindow : Window
     {
         menu.Items.Clear();
         menu.DataContext = ViewModel;
+        AppendCompactTransportOptions(menu);
         var addBookmark = new MenuItem { Header = $"Add bookmark at {ViewModel.PositionText}" };
         addBookmark.Click += (_, _) =>
         {
