@@ -590,7 +590,7 @@ public sealed class QueuePerformanceDiagnosticsTests(ITestOutputHelper output)
         public void Pause() { }
         public void Resume() { }
         public void Cancel() { }
-        public void StartWatching(IEnumerable<string> roots) { }
+        public void StartWatching(IEnumerable<string> roots, IEnumerable<string>? excluded = null) { }
         public void StopWatching() { }
         public ValueTask DisposeAsync() => ValueTask.CompletedTask;
     }

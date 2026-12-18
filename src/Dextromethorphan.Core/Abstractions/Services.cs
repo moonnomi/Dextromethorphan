@@ -170,7 +170,7 @@ public interface ILibraryScanner : IAsyncDisposable
     void Pause();
     void Resume();
     void Cancel();
-    void StartWatching(IEnumerable<string> roots);
+    void StartWatching(IEnumerable<string> roots, IEnumerable<string>? excluded = null);
     void StopWatching();
 }
 

@@ -227,6 +227,70 @@ public sealed class CueSheetTests : IDisposable
     }
 
     [Fact]
+    public async Task ExcludedSourcesStayExcludedForWatcherBoundariesAndCueMedia()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var music = Path.Combine(_root, "review-music");
+        var excluded = Path.Combine(music, "skip");
+        var neighbor = Path.Combine(music, "skip-deluxe");
+        Directory.CreateDirectory(excluded);
+        Directory.CreateDirectory(neighbor);
+        var fixture = Path.Combine(AppContext.BaseDirectory, "Fixtures", "AudioFormats", "reference.wav");
+        var hidden = Path.Combine(excluded, "hidden.wav");
+        File.Copy(fixture, hidden);
+        var cue = Path.Combine(music, "album.cue");
+        await File.WriteAllTextAsync(cue, """
+            FILE "skip/hidden.wav" WAVE
+              TRACK 01 AUDIO
+                TITLE "Hidden"
+                INDEX 01 00:00:00
+            """, ct);
+
+        var paths = new AppPaths(Path.Combine(_root, "review-state"));
+        var settings = new JsonSettingsService(paths);
+        await settings.InitializeAsync(ct);
+        var repository = new SqliteLibraryRepository(paths);
+        await repository.InitializeAsync(ct);
+        await using var scanner = new LibraryScanner(repository, new TagLibMetadataReader(), new ArtworkCache(paths, settings), paths);
+        await scanner.ScanAsync([music], [excluded], ct);
+        Assert.Empty(await repository.GetAllAsync(ct)); // No indirect discovery via an allowed CUE.
+
+        var allowed = Path.Combine(neighbor, "allowed.wav");
+        var ignore = Path.Combine(excluded, "ignored.wav");
+        var indexed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var missing = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var ignoredArt = Path.Combine(excluded, "cover.png");
+        var allowedArt = Path.Combine(neighbor, "cover.png");
+        var observedArt = new System.Collections.Concurrent.ConcurrentQueue<string>();
+        var signaledArt = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        scanner.FilesChanged += (_, e) =>
+        {
+            foreach (var change in e.Changes.Where(item => item.Path == allowed))
+                if (change.Kind == LibraryFileChangeKind.Missing) missing.TrySetResult();
+                else indexed.TrySetResult();
+        };
+        scanner.ArtworkChanged += path =>
+        {
+            observedArt.Enqueue(path);
+            if (path == allowedArt) signaledArt.TrySetResult();
+        };
+        scanner.StartWatching([music], [excluded]);
+        File.Copy(fixture, ignore);
+        File.WriteAllBytes(ignoredArt, [0]);
+        File.WriteAllBytes(allowedArt, [0]);
+        await signaledArt.Task.WaitAsync(TimeSpan.FromSeconds(15), ct);
+        File.Move(hidden, allowed);
+        await indexed.Task.WaitAsync(TimeSpan.FromSeconds(15), ct);
+        Assert.False((await repository.GetByPathAsync(allowed, ct))!.IsMissing);
+        File.Move(allowed, hidden);
+        await missing.Task.WaitAsync(TimeSpan.FromSeconds(15), ct);
+        Assert.True((await repository.GetByPathAsync(allowed, ct))!.IsMissing);
+        Assert.Null(await repository.GetByPathAsync(hidden, ct));
+        Assert.Null(await repository.GetByPathAsync(ignore, ct));
+        Assert.DoesNotContain(ignoredArt, observedArt);
+    }
+
+    [Fact]
     public async Task CueReconciliationMarksRemovedVirtualTracksMissing()
     {
         var cancellationToken = TestContext.Current.CancellationToken;

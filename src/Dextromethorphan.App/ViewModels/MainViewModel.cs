@@ -3094,6 +3094,7 @@ public sealed partial class MainViewModel : ObservableObject
                 settings.ExcludedFolders.Add(normalized);
         }, _lifetime.Token);
         Replace(LibraryExclusions, _settings.Current.ExcludedFolders);
+        RestartSourceWatchers();
     }
 
     private async Task RemoveExclusionAsync(string? folder)
@@ -3102,6 +3103,7 @@ public sealed partial class MainViewModel : ObservableObject
         await _settings.UpdateAsync(settings =>
             settings.ExcludedFolders.RemoveAll(path => path.Equals(folder, StringComparison.OrdinalIgnoreCase)), _lifetime.Token);
         Replace(LibraryExclusions, _settings.Current.ExcludedFolders);
+        RestartSourceWatchers();
     }
 
     private async Task ToggleLibrarySourceAsync(LibrarySourceViewModel? source)
@@ -3166,7 +3168,7 @@ public sealed partial class MainViewModel : ObservableObject
     private void RestartSourceWatchers() => _scanner.StartWatching(
         _settings.Current.LibrarySources
             .Where(source => source.Enabled && source.WatchEnabled)
-            .Select(source => source.Path));
+            .Select(source => source.Path), _settings.Current.ExcludedFolders);
 
     internal static bool IsWithinSource(string path, string root)
     {
