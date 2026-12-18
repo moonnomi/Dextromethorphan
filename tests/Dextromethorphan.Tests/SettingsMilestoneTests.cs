@@ -124,6 +124,24 @@ public sealed class SettingsMilestoneTests : IDisposable
     }
 
     [Fact]
+    public async Task ImportingPreviouslyEnabledDiscordSettingsRequiresFreshConsent()
+    {
+        var token = TestContext.Current.CancellationToken;
+        var paths = new AppPaths(_root);
+        var service = new JsonSettingsService(paths);
+        await service.InitializeAsync(token);
+        var options = new DiscordPresenceOptions { Enabled = true, ApplicationId = "123456789012345678", ShareTitle = false, ShareAlbum = true };
+        await service.UpdateAsync(settings => settings.DiscordPresence = options, token);
+        var reloaded = new JsonSettingsService(paths);
+        await reloaded.InitializeAsync(token);
+        Assert.Equal(options, reloaded.Current.DiscordPresence);
+        var file = Path.Combine(_root, "sharing-import.json");
+        await reloaded.ExportAsync(file, token);
+        await reloaded.ImportAsync(file, token);
+        Assert.Equal(options with { Enabled = false }, reloaded.Current.DiscordPresence);
+    }
+
+    [Fact]
     public async Task NewFieldsRoundTripThroughJsonPersistence()
     {
         var cancellationToken = TestContext.Current.CancellationToken;
@@ -400,6 +418,7 @@ public sealed class SettingsMilestoneTests : IDisposable
             nameof(AppSettings.LyricsBlurStrength),
             nameof(AppSettings.KaraokeWordAnimation),
             nameof(AppSettings.OnlineLyricsEnabled),
+            nameof(AppSettings.DiscordPresence),
             nameof(AppSettings.OutputProfiles),
             nameof(AppSettings.ActiveOutputDeviceId),
             nameof(AppSettings.SeekStepSeconds),

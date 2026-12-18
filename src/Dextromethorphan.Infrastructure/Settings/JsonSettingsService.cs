@@ -45,6 +45,7 @@ public sealed class JsonSettingsService(AppPaths paths) : ISettingsService
             File.Move(paths.SettingsFile, backup, true);
             Current = await TryReadBackupAsync(cancellationToken) ?? new AppSettings();
             Normalize(Current);
+            Current.DiscordPresence = Current.DiscordPresence with { Enabled = false };
         }
         finally { _gate.Release(); }
         await SaveAsync(cancellationToken);
@@ -109,6 +110,8 @@ public sealed class JsonSettingsService(AppPaths paths) : ISettingsService
                 "Settings import exceeds the 4 MiB safety limit.");
         var imported = await ReadAsync(source, cancellationToken);
         Normalize(imported);
+        // An import or full restore can supply preferences but never disclosure consent.
+        imported.DiscordPresence = imported.DiscordPresence with { Enabled = false };
 
         await _gate.WaitAsync(cancellationToken);
         try
@@ -239,6 +242,7 @@ public sealed class JsonSettingsService(AppPaths paths) : ISettingsService
     internal static void Normalize(AppSettings settings)
     {
         ArgumentNullException.ThrowIfNull(settings);
+        settings.DiscordPresence = (settings.DiscordPresence ?? new()).Normalize();
         var previousSchema = settings.SchemaVersion;
         settings.SchemaVersion = AppSettings.CurrentSchemaVersion;
         settings.Theme = settings.Theme?.Trim() switch
@@ -485,6 +489,7 @@ public sealed class JsonSettingsService(AppPaths paths) : ISettingsService
                     defaults.ArtworkCacheMegabytes;
                 break;
             case SettingsResetScope.Playback:
+                target.DiscordPresence = defaults.DiscordPresence;
                 target.ResumeOnStartup = defaults.ResumeOnStartup;
                 target.ResumeTrackBookmarks = defaults.ResumeTrackBookmarks;
                 target.StopAfterCurrent = defaults.StopAfterCurrent;

@@ -2623,6 +2623,7 @@ public sealed partial class MainViewModel : ObservableObject
     private async Task InitializeShellCoreAsync()
     {
         await _settings.InitializeAsync(_lifetime.Token);
+        LoadDiscordOptions();
         SettingsWorkspace.Reload();
         ApplyWorkspaceTheme();
         LoadViewSettings();
@@ -4945,6 +4946,7 @@ public sealed partial class MainViewModel : ObservableObject
 
     public async Task ApplySettingsFromStoreAsync()
     {
+        LoadDiscordOptions();
         SettingsWorkspace.Reload();
         ApplyWorkspaceTheme();
         _volume = _settings.Current.Volume;
@@ -6230,6 +6232,7 @@ public sealed partial class MainViewModel : ObservableObject
         _queue.QueueChanged -= QueueOnChanged;
         _queueController.Shutdown();
         _isShuttingDown = true;
+        if (_discordPublisher is not null) await _discordPublisher.StopAsync();
         UpdateSpectrumRenderingDemand();
         RefreshWaveformSeekBar();
         SystemParameters.StaticPropertyChanged -= SystemParametersOnStaticPropertyChanged;
@@ -6310,6 +6313,10 @@ public sealed partial class MainViewModel : ObservableObject
                 owner._latestDiagnostics = value;
                 owner._hasPresentedDiagnostics = true;
             }
+        }
+        public void SyncListeningPresence(PlaybackSnapshot snapshot)
+        {
+            if (owner._discordOptions.Enabled) owner.RefreshDiscord(presented: snapshot);
         }
         public bool HasPreviousTrack() => owner.HasPreviousTrack();
         public bool HasNextTrack() => owner.HasNextTrack();

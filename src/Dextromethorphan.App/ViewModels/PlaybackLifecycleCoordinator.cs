@@ -14,6 +14,7 @@ internal interface IPlaybackLifecycleHost
     bool StopAfterQueue { get; }
     string StopModeText { get; }
     AudioDiagnostics? LatestDiagnostics { get; set; }
+    void SyncListeningPresence(PlaybackSnapshot snapshot) { }
     bool HasPreviousTrack();
     bool HasNextTrack();
     bool HasAutomaticQueueSuccessor();
@@ -864,6 +865,7 @@ internal sealed class PlaybackLifecycleCoordinator : IDisposable
         var mediaSnapshot = ReferenceEquals(presentedTrack, snapshot.Track)
             ? snapshot
             : snapshot with { Track = presentedTrack };
+        _host.SyncListeningPresence(mediaSnapshot);
         SyncSystemMediaOnUi(mediaSnapshot, hasPrevious, hasNext, forceTimelineSync);
     }
 

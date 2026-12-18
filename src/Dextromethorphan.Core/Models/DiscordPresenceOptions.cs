@@ -1,0 +1,28 @@
+using System.Globalization;
+
+namespace Dextromethorphan.Core.Models;
+
+/// <summary>Public metadata filters only. An application ID is public and isn't a Discord credential.</summary>
+public sealed record DiscordPresenceOptions
+{
+    public bool Enabled { get; init; }
+    public string ApplicationId { get; init; } = "";
+    public bool ShareTitle { get; init; } = true;
+    public bool ShareArtist { get; init; } = true;
+    public bool ShareAlbum { get; init; }
+    public bool ShareTime { get; init; }
+
+    public static string PublicId(string? input)
+    {
+        var text = input?.Trim();
+        return text is { Length: >= 17 and <= 20 } && text[0] != '0' &&
+               text.All(char.IsAsciiDigit) && ulong.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out _)
+            ? text : "";
+    }
+
+    public DiscordPresenceOptions Normalize()
+    {
+        var id = PublicId(ApplicationId);
+        return id == ApplicationId ? this : this with { ApplicationId = id };
+    }
+}

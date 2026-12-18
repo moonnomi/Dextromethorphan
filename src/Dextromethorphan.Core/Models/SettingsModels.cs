@@ -80,6 +80,7 @@ public sealed class AppSettings
     public Dictionary<string, string> SelectedLyricFiles { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     public Dictionary<string, long> SelectedOnlineLyrics { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     public Dictionary<string, string> SelectedLyricSources { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+    public DiscordPresenceOptions DiscordPresence { get; set; } = new();
     public bool OnlineLyricsEnabled { get; set; }
     public List<AudioOutputProfile> OutputProfiles { get; set; } = [new()];
     public string ActiveOutputDeviceId { get; set; } = "default";

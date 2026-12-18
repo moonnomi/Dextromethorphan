@@ -1,0 +1,144 @@
+using System.Buffers.Binary;
+using System.IO;
+using System.IO.Pipes;
+using System.Text;
+using System.Text.Json;
+using System.Threading.Channels;
+using Dextromethorphan.App.WindowsIntegration;
+using Dextromethorphan.Core.Models;
+
+namespace Dextromethorphan.Tests;
+
+public sealed class DiscordPresenceTests
+{
+    private const string TestId = "123456789012345678";
+    private static readonly Track Song = new() { Path = @"C:\fixture\private.flac", Title = "One", Artist = "Two", Album = "Three", ArtworkPath = @"C:\cover.jpg" };
+
+    [Fact]
+    public void SharingIsOffUntilEnabledAndGenericWhenAllFieldsAreOff()
+    {
+        var options = new AppSettings().DiscordPresence;
+        Assert.False(options.Enabled);
+        Assert.Empty(options.ApplicationId);
+        var result = PresenceActivity.Create(options with { ShareTitle = false, ShareArtist = false }, Song, default, TimeSpan.FromSeconds(60), 1, DateTimeOffset.UnixEpoch);
+        Assert.Equal(new PresenceActivity("Listening to music", null, null, null), result);
+    }
+
+    [Theory]
+    [InlineData("123456789012345678", "123456789012345678")]
+    [InlineData(" 123456789012345678 ", "123456789012345678")]
+    [InlineData("0", "")]
+    [InlineData("012345678901234567", "")]
+    [InlineData("123a456789012345678", "")]
+    [InlineData("not-a-public-application-id", "")]
+    [InlineData("99999999999999999999", "")]
+    public void OnlyPublicSnowflakesMayBePersisted(string value, string expected) =>
+        Assert.Equal(expected, DiscordPresenceOptions.PublicId(value));
+
+    [Fact]
+    public void ClockTracksSeekAndRateAndNoPathsOrUnsupportedFieldsEscape()
+    {
+        var result = PresenceActivity.Create(new() { ShareTitle = true, ShareArtist = true, ShareAlbum = true, ShareTime = true },
+            Song, TimeSpan.FromSeconds(20), TimeSpan.FromSeconds(100), 2, DateTimeOffset.FromUnixTimeSeconds(1000));
+        Assert.Equal(new PresenceActivity("One", "Two · Three", 990, 1040), result);
+        var secret = PresenceActivity.Create(new() { ShareTitle = true, ShareArtist = true, ShareAlbum = true },
+            Song with { Title = Song.Path, Artist = "file:///C:/Users/private", Album = "/home/private/music" }, default, default, 1, DateTimeOffset.UnixEpoch);
+        Assert.Equal("Listening to music", secret.Details); Assert.Null(secret.State);
+        var unicode = PresenceActivity.Create(new(), Song with { Title = new string('a',125) + "🌙" }, default, default, 1, DateTimeOffset.UnixEpoch);
+        Assert.Equal(125, unicode.Details.Length);
+        Assert.Equal("One", PresenceActivity.Create(new() {ShareArtist=false,ShareAlbum=false},Song,default,default,1,DateTimeOffset.UnixEpoch).Details);
+    }
+
+    private sealed record Write(PresenceActivity? Activity);
+    private sealed class FakeSession : IPresenceSession
+    {
+        internal readonly Channel<Write> Writes = Channel.CreateUnbounded<Write>();
+        internal readonly TaskCompletionSource Closed = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public Task Ended => Closed.Task;
+        public Task SetAsync(PresenceActivity? activity, CancellationToken ct) => Writes.Writer.WriteAsync(new(activity), ct).AsTask();
+        public ValueTask DisposeAsync() { Closed.TrySetResult(); return ValueTask.CompletedTask; }
+        public async Task<PresenceActivity?> Next(CancellationToken token) => (await Writes.Reader.ReadAsync(token)).Activity;
+    }
+
+    [Fact]
+    public async Task DisablingDuringHandshakeCannotPublishStaleActivity()
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5)); var ct = deadline.Token;
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var open = new TaskCompletionSource<IPresenceSession>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var socket = new FakeSession();
+        var pub = new DiscordPresencePublisher(_ => { }, (id, _) => { entered.TrySetResult(); return open.Task; });
+        try
+        {
+            pub.Set(TestId, new("Private title", null, null, null));
+            await entered.Task.WaitAsync(ct);
+            pub.Set(null, null);
+            open.SetResult(socket);
+            await socket.Ended.WaitAsync(ct);
+            while (socket.Writes.Reader.TryRead(out var w)) Assert.Null(w.Activity);
+        }
+        finally { await pub.StopAsync().WaitAsync(ct); }
+    }
+
+    [Fact]
+    public async Task ReconnectsAndClearsOnDisableWithoutSendingWhileIdle()
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5)); var ct = deadline.Token;
+        int tries = 0; var socket = new FakeSession();
+        var pub = new DiscordPresencePublisher(_ => { }, (id, _) =>
+            Interlocked.Increment(ref tries) == 1 ? Task.FromException<IPresenceSession>(new IOException()) : Task.FromResult<IPresenceSession>(socket),
+            TimeSpan.FromMilliseconds(15), TimeSpan.Zero);
+        try
+        {
+            Assert.Equal(0, tries);
+            var first = new PresenceActivity("First", "Artist", 10, 120);
+            pub.Set(TestId, first); Assert.Equal(first, await socket.Next(ct)); Assert.Equal(2, tries);
+            var next = first with { Details = "Next" };
+            pub.Set(TestId, next); Assert.Equal(next, await socket.Next(ct));
+            pub.Set(null, null); Assert.Null(await socket.Next(ct)); await socket.Ended.WaitAsync(ct);
+            Assert.Equal(2, tries);
+        }
+        finally { await pub.StopAsync().WaitAsync(ct); }
+    }
+
+    [Fact]
+    public async Task WindowsPipeHandshakeHeartbeatPublishAndClearMatchDiscordFrames()
+    {
+        // Unique synthetic name, never a real discord-ipc-* pipe.
+        var name = "dextro-fixture-" + Guid.NewGuid().ToString("N");
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(8)); var ct = deadline.Token;
+        await using var server = new NamedPipeServerStream(name, PipeDirection.InOut, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous);
+        var client = new NamedPipeClientStream(".",name,PipeDirection.InOut,PipeOptions.Asynchronous);
+        await Task.WhenAll(server.WaitForConnectionAsync(ct),client.ConnectAsync(ct));
+        var connect = DiscordPipeSession.HandshakeAsync(client, TestId, ct);
+        async Task<(int Op,JsonElement Json)> Read()
+        {
+            var header = new byte[8]; await server.ReadExactlyAsync(header,ct);
+            var b = new byte[BinaryPrimitives.ReadInt32LittleEndian(header.AsSpan(4))]; await server.ReadExactlyAsync(b,ct);
+            using var doc=JsonDocument.Parse(b); return (BinaryPrimitives.ReadInt32LittleEndian(header),doc.RootElement.Clone());
+        }
+        async Task Send(int opcode, object body)
+        {
+            var json=JsonSerializer.SerializeToUtf8Bytes(body); var head=new byte[8];
+            BinaryPrimitives.WriteInt32LittleEndian(head,opcode); BinaryPrimitives.WriteInt32LittleEndian(head.AsSpan(4),json.Length);
+            await server.WriteAsync(head,ct); await server.WriteAsync(json,ct);
+        }
+        var hs=await Read(); Assert.Equal(0,hs.Op); Assert.Equal(1,hs.Json.GetProperty("v").GetInt32()); Assert.Equal(TestId,hs.Json.GetProperty("client_id").GetString());
+        await Send(1,new{cmd="DISPATCH",evt="READY"}); await using var ipc=await connect;
+        await Send(3,new{probe=true}); var pong=await Read(); Assert.Equal(4,pong.Op); Assert.True(pong.Json.GetProperty("probe").GetBoolean());
+        var active=ipc.SetAsync(new("Track","Artist",10,120),ct); var set=await Read();
+        Assert.Equal(1,set.Op); Assert.Equal("SET_ACTIVITY",set.Json.GetProperty("cmd").GetString());
+        var args=set.Json.GetProperty("args"); Assert.Equal(Environment.ProcessId,args.GetProperty("pid").GetInt32());
+        var fields=args.GetProperty("activity"); Assert.Equal(2,fields.GetProperty("type").GetInt32());
+        Assert.Equal("Track",fields.GetProperty("details").GetString()); Assert.Equal("Artist",fields.GetProperty("state").GetString());
+        Assert.Equal(120L,fields.GetProperty("timestamps").GetProperty("end").GetInt64());
+        Assert.Equal(new[]{"details","state","timestamps","type"},fields.EnumerateObject().Select(p=>p.Name).Order().ToArray());
+        await Send(1,new{cmd="SET_ACTIVITY",nonce=set.Json.GetProperty("nonce").GetString()}); await active;
+        var clearing=ipc.SetAsync(null,ct); var clear=await Read();
+        Assert.Equal(JsonValueKind.Null,clear.Json.GetProperty("args").GetProperty("activity").ValueKind);
+        await Send(1,new{cmd="SET_ACTIVITY",nonce=clear.Json.GetProperty("nonce").GetString()}); await clearing;
+        var rejected=ipc.SetAsync(new("Test",null,null,null),ct);var bad=await Read();
+        await Send(1,new{cmd="SET_ACTIVITY",evt="ERROR",nonce=bad.Json.GetProperty("nonce").GetString()});
+        await Assert.ThrowsAsync<DiscordRejectedException>(()=>rejected);
+    }
+}

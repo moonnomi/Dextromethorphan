@@ -1,0 +1,94 @@
+using Dextromethorphan.App.WindowsIntegration;
+using Dextromethorphan.Core.Models;
+
+namespace Dextromethorphan.App.ViewModels;
+
+public sealed partial class MainViewModel
+{
+    private DiscordPresenceOptions _discordOptions = new();
+    private DiscordPresencePublisher? _discordPublisher;
+    private string _discordConnectionStatus = "Waiting for Discord desktop.";
+    private Track? _discordTrack;
+    private double _discordSpeed;
+    private TimeSpan _discordDuration;
+    private TimeSpan _discordPosition;
+    private DateTimeOffset _discordAnchor;
+
+    public bool DiscordPresenceEnabled { get => _discordOptions.Enabled; set => ConfigureDiscord(_discordOptions with { Enabled = value }); }
+    public string DiscordApplicationId
+    {
+        get => _discordOptions.ApplicationId;
+        set => ConfigureDiscord(_discordOptions with { ApplicationId = DiscordPresenceOptions.PublicId(value) });
+    }
+    public bool DiscordShareTitle { get => _discordOptions.ShareTitle; set => ConfigureDiscord(_discordOptions with { ShareTitle = value }); }
+    public bool DiscordShareArtist { get => _discordOptions.ShareArtist; set => ConfigureDiscord(_discordOptions with { ShareArtist = value }); }
+    public bool DiscordShareAlbum { get => _discordOptions.ShareAlbum; set => ConfigureDiscord(_discordOptions with { ShareAlbum = value }); }
+    public bool DiscordShareTime { get => _discordOptions.ShareTime; set => ConfigureDiscord(_discordOptions with { ShareTime = value }); }
+
+    public string DiscordPresenceStatus => IsSafeMode ? "Unavailable in Safe Mode. Nothing is shared."
+        : !_discordOptions.Enabled ? "Off. Nothing is shared."
+        : _discordOptions.ApplicationId.Length == 0 ? "Enter a valid numeric Application ID (17–20 digits). Nothing is shared."
+        : _discordTrack is null ? "Ready. Only shared while music is playing."
+        : _discordConnectionStatus;
+
+    private void ConfigureDiscord(DiscordPresenceOptions options)
+    {
+        if (Equals(_discordOptions, options)) return;
+        _discordOptions = options;
+        RefreshDiscord(true); // revoke the old disclosure immediately, independently of settings persistence
+        RaiseDiscordOptions();
+        PersistSettings(s => s.DiscordPresence = options, nameof(DiscordPresenceEnabled));
+    }
+
+    private void LoadDiscordOptions()
+    {
+        _discordOptions = (_settings.Current.DiscordPresence ?? new()).Normalize();
+        RefreshDiscord(true);
+        RaiseDiscordOptions();
+    }
+
+    private void RaiseDiscordOptions()
+    {
+        Raise(nameof(DiscordPresenceEnabled)); Raise(nameof(DiscordApplicationId)); Raise(nameof(DiscordShareTitle));
+        Raise(nameof(DiscordShareArtist)); Raise(nameof(DiscordShareAlbum)); Raise(nameof(DiscordShareTime));
+        Raise(nameof(DiscordPresenceStatus));
+    }
+
+    private void RefreshDiscord(bool configurationChanged = false, PlaybackSnapshot? presented = null)
+    {
+        if (IsSafeMode || _isShuttingDown || !_discordOptions.Enabled || _discordOptions.ApplicationId.Length == 0)
+        { StopDiscord(); return; }
+        var snapshot = presented ?? _audio.Snapshot;
+        if (snapshot.State != PlaybackState.Playing || snapshot.Track is null) { StopDiscord(); return; }
+        var track = CurrentTrack is { } ui && string.Equals(ui.Path, snapshot.Track.Path, StringComparison.OrdinalIgnoreCase) ? ui : snapshot.Track;
+        var now = DateTimeOffset.UtcNow;
+        var rate = double.IsFinite(snapshot.Speed) ? Math.Clamp(snapshot.Speed, .25, 4) : 1;
+        var timingUnchanged = !_discordOptions.ShareTime || (_discordSpeed.Equals(rate) && _discordDuration == snapshot.Duration &&
+            Math.Abs((snapshot.Position - _discordPosition).TotalSeconds - (now - _discordAnchor).TotalSeconds * rate) < 2);
+        if (!configurationChanged && ReferenceEquals(track, _discordTrack) && timingUnchanged) return;
+        var wasIdle = _discordTrack is null;
+        _discordTrack = track; _discordAnchor = now; _discordPosition = snapshot.Position;
+        _discordSpeed = rate; _discordDuration = snapshot.Duration;
+        if (wasIdle || configurationChanged)
+        {
+            _discordConnectionStatus = "Connecting to Discord desktop…";
+            Raise(nameof(DiscordPresenceStatus));
+        }
+        _discordPublisher ??= new DiscordPresencePublisher(text => RunOnUi(() =>
+        {
+            if (_isShuttingDown || _discordConnectionStatus == text) return;
+            _discordConnectionStatus = text;
+            Raise(nameof(DiscordPresenceStatus));
+        }));
+        _discordPublisher.Set(_discordOptions.ApplicationId, PresenceActivity.Create(_discordOptions, track,
+            snapshot.Position, snapshot.Duration, rate, now), configurationChanged);
+    }
+
+    private void StopDiscord()
+    {
+        if (_discordTrack is null) return;
+        _discordTrack = null;
+        _discordPublisher?.Set(null, null);
+        Raise(nameof(DiscordPresenceStatus));
+    }
+}

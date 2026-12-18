@@ -1,0 +1,9 @@
+# Discord Rich Presence
+
+In **Settings → Playback → Discord Rich Presence**, paste the **Application ID** of a Discord application you control, configure the fields, then enable sharing. You can create an application named Dextromethorphan in the [Discord Developer Portal](https://discord.com/developers/applications) and copy the ID from **General Information**. This is a public numeric ID, not a token or client secret. No bot, OAuth redirect, invites, or account sign-in through the player is required. A shared project-wide application ID is not bundled.
+
+The running Windows player publishes a **Listening** activity to your local Discord desktop client. Discord decides which friends or servers see it, using your activity privacy settings. The browser-only Discord client will not work. If Discord is not running, playback continues; the integration retries while a track is playing. Settings reports whether Discord accepted the activity, not whether a friend can see it.
+
+**Privacy:** disabled by default. Track title and artist are selected by default when you opt in. Album and playback time are separate options. Uncheck all four to send only “Listening to music”. No cover uploads, file paths, account tokens, audio, join links, or listening history are transmitted by this integration. Pause, stop, disable, exit, and Safe Mode clear or suppress activity. An imported settings file or restored backup never opts you in automatically.
+
+**Implementation:** local Windows named pipes, the [documented Discord RPC protocol](https://docs.discord.com/developers/topics/rpc#rpc-over-ipc) and [SET_ACTIVITY](https://docs.discord.com/developers/topics/rpc#set-activity). No external SDK or connection to an HTTP service. Timestamps use the audible track's source position and playback speed; near-identical position updates are suppressed. Privacy changes clear the previous activity first.
