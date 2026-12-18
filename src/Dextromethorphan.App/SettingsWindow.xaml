@@ -306,6 +306,10 @@
                                           IsEnabled="{Binding DiscordPresenceEnabled}" Margin="0,8,0,2"
                                           AutomationProperties.AutomationId="DiscordShareArtwork"
                                           AutomationProperties.HelpText="Sends your album and artist names to MusicBrainz to find a matching public cover. Never uploads your artwork or music."/>
+                                <CheckBox Content="Use the No cover found tile" IsChecked="{Binding DiscordShowArtworkFallback}"
+                                          IsEnabled="{Binding DiscordShareArtwork}" Margin="0,2,0,2"
+                                          AutomationProperties.AutomationId="DiscordShowArtworkFallback"
+                                          AutomationProperties.HelpText="First upload the no_cover_found artwork to your Discord application. The tile appears only if public cover sharing is on and no matching image was found."/>
                                 <TextBlock Text="Looks up album and artist names on MusicBrainz and shows matching public covers from the Cover Art Archive. Your own artwork and files are never uploaded. A cover can reveal the album even when the Album text is hidden."
                                            Foreground="{DynamicResource TextMutedBrush}" FontSize="11" TextWrapping="Wrap" Margin="0,4,0,0"/>
                                 <TextBlock Text="{Binding DiscordPresenceStatus}" Foreground="{DynamicResource AccentBrush}" TextWrapping="Wrap"

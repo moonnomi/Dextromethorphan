@@ -12,6 +12,7 @@ public sealed record DiscordPresenceOptions
     public bool ShareAlbum { get; init; }
     public bool ShareTime { get; init; }
     public bool ShareArtwork { get; init; }
+    public bool ShowArtworkFallback { get; init; }
     public bool ShareSyncedLyric { get; init; } // Separate opt-in for public catalog lookups.
 
     public static string PublicId(string? input)

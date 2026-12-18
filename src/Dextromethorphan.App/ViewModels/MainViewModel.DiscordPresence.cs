@@ -28,6 +28,7 @@ public sealed partial class MainViewModel
     public bool DiscordShareAlbum { get => _discordOptions.ShareAlbum; set => ConfigureDiscord(_discordOptions with { ShareAlbum = value }); }
     public bool DiscordShareTime { get => _discordOptions.ShareTime; set => ConfigureDiscord(_discordOptions with { ShareTime = value }); }
     public bool DiscordShareArtwork { get => _discordOptions.ShareArtwork; set => ConfigureDiscord(_discordOptions with { ShareArtwork = value }); }
+    public bool DiscordShowArtworkFallback { get => _discordOptions.ShowArtworkFallback; set => ConfigureDiscord(_discordOptions with { ShowArtworkFallback = value }); }
     public bool DiscordShareSyncedLyric { get => _discordOptions.ShareSyncedLyric; set => ConfigureDiscord(_discordOptions with { ShareSyncedLyric = value }); }
 
     public string DiscordPresenceStatus => IsSafeMode ? "Unavailable in Safe Mode. Nothing is shared."
@@ -57,6 +58,7 @@ public sealed partial class MainViewModel
         Raise(nameof(DiscordPresenceEnabled)); Raise(nameof(DiscordApplicationId)); Raise(nameof(DiscordShareTitle));
         Raise(nameof(DiscordShareArtist)); Raise(nameof(DiscordShareAlbum)); Raise(nameof(DiscordShareTime)); Raise(nameof(DiscordShareArtwork));
         Raise(nameof(DiscordShareSyncedLyric));
+        Raise(nameof(DiscordShowArtworkFallback));
         Raise(nameof(DiscordPresenceStatus));
     }
 
@@ -96,7 +98,8 @@ public sealed partial class MainViewModel
         }));
         var coverKey = _discordOptions.ShareArtwork ? PublicAlbumKey.FromTags(track.Album, track.AlbumArtist, track.Artist) : null;
         _discordPublisher.Set(_discordOptions.ApplicationId, PresenceActivity.Create(_discordOptions, track,
-            snapshot.Position, snapshot.Duration, rate, now, lyric?.Text), configurationChanged || dropOldLyric, coverKey);
+            snapshot.Position, snapshot.Duration, rate, now, lyric?.Text), configurationChanged || dropOldLyric, coverKey,
+            useFallbackTile: _discordOptions.ShareArtwork && _discordOptions.ShowArtworkFallback);
     }
 
     private void RefreshDiscordLyrics()

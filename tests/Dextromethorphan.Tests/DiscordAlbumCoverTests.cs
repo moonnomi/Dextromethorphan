@@ -51,6 +51,42 @@ public sealed class DiscordAlbumCoverTests
         Assert.Equal(FixtureUrl, (await NewLookup(client).FindAsync(key, TestContext.Current.CancellationToken))?.ImageUrl.AbsoluteUri);
     }
 
+    [Fact]
+    public async Task FallbackWaitsForAnActualMissAndNeverReplacesAMatchingCover()
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        deadline.CancelAfter(TimeSpan.FromSeconds(5));
+        var ct = deadline.Token;
+        var matches = Channel.CreateUnbounded<TaskCompletionSource<PublicAlbumCover?>>();
+        var session = new FakeDiscord();
+        var publisher = new DiscordPresencePublisher(_ => { }, (_, _) => Task.FromResult<IPresenceSession>(session), spacing: TimeSpan.Zero)
+        {
+            ResolveCoverAsync = (_, token) =>
+            {
+                var work = new TaskCompletionSource<PublicAlbumCover?>(TaskCreationOptions.RunContinuationsAsynchronously);
+                matches.Writer.TryWrite(work);
+                return work.Task.WaitAsync(token);
+            }
+        };
+        var playing = new PresenceActivity("Track", "Metadata", 1, 10);
+        var different = PublicAlbumKey.FromTags("Different", "Fixture artist", null)!;
+        try
+        {
+            publisher.Set("123456789012345678", playing, coverKey: Album, useFallbackTile: true);
+            Assert.Equal(playing, await session.Next(ct));
+            var first = await matches.Reader.ReadAsync(ct);
+            first.SetResult(null);
+            Assert.Equal(playing with { UseFallbackTile = true }, await session.Next(ct));
+            publisher.Set("123456789012345678", playing, coverKey: different, useFallbackTile: true);
+            Assert.Equal(playing, await session.Next(ct));
+            var second = await matches.Reader.ReadAsync(ct);
+            var cover = PublicAlbumCover.FromArchiveRedirect(new Uri(FixtureUrl));
+            second.SetResult(cover);
+            Assert.Equal(playing with { Cover = cover }, await session.Next(ct));
+        }
+        finally { await publisher.StopAsync(); }
+    }
+
     [Theory]
     [InlineData("https://example.test/cover.jpg")]
     [InlineData("http://archive.org/download/image.jpg")]

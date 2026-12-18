@@ -72,6 +72,8 @@ internal sealed class DiscordPipeSession : IPresenceSession
             if (activity.Start is not null && activity.End is not null) fields["timestamps"] = new { start = activity.Start, end = activity.End };
             if (activity.Cover is { } cover)
                 fields["assets"] = new { large_image = cover.ImageUrl.AbsoluteUri };
+            else if (activity.UseFallbackTile)
+                fields["assets"] = new { large_image = "no_cover_found" };
             shared = fields;
         }
         var message = JsonSerializer.SerializeToUtf8Bytes(new { cmd = "SET_ACTIVITY", args = new { pid = Environment.ProcessId, activity = shared }, nonce });

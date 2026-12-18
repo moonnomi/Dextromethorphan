@@ -11,6 +11,7 @@ internal sealed record PresenceActivity(string Details, string? State, long? Sta
 {
     public PublicAlbumCover? Cover { get; init; }
     public bool IsSyncedLyric { get; init; }
+    public bool UseFallbackTile { get; init; }
 
     public static PresenceActivity Create(DiscordPresenceOptions options, Track track, TimeSpan position, TimeSpan duration, double speed, DateTimeOffset now, string? currentLyric = null)
     {
@@ -108,6 +109,8 @@ internal sealed class DiscordPresencePublisher
     private PublicAlbumKey? _coverKey;
     private PublicAlbumCover? _cover;
     private bool _coverAttempted;
+    private bool _fallbackEnabled;
+    private bool _fallbackReady;
     private CoverWork? _coverWork;
     private PublicAlbumCoverLookup? _coverLookup;
 
@@ -125,19 +128,23 @@ internal sealed class DiscordPresencePublisher
         _worker = Task.Run(RunAsync);
     }
 
-    public void Set(string? id, PresenceActivity? activity, bool privacyChanged = false, PublicAlbumKey? coverKey = null)
+    public void Set(string? id, PresenceActivity? activity, bool privacyChanged = false,
+        PublicAlbumKey? coverKey = null, bool useFallbackTile = false)
     {
         lock (_gate)
         {
-            if (activity is null || id is null) coverKey = null;
-            if (_stopping || (!privacyChanged && _id == id && Equals(_desired, activity) && _coverKey == coverKey)) return;
+            if (activity is null || id is null) { coverKey = null; useFallbackTile = false; }
+            if (_stopping || (!privacyChanged && _id == id && Equals(_desired, activity)
+                && _coverKey == coverKey && _fallbackEnabled == useFallbackTile)) return;
             if (privacyChanged || _id != id || activity is null) ++_privacyGeneration;
-            if (privacyChanged || _id != id || _coverKey != coverKey)
+            if (privacyChanged || _id != id || _coverKey != coverKey || _fallbackEnabled != useFallbackTile)
             {
                 CancelCoverLocked();
                 _coverKey = coverKey;
                 _cover = null;
                 _coverAttempted = false;
+                _fallbackEnabled = useFallbackTile;
+                _fallbackReady = useFallbackTile && coverKey is null;
             }
             _id = id;
             _desired = activity;
@@ -179,7 +186,9 @@ internal sealed class DiscordPresencePublisher
             await _signal.WaitAsync(wait).ConfigureAwait(false);
             string? id; PresenceActivity? desired; bool stopping; int epoch; long version;
             PublicAlbumCover? cover;
-            lock (_gate) (id, desired, stopping, epoch, version, cover) = (_id, _desired, _stopping, _privacyGeneration, _version, _cover);
+            bool fallback;
+            lock (_gate) (id, desired, stopping, epoch, version, cover, fallback) =
+                (_id, _desired, _stopping, _privacyGeneration, _version, _cover, _fallbackReady);
             wait = Timeout.InfiniteTimeSpan;
             try
             {
@@ -225,16 +234,21 @@ internal sealed class DiscordPresencePublisher
                 lock (_gate) if (version != _version || _stopping) { SignalLocked(); continue; }
                 _cadence.Record(now);
                 using var write = new CancellationTokenSource(TimeSpan.FromMilliseconds(1600));
-                try { await session.SetAsync(cover is not null ? desired with { Cover = cover } : desired, write.Token).ConfigureAwait(false); }
-                catch (DiscordRejectedException) when (cover is not null)
+                var activity = cover is not null ? desired with { Cover = cover }
+                    : fallback ? desired with { UseFallbackTile = true } : desired;
+                try { await session.SetAsync(activity, write.Token).ConfigureAwait(false); }
+                catch (DiscordRejectedException) when (cover is not null || fallback)
                 {
-                    // Some clients may refuse external assets. Keep the previously working text and timing.
+                    // A missing registered asset (or refused public cover) should
+                    // never break the previously working text, lyrics and timeline.
                     lastWrite = Stopwatch.GetTimestamp();
                     lock (_gate)
                     {
-                        if (_privacyGeneration == epoch && ReferenceEquals(_cover, cover))
+                        if (_privacyGeneration == epoch && ReferenceEquals(_cover, cover) && _fallbackReady == fallback)
                         {
-                            _cover = null; ++_version;
+                            _cover = null;
+                            _fallbackReady = false;
+                            ++_version;
                             SignalLocked();
                         }
                     }
@@ -294,9 +308,11 @@ internal sealed class DiscordPresencePublisher
                 if (ReferenceEquals(_coverWork, work))
                 {
                     _coverWork = null;
-                    if (cover is not null)
+                    if (cover is not null || _fallbackEnabled)
                     {
-                        _cover = cover; ++_version;
+                        _cover = cover;
+                        _fallbackReady = cover is null;
+                        ++_version;
                         SignalLocked();
                     }
                 }
