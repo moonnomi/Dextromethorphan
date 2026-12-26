@@ -68,6 +68,30 @@ public sealed class GalleryRowLayoutTests
             GalleryRowLayout.Pack(replacements, 7)));
     }
 
+    [Theory]
+    [InlineData(24, 60)]
+    [InlineData(60, 24)]
+    [InlineData(24, 24)]
+    [InlineData(0, 24)]
+    [InlineData(24, 0)]
+    [InlineData(24, 9_000)]
+    public void SwitchingViewsShowsTheNewCardsThroughTheRowsAlreadyOnScreen(int before, int after)
+    {
+        var rows = new ObservableRangeCollection<GalleryRowViewModel>();
+        GalleryRowLayout.Apply(rows, GalleryRowLayout.Pack(Enumerable.Range(0, before).Select(Card).ToArray(), 6));
+        var realized = rows.Take(4).ToArray();
+        var resets = 0;
+        rows.CollectionChanged += (_, e) => resets += e.Action == System.Collections.Specialized.NotifyCollectionChangedAction.Reset ? 1 : 0;
+        var next = GalleryRowLayout.Pack(Enumerable.Range(1_000, after).Select(Card).ToArray(), 6);
+
+        GalleryRowLayout.Apply(rows, next);
+
+        Assert.True(GalleryRowLayout.IsEquivalent(rows, next));
+        var large = Math.Abs(before - after) > 3_072 || before == 0 || after == 0;
+        Assert.Equal(large ? 1 : 0, resets);
+        if (!large) Assert.Equal(realized, rows.Take(4));
+    }
+
     private static LibraryCardViewModel Card(int index) => new()
     {
         Kind = "Album",

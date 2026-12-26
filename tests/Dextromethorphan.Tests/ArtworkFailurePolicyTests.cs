@@ -183,6 +183,29 @@ public sealed class ArtworkFailurePolicyTests : IDisposable
         Assert.Equal(ArtworkFailureKind.None, service.GetFailure(retained, 256).Kind);
     }
 
+    [Fact]
+    public async Task ACoverInMemoryIsAvailableAtOnceUntilItIsInvalidatedOrCleared()
+    {
+        var token = TestContext.Current.CancellationToken;
+        using var service = CreateService();
+        Directory.CreateDirectory(_root);
+        var cover = Path.Combine(_root, "peek.png");
+        await File.WriteAllBytesAsync(cover, Convert.FromBase64String(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="), token);
+        Assert.Null(service.PeekMemory(cover, 192));
+        var loaded = await service.GetAsync(cover, 192, ArtworkRequestPriority.Visible, token);
+        Assert.NotNull(loaded);
+        Assert.Same(loaded, service.PeekMemory(cover, 192));
+        Assert.Null(service.PeekMemory(cover, 640)); // another size is another bitmap
+        service.InvalidatePath(cover);
+        Assert.Null(service.PeekMemory(cover, 192));
+        Assert.NotNull(await service.GetAsync(cover, 192, ArtworkRequestPriority.Visible, token));
+        Assert.NotNull(service.PeekMemory(cover, 192));
+        service.TrimMemoryCache(0);
+        Assert.Null(service.PeekMemory(cover, 192));
+        Assert.Null(service.PeekMemory("\0", 192));
+    }
+
     private ArtworkImageService CreateService()
     {
         var diagnostics = new DeveloperDiagnostics();

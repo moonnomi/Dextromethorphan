@@ -531,7 +531,7 @@
                 <Border x:Name="DropCue" Width="3" Height="14" Margin="0,0,5,0" CornerRadius="1.5"
                         HorizontalAlignment="Right" VerticalAlignment="Center"
                         Background="{DynamicResource MaterialAccentBrush}" IsHitTestVisible="False" Visibility="Hidden"/>
-                <Grid Margin="4,0"><Grid.ColumnDefinitions><ColumnDefinition Width="34"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                <Grid x:Name="RowInk" Margin="4,0"><Grid.ColumnDefinitions><ColumnDefinition Width="34"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
                     <TextBlock x:Name="Glyph" Text="{TemplateBinding Tag}" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="16"
                                Foreground="{TemplateBinding Foreground}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
                     <ContentPresenter x:Name="RailLabel" Grid.Column="1" Margin="5,0,6,0" VerticalAlignment="Center" RecognizesAccessKey="True"/>
@@ -572,7 +572,6 @@
                     <Setter TargetName="DropCue" Property="Visibility" Value="Hidden"/>
                     <Setter TargetName="Indicator" Property="Visibility" Value="Hidden"/>
                     <Setter TargetName="ActiveTick" Property="Visibility" Value="Hidden"/>
-                    <Setter Property="Foreground" Value="{DynamicResource TextBrush}"/>
                 </Trigger>
                 <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="{StaticResource StateDisabledOpacity}"/></Trigger>
             </ControlTemplate.Triggers>

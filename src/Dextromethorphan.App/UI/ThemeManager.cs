@@ -772,7 +772,8 @@ public static class ThemeManager
             ["SurfaceHoverBrush"] = palette.SurfaceHover,
             ["BorderBrush"] = palette.Border,
             // A continuous neutral edge, including on the dark return of the search field.
-            ["SearchOutlineBrush"] = EnsureContrast(palette.Border, palette.SurfaceRaised, 3).Adjusted,
+            ["SearchOutlineBrush"] = EnsureContrast(EnsureContrast(palette.Border, palette.SurfaceRaised, 3).Adjusted,
+                GlassMaterials.FieldLipColor(palette), 3).Adjusted,
             ["TextBrush"] = palette.Text,
             ["TextMutedBrush"] = palette.TextMuted,
             ["ScrollThumbBrush"] = EnsureContrast(palette.TextMuted, palette.SurfaceRaised, 3).Adjusted,

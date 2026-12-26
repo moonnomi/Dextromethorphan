@@ -26,6 +26,23 @@ internal static class GalleryRowLayout
     }
 
     /// <summary>
+    /// Shows <paramref name="replacement"/> through the existing row objects. Only the difference in
+    /// length changes the collection, so realized containers survive. A very large difference is
+    /// cheaper as a single reset than as thousands of notifications.
+    /// </summary>
+    internal static void Apply(ObservableRangeCollection<GalleryRowViewModel> existing, IReadOnlyList<GalleryRowViewModel> replacement)
+    {
+        if (existing.Count == 0 || replacement.Count == 0 || Math.Abs(existing.Count - replacement.Count) > 512)
+        {
+            existing.ReplaceRange(replacement);
+            return;
+        }
+        while (existing.Count > replacement.Count) existing.RemoveAt(existing.Count - 1);
+        for (var index = 0; index < existing.Count; index++) existing[index].Refill(replacement[index]);
+        while (existing.Count < replacement.Count) existing.Add(replacement[existing.Count]);
+    }
+
+    /// <summary>
     /// Determines whether a repack describes the exact same card references.
     /// Avoiding a redundant Reset notification is important: WPF can briefly
     /// discard every virtualized row when a hidden gallery is reset and shown

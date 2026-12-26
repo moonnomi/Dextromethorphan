@@ -19,6 +19,8 @@ public sealed class ArtworkImageService : IDisposable
     private readonly object _cacheGate = new();
     private readonly Dictionary<string, CacheEntry> _cache = new(StringComparer.OrdinalIgnoreCase);
     private readonly LinkedList<string> _lru = [];
+    // Latest cached bitmap per path and size, for showing it without touching the disk first.
+    private readonly Dictionary<string, string> _cachedAliases = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, long> _invalidatedPaths = new(StringComparer.OrdinalIgnoreCase);
     // Only failed requests need history. Successful artwork already has its own
     // bounded bitmap cache; don't retain a second path index for every cover browsed.
@@ -72,6 +74,20 @@ public sealed class ArtworkImageService : IDisposable
             ct => Task.FromResult(Resolve(fullPath, requestAlias, version, requestedSize, size, ct)),
             cancellationToken).ConfigureAwait(false);
         lock (_cacheGate) return GetVersion(fullPath) == version ? result : null;
+    }
+
+    /// <summary>
+    /// A cover already in memory, without a disk probe or a trip through the scheduler. The caller
+    /// still issues the normal request, which replaces it if the file has changed since.
+    /// </summary>
+    internal BitmapSource? PeekMemory(string path, int decodePixelWidth)
+    {
+        var size = ArtworkThumbnailVariant.ForRequestedWidth(Math.Clamp(decodePixelWidth, 32, 1200)).PixelWidth;
+        string alias;
+        try { alias = $"{Path.GetFullPath(path)}|{size}"; }
+        catch (Exception e) when (e is ArgumentException or NotSupportedException or PathTooLongException) { return null; }
+        lock (_cacheGate)
+            return _cachedAliases.TryGetValue(alias, out var key) && TryGet(key, out var bitmap) ? bitmap : null;
     }
 
     private BitmapSource? Resolve(
@@ -177,7 +193,7 @@ public sealed class ArtworkImageService : IDisposable
             lock (_cacheGate)
             {
                 if (GetVersion(path) != version) return null;
-                Add(key, image);
+                Add(alias, key, image);
                 RemoveFailure(alias);
             }
             return image;
@@ -238,6 +254,7 @@ public sealed class ArtworkImageService : IDisposable
         lock (_cacheGate)
         {
             _cache.Clear();
+            _cachedAliases.Clear();
             _lru.Clear();
             _cacheBytes = 0;
             _cacheGeneration++;
@@ -262,7 +279,7 @@ public sealed class ArtworkImageService : IDisposable
             {
                 _lru.RemoveLast();
                 if (!_cache.Remove(last.Value, out var removed)) continue;
-                _cacheBytes -= removed.Bytes;
+                Forget(removed);
             }
         }
         if (_diagnostics.Enabled)
@@ -287,7 +304,7 @@ public sealed class ArtworkImageService : IDisposable
             {
                 if (!_cache.Remove(key, out var removed)) continue;
                 _lru.Remove(removed.Node);
-                _cacheBytes -= removed.Bytes;
+                Forget(removed);
             }
             foreach (var alias in _failures.Keys.Where(key => key.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)).ToArray())
                 RemoveFailure(alias);
@@ -320,7 +337,15 @@ public sealed class ArtworkImageService : IDisposable
         }
     }
 
-    private void Add(string key, BitmapSource value)
+    private void Forget(CacheEntry entry)
+    {
+        _cacheBytes -= entry.Bytes;
+        if (_cachedAliases.TryGetValue(entry.Alias, out var key)
+            && string.Equals(key, entry.Node.Value, StringComparison.OrdinalIgnoreCase))
+            _cachedAliases.Remove(entry.Alias);
+    }
+
+    private void Add(string alias, string key, BitmapSource value)
     {
         var bytes = Math.Max(1L, value.PixelWidth) * Math.Max(1L, value.PixelHeight) * 4;
         lock (_cacheGate)
@@ -331,13 +356,14 @@ public sealed class ArtworkImageService : IDisposable
                 _lru.Remove(existing.Node);
             }
             var node = _lru.AddFirst(key);
-            _cache[key] = new CacheEntry(value, bytes, node);
+            _cache[key] = new CacheEntry(alias, value, bytes, node);
+            _cachedAliases[alias] = key;
             _cacheBytes += bytes;
             while (_cacheBytes > DefaultBudgetBytes && _lru.Last is { } last)
             {
                 _lru.RemoveLast();
                 if (!_cache.Remove(last.Value, out var removed)) continue;
-                _cacheBytes -= removed.Bytes;
+                Forget(removed);
                 if (_diagnostics.Verbose)
                     _diagnostics.Mark("artwork", "thumbnail.evicted", new Dictionary<string, object?> { ["cacheBytes"] = _cacheBytes });
             }
@@ -380,7 +406,7 @@ public sealed class ArtworkImageService : IDisposable
         ["extension"] = Path.GetExtension(path)
     };
 
-    private sealed record CacheEntry(BitmapSource Value, long Bytes, LinkedListNode<string> Node);
+    private sealed record CacheEntry(string Alias, BitmapSource Value, long Bytes, LinkedListNode<string> Node);
     private readonly record struct RequestVersion(long Cache, long Path);
     private sealed record ArtworkFailureEntry(
         string SourceKey,
@@ -582,7 +608,13 @@ public static class AsyncArtwork
         public void Restart()
         {
             ResetRequest();
-            if (!image.IsLoaded || !image.IsVisible || string.IsNullOrWhiteSpace(GetPath(image))) return;
+            if (!image.IsLoaded || !image.IsVisible || GetPath(image) is not { } path || string.IsNullOrWhiteSpace(path)) return;
+            // A cover still in memory belongs in this very frame. The request below only confirms it.
+            if (ArtworkImageService.Current?.PeekMemory(path, GetDecodePixelWidth(image)) is { } ready)
+            {
+                SetSource(ready);
+                image.Opacity = 1;
+            }
             if (GetPriority(image) == ArtworkRequestPriority.Immediate)
             {
                 _pendingStart?.Abort();
@@ -650,9 +682,10 @@ public static class AsyncArtwork
                             () =>
                             {
                                 if (version != _version || !image.IsLoaded || !image.IsVisible) return;
-                                SetSource(bitmap);
+                                var alreadyShown = ReferenceEquals(image.Source, bitmap);
+                                if (!alreadyShown) SetSource(bitmap);
                                 SetVisualState(ArtworkLoadState.Loaded);
-                                Reveal();
+                                if (!alreadyShown) Reveal();
                                 image.RaiseEvent(new RoutedEventArgs(ArtworkLoadedEvent, image));
                             },
                             cancellationToken);
@@ -684,6 +717,7 @@ public static class AsyncArtwork
                         () =>
                         {
                             if (version != _version || !image.IsLoaded || !image.IsVisible) return;
+                            if (_hasSource) { ClearSource(); image.Opacity = 0; } // the file behind it is gone
                             SetVisualState(state, failure.Reason);
                         },
                         cancellationToken);

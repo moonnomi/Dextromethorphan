@@ -141,14 +141,15 @@ public sealed class LibraryRailDragTests
         Assert.True(LibraryRailDrag.GetSelectionSuppressed(rail.Tabs[0]));
         Assert.True(LibraryRailDrag.GetSelectionSuppressed(rail.Tabs[2]));
 
-        // Advance the retained transform like a clock tick at 26% of the first flight.
-        // A quick press on a different row must not restore the first flight's destination.
-        var point = LibraryRailDrag.Controller.TravelFrame(.26, initialY, rail.Center(2).Y - 19, 1, true);
-        rail.PlatePosition.Y = point.Y;
+        // A few real frames into the first flight, a quick press on a different row
+        // must not restore the first flight's destination.
+        for (var i = 0; i < 4; i++) rail.Drag.Advance(1 / 60d);
+        var inFlight = rail.PlatePosition.Y;
+        Assert.InRange(inFlight, initialY + 1, rail.RowTop(2) - 1);
         rail.Drag.Press(rail.Center(1));
         rail.SelectNative(1);
         Assert.Equal(["Genres", "Artists"], rail.Calls);
-        Assert.Equal(point.Y, rail.PlatePosition.Y, precision: 6);
+        Assert.Equal(inFlight, rail.PlatePosition.Y, precision: 6);
         Assert.True(rail.Tabs[1].IsChecked);
         Assert.False(LibraryRailDrag.GetSelectionSuppressed(rail.Tabs[2]));
 
@@ -170,22 +171,65 @@ public sealed class LibraryRailDragTests
     });
 
     [Theory]
-    [InlineData(38, 76)]
-    [InlineData(390, 38)]
-    public void ClickTravelMovesImmediatelyWithoutOvershootAndFinishesUndeformed(double from, double to)
+    [InlineData(1)]
+    [InlineData(3)]
+    public Task ATapBouncesPastTheRowThenSettlesAndStopsWorking(int row) => OnSta(() =>
     {
-        Assert.Equal((from, 1d), LibraryRailDrag.Controller.TravelFrame(0, from, to, 1, true));
-        Assert.Equal((to, 1d), LibraryRailDrag.Controller.TravelFrame(1, from, to, 1, true));
-        var last = from;
-        for (var i = 1; i < 100; i++)
+        using var rail = new Rail(allowFlight: true);
+        rail.SelectNative(row);
+        Assert.True(rail.Drag.IsAwake);
+        double furthest = 0, tallest = 0, widest = 0, squashed = 1;
+        var frames = 0;
+        while (rail.Drag.IsAwake && frames++ < 120)
         {
-            var frame = LibraryRailDrag.Controller.TravelFrame(i / 100d, from, to, 1, true);
-            Assert.InRange(frame.Y, Math.Min(from, to), Math.Max(from, to));
-            Assert.True((to - from) * (frame.Y - last) > 0);
-            Assert.InRange(frame.Stretch, 1, 1.13);
-            if (i == 25) Assert.True(frame.Stretch > 1.03);
-            last = frame.Y;
+            rail.Drag.Advance(1 / 60d);
+            if (!rail.Drag.IsAwake) break;
+            furthest = Math.Max(furthest, rail.PlatePosition.Y);
+            tallest = Math.Max(tallest, rail.PlateScale.ScaleY);
+            squashed = Math.Min(squashed, rail.PlateScale.ScaleY);
+            widest = Math.Max(widest, rail.PlateScale.ScaleX);
         }
+        Assert.InRange(frames, 15, 75); // lively, and over in roughly a second at most
+        Assert.InRange(furthest - rail.RowTop(row), 2, 9);
+        Assert.True(tallest > 1.06);
+        Assert.True(squashed < .995);
+        Assert.InRange(widest, 1, 1.056); // the rail leaves only 5 DIPs of air on each side
+        Assert.False(rail.Drag.IsAwake); // no per-frame callback once the native row takes over
+        Assert.Equal(Visibility.Collapsed, rail.Lens.Visibility);
+        Assert.DoesNotContain(rail.Tabs, LibraryRailDrag.GetSelectionSuppressed);
+    });
+
+    [Fact]
+    public Task AHeldLensFollowsThePointerYieldsAtTheEndsAndSleepsWhenStill() => OnSta(() =>
+    {
+        using var rail = new Rail(allowFlight: true);
+        rail.Drag.Press(rail.Center(0));
+        Assert.True(rail.Drag.Move(rail.Center(1), true, () => true));
+        rail.Drag.Advance(1 / 60d);
+        Assert.Equal(rail.RowTop(1), rail.PlatePosition.Y, precision: 3);
+
+        Assert.True(rail.Drag.Move(rail.Center(0) - new Vector(0, 200), true));
+        for (var i = 0; i < 120 && rail.Drag.IsAwake; i++) rail.Drag.Advance(1 / 60d);
+        Assert.InRange(rail.PlatePosition.Y, -7.001, -1);
+        Assert.False(rail.Drag.IsAwake);
+        Assert.True(rail.Drag.IsDragging);
+        rail.Drag.Cancel();
+        Assert.Equal(Visibility.Collapsed, rail.Lens.Visibility);
+    });
+
+    [Fact]
+    public void RetargetingAFlightKeepsItsMomentum()
+    {
+        var flight = new RailFlight();
+        flight.Place(0);
+        flight.Aim(200);
+        for (var i = 0; i < 5; i++) flight.Fly(200, 1 / 60d);
+        var (y, velocity) = (flight.Y, flight.Velocity);
+        Assert.True(velocity > 0);
+        flight.Aim(0);
+        flight.Fly(0, 1 / 240d);
+        Assert.True(flight.Y > y); // still carried downwards before it turns back
+        Assert.InRange(flight.Velocity, 0, velocity);
     }
 
     private sealed class Rail : IDisposable
@@ -199,6 +243,8 @@ public sealed class LibraryRailDragTests
         public LibraryRailDrag.Controller Drag => _controlledMotion ?? LibraryRailDrag.GetController(_panel)!;
         public Panel Panel => _panel;
         public TranslateTransform PlatePosition => (TranslateTransform)((TransformGroup)Lens.RenderTransform).Children[1];
+        public ScaleTransform PlateScale => (ScaleTransform)((TransformGroup)Lens.RenderTransform).Children[0];
+        public double RowTop(int index) => Tabs[index].TranslatePoint(new Point(), _panel).Y;
         public void SelectNative(int index)
         {
             var peer = UIElementAutomationPeer.CreatePeerForElement(Tabs[index]);

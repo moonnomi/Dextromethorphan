@@ -3,7 +3,6 @@ using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Media;
-using System.Windows.Media.Animation;
 
 namespace Dextromethorphan.App.UI;
 
@@ -90,8 +89,13 @@ public static class LibraryRailDrag
         private Rect _origin;
         private bool _takingCapture;
         private bool _dragging;
-        private int _snapVersion;
-        private AnimationClock? _snapClock;
+        private readonly RailFlight _flight = new();
+        private RadioButton? _pressedRow;
+        private double _heldY;
+        private double _destinationY;
+        private bool _flying;
+        private bool _awake;
+        private TimeSpan _lastFrame;
 
         internal Controller(Panel rail, FrameworkElement lens, Func<bool>? motionPolicy = null)
         {
@@ -120,6 +124,7 @@ public static class LibraryRailDrag
         }
 
         internal bool IsDragging => _dragging;
+        internal bool IsAwake => _awake;
 
         // The bound CurrentView (or RadioButton's native click) is the only source of truth.
         // A checked event observes that transition without adding input handlers that
@@ -130,14 +135,14 @@ public static class LibraryRailDrag
                 return;
             var previous = _selected;
             _selected = tab;
-            if (ReferenceEquals(previous, tab) || (_snapClock is not null && ReferenceEquals(_suppressedDestination, tab)))
+            if (ReferenceEquals(previous, tab) || (_flying && ReferenceEquals(_suppressedDestination, tab)))
                 return;
 
             // First selection, reduced motion, or navigation to an off-screen row:
             // reveal the real checked indicator directly, never fly in from nowhere.
             if (previous is null || !_canFloat() || !HasVisibleBounds(previous) || !HasVisibleBounds(tab)
                 || !VisibleRailBounds().IntersectsWith(BoundsOf(tab))
-                || (_snapClock is null && !VisibleRailBounds().IntersectsWith(BoundsOf(previous))))
+                || (!_flying && !VisibleRailBounds().IntersectsWith(BoundsOf(previous))))
             {
                 RestoreLens();
                 return;
@@ -150,7 +155,7 @@ public static class LibraryRailDrag
                 _origin = BoundsOf(previous);
                 ShowLens(previous);
             }
-            SnapTo(tab, fromSelection: true);
+            SnapTo(tab);
         }
 
         private void OnMouseDown(object sender, MouseButtonEventArgs e)
@@ -160,7 +165,9 @@ public static class LibraryRailDrag
                 Cancel();
                 return;
             }
-            if (!e.Handled && e.ClickCount == 1 && Keyboard.Modifiers == ModifierKeys.None)
+            if (e.Handled) return;
+            PressRow(HitTarget(e.GetPosition(_rail), command: null));
+            if (e.ClickCount == 1 && Keyboard.Modifiers == ModifierKeys.None)
                 Press(e.GetPosition(_rail));
         }
 
@@ -172,12 +179,14 @@ public static class LibraryRailDrag
 
         private void OnMouseUp(object sender, MouseButtonEventArgs e)
         {
+            PressRow(null);
             if (e.ChangedButton == MouseButton.Left && _source is not null && Release(e.GetPosition(_rail)))
                 e.Handled = true;
         }
 
         private void OnLostCapture(object sender, MouseEventArgs e)
         {
+            if (!_takingCapture) PressRow(null);
             if (_takingCapture || _source is null) return;
             if (_dragging && Mouse.Captured != _rail || !_dragging && e.OriginalSource == _source && Mouse.Captured != _source)
                 Cancel();
@@ -281,9 +290,10 @@ public static class LibraryRailDrag
                 if (_canFloat())
                 {
                     // Catch the glass where it is if a drag interrupts a tap mid-flight.
-                    _dragOriginY = _snapClock is null ? _origin.Top : _position.Y;
+                    _dragOriginY = _flying ? _position.Y : _origin.Top;
                     RestoreLens();
                     ShowLens(source);
+                    _flight.Place(_dragOriginY);
                     _position.Y = _dragOriginY;
                 }
             }
@@ -295,11 +305,11 @@ public static class LibraryRailDrag
                 if (!_canFloat()) RestoreLens();
                 else
                 {
-                    var top = Math.Clamp(_dragOriginY + point.Y - _press.Y, 0, Math.Max(0, _rail.ActualHeight - _origin.Height));
-                    var speedHint = Math.Min(1, Math.Abs(top - _position.Y) / 18);
-                    _position.Y = top;
-                    _stretch.ScaleY = 1.025 + .055 * speedHint;
-                    GetDragOptics(_lens)?.RefreshBackdropPosition();
+                    // Past either end the rail gives a little and pulls back, instead of stopping dead.
+                    var wanted = _dragOriginY + point.Y - _press.Y;
+                    var top = Math.Clamp(wanted, 0, Math.Max(0, _rail.ActualHeight - _origin.Height));
+                    _heldY = top + 7 * Math.Tanh((wanted - top) / 40);
+                    Wake();
                 }
             }
             return true;
@@ -360,79 +370,118 @@ public static class LibraryRailDrag
             _lens.Width = _origin.Width;
             _lens.Height = _origin.Height;
             _position.X = _origin.Left;
-            _position.Y = _origin.Top;
-            _stretch.ScaleY = 1;
+            _position.Y = _heldY = _origin.Top;
+            _flight.Place(_origin.Top);
+            _stretch.ScaleX = _stretch.ScaleY = 1;
             _lens.Visibility = Visibility.Visible;
         }
 
-        private void SnapTo(RadioButton tab, bool fromSelection = false)
+        private void SnapTo(RadioButton tab)
         {
             if (_suppressedSource is null || !_canFloat() || !HasVisibleBounds(tab))
             {
                 RestoreLens();
                 return;
             }
-
-            var version = ++_snapVersion;
-            _snapClock?.Controller?.Remove();
             if (!ReferenceEquals(_suppressedDestination, _suppressedSource))
                 _suppressedDestination?.ClearValue(SelectionSuppressedPropertyKey);
             _suppressedDestination = tab;
             tab.SetValue(SelectionSuppressedPropertyKey, true);
-            var destination = BoundsOf(tab).Top;
-            var fromY = _position.Y;
-            var fromStretch = _stretch.ScaleY;
-            // Two independent compositor animations can move the plate one frame
-            // ahead of its sampled crop. Drive both from one short native clock, and
-            // update the crop in the same callback as its geometry. No idle frame loop.
-            var distance = Math.Abs(destination - fromY);
-            var duration = fromSelection ? Math.Clamp(158 + distance * .19, 158, 224) : 155;
-            var timeline = new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(duration))
-            {
-                FillBehavior = FillBehavior.Stop
-            };
-            var clock = (AnimationClock)timeline.CreateClock(hasControllableRoot: true);
-            _snapClock = clock;
-            clock.CurrentTimeInvalidated += (_, _) =>
-            {
-                if (_snapVersion != version || clock.CurrentProgress is null) return;
-                if (!_canFloat()) { RestoreLens(); return; }
-                var frame = TravelFrame(clock.CurrentProgress.Value, fromY, destination, fromStretch, fromSelection);
-                _position.Y = frame.Y;
-                _stretch.ScaleY = frame.Stretch;
-                GetDragOptics(_lens)?.RefreshBackdropPosition();
-            };
-            clock.Completed += (_, _) =>
-            {
-                if (_snapVersion == version) RestoreLens();
-            };
-            clock.Controller!.Begin();
+            _destinationY = BoundsOf(tab).Top;
+            _flight.Aim(_destinationY);
+            _flying = true;
+            if (GlyphOf(tab) is { } glyph) PressSpring.Pop(glyph, 1, from: .72, milliseconds: 620);
+            Wake();
         }
 
-        // Input feedback starts on the first tick; the small, single stretch relaxes
-        // at the exact destination. No bounce, overshoot or animations on the controls.
-        internal static (double Y, double Stretch) TravelFrame(double progress, double from, double to,
-            double initialStretch, bool fromSelection)
+        // One callback moves the plate, its stretch and its sampled crop together; separate
+        // compositor animations can show the plate a frame ahead of what it refracts.
+        // Subscribed only in flight or while a held lens is still reacting.
+        private void OnRendering(object? sender, EventArgs e)
         {
-            var p = Math.Clamp(progress, 0, 1);
-            var remaining = Math.Pow(1 - p, 3);
-            var fleetingStretch = fromSelection ? Math.Min(.075, Math.Abs(to - from) / 1200)
-                                                       * 16 * p * Math.Pow(1 - p, 3) : 0;
-            return (to + (from - to) * remaining, 1 + (initialStretch - 1) * remaining + fleetingStretch);
+            var now = ((RenderingEventArgs)e).RenderingTime;
+            if (now == _lastFrame) return;
+            var seconds = _lastFrame == TimeSpan.Zero ? 1 / 60d : (now - _lastFrame).TotalSeconds;
+            _lastFrame = now;
+            Advance(seconds);
+        }
+
+        internal void Advance(double seconds)
+        {
+            if (_suppressedSource is null || !_canFloat()) { RestoreLens(); return; }
+            if (!_flying)
+            {
+                if (!_flight.Hold(_heldY, seconds)) Sleep();
+                ShowFrame();
+                return;
+            }
+            if (_flight.Fly(_destinationY, seconds)) ShowFrame();
+            else RestoreLens(); // hand over to the real, checked row beneath
+        }
+
+        private void ShowFrame()
+        {
+            _position.Y = _flight.Y;
+            _stretch.ScaleX = _flight.ScaleX;
+            _stretch.ScaleY = _flight.ScaleY;
+            if (GetDragOptics(_lens) is not { } optics) return;
+            optics.Magnification = Math.Clamp(_flight.Lift, 0, 1.2) * .10;
+            optics.RefreshBackdropPosition();
+        }
+
+        private void Wake()
+        {
+            if (_awake) return;
+            _awake = true;
+            _lastFrame = TimeSpan.Zero;
+            CompositionTarget.Rendering += OnRendering;
+        }
+
+        private void Sleep()
+        {
+            if (!_awake) return;
+            _awake = false;
+            CompositionTarget.Rendering -= OnRendering;
         }
 
         internal void RestoreLens()
         {
+            Sleep();
+            _flying = false;
             if (_suppressedSource is null && _suppressedDestination is null) return;
-            _snapVersion++;
             _lens.Visibility = Visibility.Collapsed;
             _rail.ClearValue(IsLensInFlightPropertyKey);
-            _snapClock?.Controller?.Remove();
-            _snapClock = null;
             _suppressedSource?.ClearValue(SelectionSuppressedPropertyKey);
             _suppressedDestination?.ClearValue(SelectionSuppressedPropertyKey);
             _suppressedSource = null;
             _suppressedDestination = null;
+        }
+
+        // Rows react through a transform inside their template. The row itself keeps its layout
+        // and hit bounds, and the live lens sees the reaction because it samples the real ink.
+        private static ScaleTransform? InkOf(RadioButton tab) => TransformOf(tab, "RowInk");
+        private static ScaleTransform? GlyphOf(RadioButton tab) => TransformOf(tab, "Glyph");
+        private static ScaleTransform? TransformOf(RadioButton tab, string part)
+        {
+            if (tab.Template?.FindName(part, tab) is not FrameworkElement element) return null;
+            if (element.RenderTransform is ScaleTransform { IsFrozen: false } existing) return existing;
+            var scale = new ScaleTransform(1, 1);
+            element.RenderTransformOrigin = part == "Glyph" ? new Point(.5, .5) : new Point(.12, .5);
+            element.RenderTransform = scale;
+            return scale;
+        }
+
+        private void PressRow(RadioButton? tab)
+        {
+            if (_pressedRow is { } old && InkOf(old) is { } released)
+            {
+                if (_canFloat()) PressSpring.Pop(released, 1);
+                else PressSpring.Stop(released);
+            }
+            _pressedRow = null;
+            if (tab is null || !_canFloat() || InkOf(tab) is not { } ink) return;
+            _pressedRow = tab;
+            PressSpring.Squeeze(ink, .93);
         }
 
         private void SetCandidate(RadioButton? target)

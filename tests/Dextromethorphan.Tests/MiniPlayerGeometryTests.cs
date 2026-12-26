@@ -117,7 +117,7 @@ public sealed class MiniPlayerGeometryTests
         foreach (var (from, to) in new[] { (held, mini), (held, dock), (dock, mini), (mini, dock) })
         {
             Assert.Equal(from, MiniPlayerGeometry.Settle(from, to, 0, stage));
-            foreach (var t in new[] { .035, .15, .32, .53, .68 })
+            foreach (var t in new[] { .035, .1, .2, .3, .4 }) // the approach, before the rebound
             {
                 var coast = MiniPlayerGeometry.Settle(from, to, t, stage);
                 var manuallyHeld = Held(coast.Mix);
@@ -193,24 +193,41 @@ public sealed class MiniPlayerGeometryTests
         var stage = new Size(980, 700);
         var dock = new TransportPose(MiniPlayerGeometry.Dock(stage), 0);
         var mini = new TransportPose(MiniPlayerGeometry.DefaultSquare(stage), 1);
-        Assert.InRange(MiniPlayerGeometry.Settle(dock, mini, .5, stage).Mix, .4, .72);
+        Assert.InRange(MiniPlayerGeometry.Settle(dock, mini, .17, stage).Mix, .35, .65); // ~125 ms of 730
         const double dt = .0001;
         Assert.InRange(MiniPlayerGeometry.Settle(dock, mini, dt, stage, 1.4).Mix / dt, 1.39, 1.41);
-        Assert.InRange(MiniPlayerGeometry.Settle(dock, mini, dt, stage).Mix / dt, 0, .001);
+        Assert.InRange(MiniPlayerGeometry.Settle(dock, mini, dt, stage).Mix / dt, 0, .01);
         Assert.Equal(mini, MiniPlayerGeometry.Settle(dock, mini, 1, stage, 1.4));
     }
 
     [Fact]
-    public void DockFeedbackIsThePlayerNotAnOverlayAndTheExplicitButtonStaysAccessible()
+    public void AThrownSquareCarriesPastItsSpotAndACarefulDropDoesNotCoast()
+    {
+        var stage = new Size(1200, 730);
+        var from = new TransportPose(MiniPlayerGeometry.SquareAt(stage, new(300, 200)), 1);
+        var to = new TransportPose(MiniPlayerGeometry.SquareAt(stage, new(700, 200)), 1);
+        var path = Enumerable.Range(0, 101).Select(i => MiniPlayerGeometry.Settle(from, to, i / 100d, stage, 4).Frame).ToArray();
+        Assert.InRange(path.Max(f => f.X), to.Frame.X + 4, to.Frame.X + 18);
+        Assert.All(path, f => Assert.Equal(from.Frame.Size, f.Size));
+        Assert.Equal(to.Frame, path[^1]);
+        Assert.Equal(default, MiniPlayerGeometry.Coast(new(.1, .1)));
+        var flick = MiniPlayerGeometry.Coast(new(1.2, 0));
+        Assert.True(flick.X > 100 && flick.Y == 0);
+        Assert.InRange(MiniPlayerGeometry.Coast(new(-40, 40)).Length, 300, 321);
+    }
+
+    [Fact]
+    public void DockFeedbackIsThePlayerNotAnOverlayAndTheGripAloneOpensAndDocksIt()
     {
         var doc = AccessibilityXamlContractTests.Load("src/Dextromethorphan.App/MainWindow.xaml");
         XNamespace x = "http://schemas.microsoft.com/winfx/2006/xaml";
         var stage = Assert.Single(doc.Descendants(), n => (string?)n.Attribute(x + "Name") == "TransportStage");
         var visualChildren = stage.Elements().Where(e => !e.Name.LocalName.Contains('.'));
         Assert.Equal("FloatingTransport", (string?)Assert.Single(visualChildren).Attribute(x + "Name"));
-        var button = Assert.Single(stage.Descendants(), n => (string?)n.Attribute(x + "Name") == "MiniDockButton");
-        Assert.Equal("Dock mini-player", (string?)button.Attribute("AutomationProperties.Name"));
-        Assert.Equal("Dock to playback bar", (string?)button.Attribute("ToolTip"));
+        var button = Assert.Single(stage.Descendants(), n => (string?)n.Attribute(x + "Name") == "TransportGrip");
+        Assert.Equal("TransportGrip_Click", (string?)button.Attribute("Click"));
+        Assert.False(string.IsNullOrEmpty((string?)button.Attribute("AutomationProperties.HelpText")));
+        Assert.DoesNotContain(stage.Descendants(), n => (string?)n.Attribute(x + "Name") == "MiniDockButton");
     }
 
     [Fact]
@@ -226,7 +243,7 @@ public sealed class MiniPlayerGeometryTests
         Assert.Same(stage, player.Parent);
         var lens = Named("PlayerOptics");
         Assert.Contains(player, lens.Ancestors());
-        foreach (var name in new[] { "SeekSlider", "TransportCoverImage", "PlaybackButtons", "TransportGrip", "MiniDockButton" })
+        foreach (var name in new[] { "SeekSlider", "TransportCoverImage", "PlaybackButtons", "TransportGrip" })
         {
             var el = Named(name);
             Assert.Contains(player, el.Ancestors());

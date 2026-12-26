@@ -2,7 +2,9 @@ using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Input;
+using System.Windows.Media;
 using System.Windows.Media.Animation;
+using System.Windows.Media.Effects;
 using Dextromethorphan.App.UI;
 
 namespace Dextromethorphan.App;
@@ -19,6 +21,7 @@ public partial class MainWindow
         internal bool Moved { get; set; }
         internal long SampleTime { get; set; } = Environment.TickCount64;
         internal double MixPerMs { get; set; }
+        internal Vector PerMs { get; set; }
     }
 
     private TransportGrab? _transportGrab;
@@ -32,6 +35,13 @@ public partial class MainWindow
     private AnimationClock? _transportSettle;
     private TransportPose _settleFrom;
     private TransportPose _settleTo;
+    private readonly GlassInertia _inertia = new();
+    private readonly ScaleTransform _glassScale = new(1, 1);
+    private readonly SkewTransform _glassLean = new();
+    private readonly ScaleTransform _faceScale = new(1, 1);
+    private bool _glassAwake;
+    private TimeSpan _glassTime;
+    private Point _glassCenter;
     internal bool IsMiniPlayerDetached => _miniDetached;
     internal bool IsMiniPlayerAnimating => _transportSettle is not null;
     private bool IsClassicLayout => ViewModel?.SettingsWorkspace.IsClassicPlayerLayout == true;
@@ -42,6 +52,10 @@ public partial class MainWindow
     {
         Deactivated -= TransportWindow_Deactivated;
         Deactivated += TransportWindow_Deactivated;
+        FloatingTransport.RenderTransform = new TransformGroup { Children = { _glassScale, _glassLean } };
+        PlayerBody.RenderTransform = _faceScale;
+        FloatingTransport.RenderTransformOrigin = PlayerBody.RenderTransformOrigin = new Point(.5, .5);
+        AttachPressSprings();
         RefitTransport();
     }
 
@@ -51,6 +65,7 @@ public partial class MainWindow
         CancelTransportSliderInput();
         StopTransportClock();
         ClearTransportGrab();
+        RestGlass();
     }
 
     private void TransportWindow_Deactivated(object? sender, EventArgs e)
@@ -68,6 +83,7 @@ public partial class MainWindow
             TransportStage.ActualHeight < 1) return;
         StopTransportClock();
         ClearTransportGrab();
+        RestGlass();
         ApplyPlayerLayoutChrome();
         SetTransportPose(CommittedTransportPose());
     }
@@ -136,6 +152,7 @@ public partial class MainWindow
         // Interrupt the spring at its displayed pose, never by jumping to its future endpoint.
         StopTransportClock();
         _transportGrab = new(point, _transportPose, _miniDetached);
+        WakeGlass();
     }
 
     internal bool MoveTransportGrip(Point point)
@@ -152,9 +169,12 @@ public partial class MainWindow
             : MiniPlayerGeometry.Pull(stage, g.Start, delta, AnimateMiniPlayer);
         var now = Environment.TickCount64;
         g.MixPerMs = (pose.Mix - _transportPose.Mix) / Math.Max(8, now - g.SampleTime);
+        // Pointer packets are uneven. Blend them so one stray sample cannot launch the square.
+        g.PerMs = g.PerMs * .45 + (point - g.Last) / Math.Max(8, now - g.SampleTime) * .55;
         g.SampleTime = now;
         SetTransportPose(pose);
         g.Last = point;
+        WakeGlass();
         return true;
     }
 
@@ -174,11 +194,15 @@ public partial class MainWindow
         var stage = TransportStage.RenderSize;
         var detached = g.WasMini ? !MiniPlayerGeometry.ShouldDock(stage, g.Start.Frame, point, delta)
             : MiniPlayerGeometry.ShouldDetach(delta);
-        if (detached) _miniAnchor = new(g.Start.Frame.X + g.Start.Frame.Width / 2 + delta.X, g.Start.Frame.Y + delta.Y);
         // A held-still release eases out; a moving finger hands its remaining speed to
         // the contour. No second preview or transform is removed on mouse-up.
         var freshness = Math.Clamp(1 - (Environment.TickCount64 - g.SampleTime) / 100d, 0, 1);
-        CommitMiniPlayer(detached, freshness * g.MixPerMs);
+        if (detached)
+        {
+            var coast = g.WasMini && AnimateMiniPlayer ? MiniPlayerGeometry.Coast(freshness * g.PerMs) : default;
+            _miniAnchor = new(g.Start.Frame.X + g.Start.Frame.Width / 2 + delta.X + coast.X, g.Start.Frame.Y + delta.Y + coast.Y);
+        }
+        CommitMiniPlayer(detached, freshness * g.MixPerMs, freshness * g.PerMs);
         return true;
     }
 
@@ -197,13 +221,17 @@ public partial class MainWindow
         return true;
     }
 
-    private void TransportGrip_Click(object sender, RoutedEventArgs e) => CommitMiniPlayer(!_miniDetached);
-    private void MiniDockButton_Click(object sender, RoutedEventArgs e) => CommitMiniPlayer(false);
+    // A click has no drag speed of its own, so give the glass a small kick as it lets go.
+    private void TransportGrip_Click(object sender, RoutedEventArgs e)
+    {
+        if (AnimateMiniPlayer) _inertia.Nudge(11);
+        CommitMiniPlayer(!_miniDetached);
+    }
 
-    private void CommitMiniPlayer(bool detached, double mixPerMs = 0)
+    private void CommitMiniPlayer(bool detached, double mixPerMs = 0, Vector perMs = default)
     {
         if (IsClassicLayout || TransportStage.ActualWidth < 1) return;
-        if (MiniDockButton.IsKeyboardFocusWithin || MiniOptionsButton.IsKeyboardFocusWithin ||
+        if (MiniOptionsButton.IsKeyboardFocusWithin ||
             detached && (PlayerUtilities.IsKeyboardFocusWithin || LoveButton.IsKeyboardFocusWithin ||
                 TransportRating.IsKeyboardFocusWithin || ShuffleButton.IsKeyboardFocusWithin || RepeatButton.IsKeyboardFocusWithin))
             TransportGrip.Focus();
@@ -222,11 +250,11 @@ public partial class MainWindow
             ? "Drag to move; pull down to dock. Arrow keys move the player. Enter or Escape docks."
             : "Pull up, click, or press Enter to open the mini-player.");
         TransportGrip.ToolTip = detached ? "Drag to move · click to dock" : "Pull up or click for mini-player";
-        SettleTransport(mixPerMs);
+        SettleTransport(mixPerMs, perMs);
     }
 
     // Called before the shell's normal fullscreen/Space shortcuts. Those shortcuts still
-    // belong to the rest of the app; only the grip, explicit dock button or active drag wins.
+    // belong to the rest of the app; only the grip or an active drag wins.
     private bool TryHandleMiniPlayerKey(KeyEventArgs e)
     {
         var key = e.Key == Key.System ? e.SystemKey : e.Key;
@@ -238,10 +266,10 @@ public partial class MainWindow
             return true;
         }
         var grip = TransportGrip.IsKeyboardFocused;
-        if ((grip || MiniDockButton.IsKeyboardFocused) && Keyboard.Modifiers == ModifierKeys.None
+        if (grip && Keyboard.Modifiers == ModifierKeys.None
             && key is Key.Space or Key.Return)
         {
-            if (!e.IsRepeat && _transportGrab is null) CommitMiniPlayer(grip && !_miniDetached);
+            if (!e.IsRepeat && _transportGrab is null) CommitMiniPlayer(!_miniDetached);
             e.Handled = true;
             return true;
         }
@@ -262,29 +290,112 @@ public partial class MainWindow
         return true;
     }
 
-    // One finite WPF clock; no CompositionTarget.Rendering subscription, polling or idle timer.
+    // One finite WPF clock; no polling or idle timer.
     // Each tick changes actual layout, not a texture transform. The rounded clip, live sibling
     // crop and crisp controls therefore get the same arranged rectangle in the same layout pass.
-    private void SettleTransport(double mixPerMs = 0)
+    private void SettleTransport(double mixPerMs = 0, Vector perMs = default)
     {
         StopTransportClock();
         var target = CommittedTransportPose();
         if (!AnimateMiniPlayer || !TransportStage.IsLoaded || _transportPose == target)
         {
             SetTransportPose(target);
+            WakeGlass(); // the held swell still has to relax
             return;
         }
         _settleFrom = _transportPose;
         _settleTo = target;
         var remaining = target.Mix - _settleFrom.Mix;
-        var time = Math.Round(170 + 150 * Math.Sqrt(Math.Abs(remaining)));
-        _settleTangent = Math.Abs(remaining) > .001 ? Math.Clamp(mixPerMs * time / remaining, 0, 1.6) : 0;
+        var time = Math.Round(500 + 230 * Math.Sqrt(Math.Abs(remaining)));
+        // Progress per clock in the units being settled: shape for a morph, distance for a throw.
+        var travel = new Vector(target.Frame.X - _settleFrom.Frame.X, target.Frame.Y - _settleFrom.Frame.Y);
+        var launch = Math.Abs(remaining) > .001 ? mixPerMs / remaining
+            : travel.LengthSquared > 1 ? perMs * travel / travel.LengthSquared : 0;
+        _settleTangent = Math.Clamp(launch * time, 0, 7);
         var animation = new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(time)) { FillBehavior = FillBehavior.Stop };
         _transportSettle = (AnimationClock)animation.CreateClock(hasControllableRoot: true);
         _transportSettle.CurrentTimeInvalidated += TransportClock_Tick;
         _transportSettle.Completed += TransportClock_Completed;
         _transportSettle.Controller!.Begin();
+        WakeGlass();
     }
+
+    private void AttachPressSprings()
+    {
+        bool Motion() => AnimateMiniPlayer;
+        foreach (var button in DependencyObjectTree.Descendants<Button>(FloatingTransport))
+        {
+            if (ReferenceEquals(button, TransportTitleButton)) continue; // text should not wobble
+            var (hover, pressed) = ReferenceEquals(button, TransportGrip) ? (1.18, .84)
+                : ReferenceEquals(button, TransportArtworkButton) ? (1.03, .94)
+                : button.Width <= 18 ? (1.22, .78) // rating stars
+                : button.Width >= 46 ? (1.06, .88) // play
+                : (1.09, .82);
+            PressSpring.Attach(button, hover, pressed, Motion);
+        }
+    }
+
+    // Rendering is subscribed only while the body is held, travelling or still jiggling.
+    private void WakeGlass()
+    {
+        if (_glassAwake || !AnimateMiniPlayer || IsClassicLayout || !TransportStage.IsLoaded) return;
+        _glassAwake = true;
+        _glassTime = TimeSpan.Zero;
+        _glassCenter = CenterOf(_transportPose.Frame);
+        CompositionTarget.Rendering += Glass_Rendering;
+    }
+
+    private void Glass_Rendering(object? sender, EventArgs e)
+    {
+        if (!AnimateMiniPlayer) { RestGlass(); return; }
+        var now = ((RenderingEventArgs)e).RenderingTime;
+        if (now == _glassTime) return; // WPF may raise this more than once for one frame
+        var seconds = _glassTime == TimeSpan.Zero ? 1 / 60d : (now - _glassTime).TotalSeconds;
+        _glassTime = now;
+        var center = CenterOf(_transportPose.Frame);
+        var velocity = (center - _glassCenter) / Math.Max(seconds, .004);
+        _glassCenter = center;
+        var moving = _inertia.Step(velocity, _transportGrab is not null, _transportPose.Mix, seconds);
+        if (!moving && _transportSettle is null)
+        {
+            // Asleep even while a still finger holds it; the next move wakes it again.
+            SleepGlass();
+            if (_transportGrab is null) { RestGlass(); return; }
+        }
+        ApplyInertia();
+    }
+
+    private void ApplyInertia()
+    {
+        _glassScale.ScaleX = _inertia.ScaleX;
+        _glassScale.ScaleY = _inertia.ScaleY;
+        // Both deform from the grip's pill, which stays under the finger while the bottom follows.
+        // The docked bar has nothing hanging from its grip and keeps swelling from its center.
+        var grip = 12 - _transportPose.Frame.Height / 2;
+        _glassScale.CenterY = grip * _transportPose.Mix;
+        _glassLean.CenterY = grip;
+        _glassLean.AngleX = Math.Atan(_inertia.Lean) * 180 / Math.PI;
+        if (TransportShadow.Effect is DropShadowEffect { IsFrozen: false } shadow)
+            shadow.ShadowDepth = 7 + 6 * Math.Clamp(_inertia.Lift, 0, 1.3);
+        // A render transform schedules no layout, so register the moved crop explicitly.
+        PlayerOptics.RefreshBackdropPosition();
+    }
+
+    private void SleepGlass()
+    {
+        if (!_glassAwake) return;
+        _glassAwake = false;
+        CompositionTarget.Rendering -= Glass_Rendering;
+    }
+
+    private void RestGlass()
+    {
+        SleepGlass();
+        _inertia.Reset();
+        ApplyInertia(); // exactly 1:1, so resting text is pixel-crisp
+    }
+
+    private static Point CenterOf(Rect r) => new(r.X + r.Width / 2, r.Y + r.Height / 2);
 
     private void TransportClock_Tick(object? sender, EventArgs e)
     {
@@ -327,23 +438,24 @@ public partial class MainWindow
         if (miniFace != _squareFace) SetTransportFace(miniFace, r.Width);
         if (classic) PlayerBody.Margin = new Thickness(14, 8, 14, 8);
         else if (!miniFace) PlayerBody.Margin = new Thickness(14, 16, 14, 6);
-        var radius = classic ? 0 : 19 + Math.Round(5 * pose.Mix);
+        var radius = classic ? 0 : 30 + Math.Round(4 * pose.Mix);
         var corner = new CornerRadius(radius);
         PlayerSleeve.CornerRadius = TransportGlass.CornerRadius = TransportShadow.CornerRadius = corner;
         PlayerOptics.CornerRadius = radius;
         if (miniFace)
         {
-            // The painted grip stays small, but the blank header between More and Dock
+            // The painted grip stays small, but the blank header beside More
             // is also a safe drag surface. The sleeve, title, controls and slider are not.
             TransportGrip.Width = Math.Clamp(r.Width - 92, 78, 224);
             var art = Math.Clamp(Math.Min(r.Height - 161, r.Width - 40), 12, 136);
             TransportArtworkButton.Width = TransportArtworkButton.Height = art + 2;
             TransportArtSleeve.Width = TransportArtSleeve.Height = art;
         }
-        // Pass through an almost invisible midpoint instead of scaling text, icons or a
-        // frozen screenshot. Never fade in high-contrast/reduced-motion mode.
+        // The outgoing face recedes and the incoming one grows out of the glass, meeting at an
+        // almost invisible midpoint. No fade or scale in high-contrast/reduced-motion mode.
         var distance = miniFace ? (pose.Mix - .46) / .32 : (.46 - pose.Mix) / .24;
         PlayerBody.Opacity = AnimateMiniPlayer ? Math.Clamp(distance, .06, 1) : 1;
+        _faceScale.ScaleX = _faceScale.ScaleY = AnimateMiniPlayer ? .86 + .14 * Math.Clamp(distance, 0, 1) : 1;
     }
 
     private void SetTransportFace(bool mini, double width)
@@ -365,7 +477,7 @@ public partial class MainWindow
         TransportTitle.TextAlignment = TransportArtist.TextAlignment = mini ? TextAlignment.Center : TextAlignment.Left;
         if (mini) TransportTitle.FontSize = 15;
         else TransportTitle.ClearValue(FontSizeProperty);
-        MiniOptionsButton.Visibility = MiniDockButton.Visibility = MiniSleeveFallback.Visibility =
+        MiniOptionsButton.Visibility = MiniSleeveFallback.Visibility =
             mini ? Visibility.Visible : Visibility.Collapsed;
         PlayerUtilities.Visibility = TransportArtGlyph.Visibility = mini ? Visibility.Collapsed : Visibility.Visible;
         TransportGrip.Height = mini ? 24 : 16;

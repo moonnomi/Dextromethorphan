@@ -899,6 +899,7 @@ public sealed partial class MainViewModel : ObservableObject
     public bool IsGroupView => !IsCollectionDetailOpen && CurrentView is "Albums" or "Artists" or "Genres";
     public bool IsCollectionDetailView => IsCollectionDetailOpen && CurrentView is "Albums" or "Artists" or "Genres";
     public bool IsTrackView => !IsCollectionDetailOpen && CurrentView is "Songs" or "Favorites" or "Missing" or "Recently Added" or "Recently Played" or "Most Played" or "Never Played" or "History";
+    public bool IsSongsView => !IsCollectionDetailOpen && CurrentView == "Songs";
     public bool IsSidebarView => !IsCollectionDetailOpen && CurrentView is "Folders" or "Playlists";
     public bool IsFolderView => !IsCollectionDetailOpen && CurrentView == "Folders";
     public bool IsPlaylistView => !IsCollectionDetailOpen && CurrentView == "Playlists";
@@ -1041,7 +1042,7 @@ public sealed partial class MainViewModel : ObservableObject
 
     private void RaiseBrowsePaneVisibility()
     {
-        Raise(nameof(IsGroupView)); Raise(nameof(IsCollectionDetailView)); Raise(nameof(IsTrackView)); Raise(nameof(IsSidebarView)); Raise(nameof(IsFolderView)); Raise(nameof(IsPlaylistView)); Raise(nameof(IsNowPlayingView));
+        Raise(nameof(IsGroupView)); Raise(nameof(IsCollectionDetailView)); Raise(nameof(IsTrackView)); Raise(nameof(IsSongsView)); Raise(nameof(IsSidebarView)); Raise(nameof(IsFolderView)); Raise(nameof(IsPlaylistView)); Raise(nameof(IsNowPlayingView));
     }
 
     public string PrimaryViewStateKey => $"primary:{CurrentView}";
@@ -3722,6 +3723,7 @@ public sealed partial class MainViewModel : ObservableObject
             Raise(nameof(HasMissingTracks));
             ApplyBrowserLibraryResult(query);
             RaiseLibraryState();
+            if (string.IsNullOrWhiteSpace(query)) _ = WarmGalleryCoversAsync();
         });
     }
 
@@ -3779,6 +3781,49 @@ public sealed partial class MainViewModel : ObservableObject
 
     private static string? ExistingArtwork(Track? track) => track?.ArtworkPath is { Length: > 0 } path && File.Exists(path) ? path : null;
 
+
+    private const int GalleryCoverWidth = 192; // matches the card template's decode size
+    private CancellationTokenSource? _coverWarmup;
+
+    /// <summary>
+    /// Once the app is quiet, decode the first screen of covers for the galleries that are not
+    /// open, so opening one shows them at once. The rest still load as they scroll into view, and
+    /// everything stays inside the artwork cache's existing memory budget.
+    /// </summary>
+    private async Task WarmGalleryCoversAsync()
+    {
+        _coverWarmup?.Cancel();
+        _coverWarmup?.Dispose();
+        _coverWarmup = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
+        var token = _coverWarmup.Token;
+        try
+        {
+            await Task.Delay(TimeSpan.FromSeconds(1.5), token);
+            var count = Math.Clamp(_galleryColumnCount * 5, 12, 32);
+            foreach (var view in new[] { "Albums", "Artists", "Genres" })
+            {
+                if (view.Equals(CurrentView, StringComparison.Ordinal)) continue;
+                var options = ActiveBrowserTab.Options.TryGetValue(view, out var tab) ? tab
+                    : BrowserViewOptions.From(_settings.Current.ViewSettings.TryGetValue(view, out var saved) ? saved : new ViewSettings());
+                if (!string.IsNullOrWhiteSpace(options.QuickFilter)) continue;
+                var cards = CardsForView(view).ToArray();
+                var covers = await Task.Run(() => SortCards(cards, options.SortBy, options.SortDescending)
+                    .Take(count)
+                    .Select(card => card.ArtworkPath ?? card.RepresentativeTrack?.ArtworkPath)
+                    .OfType<string>()
+                    .Distinct(StringComparer.OrdinalIgnoreCase)
+                    .ToArray(), token);
+                foreach (var cover in covers)
+                    await _artworkImages.GetAsync(cover, GalleryCoverWidth, ArtworkRequestPriority.Deferred, token);
+            }
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception exception)
+        {
+            // Only a head start: a failure here leaves normal loading untouched.
+            _applicationLog.Write(ApplicationLogLevel.Warning, "artwork", "cover-warmup-failed", exception: exception);
+        }
+    }
 
     private void RestartActiveArtworkResolution()
     {
@@ -4307,7 +4352,7 @@ public sealed partial class MainViewModel : ObservableObject
     {
         var rows = GalleryRowLayout.Pack(GalleryGroups, _galleryColumnCount);
         if (GalleryRowLayout.IsEquivalent(_galleryRows, rows)) return;
-        _galleryRows.ReplaceRange(rows);
+        GalleryRowLayout.Apply(_galleryRows, rows);
         RaiseLibraryState();
     }
 

@@ -22,9 +22,23 @@ public sealed class LibraryCardViewModel : ObservableObject
     public bool IsSelected { get => _isSelected; set => Set(ref _isSelected, value); }
 }
 
-public sealed record GalleryRowViewModel(
-    int StartIndex,
-    IReadOnlyList<LibraryCardViewModel> Cards);
+/// <summary>
+/// One gallery row. Switching between albums, artists and genres refills the rows already on
+/// screen, so WPF rebinds their cards instead of building every sleeve again.
+/// </summary>
+public sealed class GalleryRowViewModel(int startIndex, IReadOnlyList<LibraryCardViewModel> cards) : ObservableObject
+{
+    private int _startIndex = startIndex;
+    private IReadOnlyList<LibraryCardViewModel> _cards = cards;
+    public int StartIndex { get => _startIndex; private set => Set(ref _startIndex, value); }
+    public IReadOnlyList<LibraryCardViewModel> Cards { get => _cards; private set => Set(ref _cards, value); }
+
+    internal void Refill(GalleryRowViewModel row)
+    {
+        StartIndex = row.StartIndex;
+        Cards = row.Cards;
+    }
+}
 
 internal interface IQueueRowContext
 {

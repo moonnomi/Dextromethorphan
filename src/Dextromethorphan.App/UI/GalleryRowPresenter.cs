@@ -6,8 +6,8 @@ namespace Dextromethorphan.App.UI;
 
 public sealed class GalleryRowPresenter : StackPanel
 {
-    public static readonly DependencyProperty RowProperty = DependencyProperty.Register(
-        nameof(Row), typeof(GalleryRowViewModel), typeof(GalleryRowPresenter),
+    public static readonly DependencyProperty CardsProperty = DependencyProperty.Register(
+        nameof(Cards), typeof(IReadOnlyList<LibraryCardViewModel>), typeof(GalleryRowPresenter),
         new FrameworkPropertyMetadata(null, OnPresentationChanged));
 
     public static readonly DependencyProperty CardTemplateProperty = DependencyProperty.Register(
@@ -16,10 +16,10 @@ public sealed class GalleryRowPresenter : StackPanel
 
     public GalleryRowPresenter() => Orientation = Orientation.Horizontal;
 
-    public GalleryRowViewModel? Row
+    public IReadOnlyList<LibraryCardViewModel>? Cards
     {
-        get => (GalleryRowViewModel?)GetValue(RowProperty);
-        set => SetValue(RowProperty, value);
+        get => (IReadOnlyList<LibraryCardViewModel>?)GetValue(CardsProperty);
+        set => SetValue(CardsProperty, value);
     }
 
     public DataTemplate? CardTemplate
@@ -36,7 +36,7 @@ public sealed class GalleryRowPresenter : StackPanel
 
     private void UpdateSlots()
     {
-        var cards = Row?.Cards;
+        var cards = Cards;
         var template = CardTemplate;
         var count = template is null ? 0 : cards?.Count ?? 0;
         for (var index = 0; index < count; index++)

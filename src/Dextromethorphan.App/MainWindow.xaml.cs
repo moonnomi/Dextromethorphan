@@ -782,6 +782,7 @@ public partial class MainWindow : Window
 
     private ListBox? VisibleTrackList => CollectionTrackList.IsVisible ? CollectionTrackList.List
         : SongsTrackList.IsVisible ? SongsTrackList.List
+        : SmartTrackList.IsVisible ? SmartTrackList.List
         : SidebarTrackList.IsVisible ? SidebarTrackList.List : null;
 
     private void ResetLyricsView()

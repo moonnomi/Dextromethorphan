@@ -16,7 +16,7 @@
     <!-- A neutral smoked inspector, set just inside the library instead of separated
          by a window-height rule. One shared surface; no effects or artwork sampling on rows. -->
     <Border Background="{DynamicResource FieldGlassBrush}" CornerRadius="14"
-            BorderBrush="{DynamicResource FieldGlassRimBrush}" BorderThickness="0,1,0,0">
+            BorderBrush="{DynamicResource FieldGlassRimBrush}" BorderThickness="1">
         <Border.Style>
             <Style TargetType="Border">
                 <Setter Property="Margin" Value="3,6,7,1"/>

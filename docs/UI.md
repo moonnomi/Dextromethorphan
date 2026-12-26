@@ -14,11 +14,15 @@ The shader samples a bounded, coordinate-registered live WPF brush of a sibling 
 
 **Settings → Appearance → Liquid glass** controls the dock, mini-player and navigation. Refraction strength changes how far the surface displaces a backdrop (0% means no geometric bend). Tint density changes the body dye independently; the transport still protects text contrast. **Reset glass** restores 100% refraction and 45% tint without resetting the rest of Appearance.
 
-The rail's faint runout grooves are fixed to the sidebar and visible even in an empty library. At rest a selected row draws its native type above that small refracted inlay. During a drag a single moving plate instead reads the real row scene, so its bevel bends passing letters while its center remains clear. No copied labels or destination-sized outline are drawn. Reduced motion leaves the selected row in place and uses a small drop marker.
+The dock, mini-player and navigation rail share one shader, `LiquidGlass.hlsl`. Its bezel is computed per pixel from the rounded contour, so the shelf folds inward smoothly in the last few DIPs at any size or DPI. The face reads a second, Gaussian-blurred view of the same live crop. Both are tinted evenly; the lip also catches a directional highlight and passes more light, which fades out before the first label. The rail uses the same lens without the blur, as a clear reading glass, because its backdrop already contains the row's own text. Tabs, the queue, menus and popups sit over a flat matte with nothing to bend, so they carry matching brush lighting (`GlassMaterials`) and no live lens.
+
+Opening, docking and throwing the mini-player follow a damped spring that inherits the pointer's speed. A flick coasts and rebounds; a careful drop stays where it was released. The body swells slightly while held and moves like jelly: its top edge stays level with the pointer while the bottom edge follows late and wobbles into place (`GlassInertia`). The backdrop is turned back by the inverse, so the shelf seen through a leaning lens stays upright. Meanwhile the player's buttons compress when pressed (`PressSpring`). Per-frame work is subscribed only while something is moving. Turning animations off here or in Windows removes all of it.
+
+The rail's faint runout grooves are fixed to the sidebar and visible even in an empty library. At rest a selected row draws its native type above that small refracted inlay. During a drag a single moving plate instead reads the real row scene, so its bevel bends passing letters while its center remains clear. No copied labels or destination-sized outline are drawn. The plate travels on a spring: it stretches with its own speed, runs about 5 DIPs past the row, squashes and settles, and a new choice mid-flight bends the same motion. It does no work once landed. Reduced motion leaves the selected row in place and uses a small drop marker.
 
 The production shader uses a compatible WPF tier-2 hardware surface and a bounded render target. In Windows **Contrast themes**, with **Transparency effects** disabled, in safe mode, or without a compatible renderer, the same floating, keyboard-accessible controls use a solid theme-colored plate.
 
-Regular .NET builds embed the checked-in shader. After editing `TransportOptics.hlsl`, developers with the Windows SDK can regenerate it with `./scripts/build-transport-optics.ps1` or verify the bytecode with `-Check`. A test-only software render of the same shader can prove pixel displacement in an offscreen WPF capture; it is not a production software fallback.
+Regular .NET builds embed the checked-in shader. After editing `LiquidGlass.hlsl`, developers with the Windows SDK can regenerate it with `./scripts/build-transport-optics.ps1` or verify the bytecode with `-Check`. A test-only software render of the same shader can prove pixel displacement in an offscreen WPF capture; it is not a production software fallback.
 
 ## Navigation
 
@@ -37,6 +41,8 @@ Clicking an album, artist, or genre adds a temporary context tab to the top bar.
 Navigation keeps browser-style history. Mouse4 goes back through primary tabs, sidebar selections, and collection-detail tabs; Mouse5 goes forward. Opening a new destination after going back clears the forward branch.
 
 Selected top-bar tabs animate their accent marker with opacity and transform clocks; view content uses a short fade-and-rise transition. These animations do not trigger layout and create no per-frame application timer. They can be disabled from Settings > Appearance.
+
+Switching views reuses what is already built. Galleries refill their existing rows, Songs keeps its own rows, and a cover still in memory appears in the first frame. When the app is quiet it decodes the first screen of covers for the galleries that are not open; the rest load as they scroll into view. Rows inherit their size (`RowMetrics`) so the first layout pass builds only what fits, and secondary row controls (`DeferredContent`) follow just after.
 
 Mouse-wheel input is coalesced and eased at render cadence for gallery, track, queue, lyrics, sidebar, and settings scrolling. Track lists retain pixel-based recycling. Gallery rows use pixel scrolling, bounded ahead/behind caching, and standard container removal so a recycled custom panel cannot lose card mappings or artwork lifecycles.
 

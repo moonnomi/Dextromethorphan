@@ -12,7 +12,7 @@ namespace Dextromethorphan.Tests;
 public sealed class TransportTintTests
 {
     [Fact]
-    public async Task ShippedShaderHasOneDyeDensityFromBevelToFaceAndKeepsNativeInkLegible()
+    public async Task ShippedShaderKeepsNativeInkLegibleEverywhereALabelCanSitAndLightsOnlyTheLip()
     {
         var completed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var thread = new Thread(() =>
@@ -36,7 +36,7 @@ public sealed class TransportTintTests
         var palette = ThemeManager.CreatePalette(theme, accent);
         var profile = GlassMaterials.CreateOpticsProfile(palette, effects: true)!;
         var scene = new Border { Background = Brushes.Black };
-        var plate = new TransportOptics { BackdropSource = scene, Profile = profile, CornerRadius = 19 };
+        var plate = new TransportOptics { BackdropSource = scene, Profile = profile, CornerRadius = 30 };
         var root = new Grid { Width = w, Height = h };
         root.Resources["TextBrush"] = new SolidColorBrush(palette.Text);
         root.Resources["TextMutedBrush"] = new SolidColorBrush(palette.TextMuted);
@@ -79,22 +79,34 @@ public sealed class TransportTintTests
             }
             var center = At(w / 2, h / 2);
             centers.Add(center);
-            // Away from the subpixel contour highlight, even the steep ray field
-            // may not open a clear lip around a differently dyed text bed.
-            foreach (var edge in new[] { At(w / 2, 4), At(w / 2, h - 5), At(4, h / 2), At(w - 5, h / 2) })
+            // The lip catches light and passes more of the shelf, but that has to be gone
+            // by the time the closest label starts, 11 DIPs in (the seek times).
+            for (var y = 11; y < h - 11; y += 6)
+                for (var x = 14; x < w - 14; x += 6)
+                {
+                    if (!InsideTextArea(x, y, w, h)) continue;
+                    var bed = At(x, y);
+                    Assert.True(ThemeManager.ContrastRatio(bed, palette.Text) >= 4.5, $"{theme} title on {sample} at {x},{y}");
+                    Assert.True(ThemeManager.ContrastRatio(bed, palette.TextMuted) >= 4.5, $"{theme} small text on {sample} at {x},{y}");
+                    Assert.True(ThemeManager.ContrastRatio(bed, seek) >= 3, $"{theme} seek on {sample} at {x},{y}");
+                }
+            // Lit from the upper left: that lip outshines both the face and the far lower edge's middle.
+            if (theme == "Dark" && sample == Colors.Black)
             {
-                Assert.InRange(Math.Abs(edge.R - center.R), 0, 1);
-                Assert.InRange(Math.Abs(edge.G - center.G), 0, 1);
-                Assert.InRange(Math.Abs(edge.B - center.B), 0, 1);
+                int near = Math.Max(At(w / 4, 0).G, At(w / 4, 1).G), far = Math.Max(At(w / 4, h - 1).G, At(w / 4, h - 2).G);
+                Assert.True(near > center.G + 60 && near > far + 20, $"Lip {near}, far lip {far}, face {center}");
             }
-            Assert.True(ThemeManager.ContrastRatio(center, palette.Text) >= 4.5, $"{theme} title on {sample}");
-            Assert.True(ThemeManager.ContrastRatio(center, palette.TextMuted) >= 4.5, $"{theme} small text on {sample}");
-            Assert.True(ThemeManager.ContrastRatio(center, seek) >= 3, $"{theme} seek on {sample}");
         }
         Assert.NotEqual(centers[0], centers[3]); // A perfectly uniform but opaque plate is not glass.
         if (theme == "Dark")
             Assert.True(centers[1].G - centers[0].G >= 18); // Greater than the former 25% transmission.
         Assert.Equal(count, plate.RegistrationCount);
         surface.RootVisual = null;
+    }
+
+    private static bool InsideTextArea(double x, double y, double w, double h)
+    {
+        double qx = Math.Max(Math.Abs(x + .5 - w / 2) - (w / 2 - 30), 0), qy = Math.Max(Math.Abs(y + .5 - h / 2) - (h / 2 - 30), 0);
+        return 30 - Math.Sqrt(qx * qx + qy * qy) >= 11;
     }
 }

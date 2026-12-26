@@ -9,6 +9,9 @@ internal static class MiniPlayerGeometry
 {
     internal const double PreferredSide = 296;
     internal const double ReleaseTravel = 44;
+    // Decay and ring over one settle clock: a damping ratio of .72, about 4% overshoot.
+    private const double SettleDecay = 6.0;
+    private const double SettleRing = 5.78;
     private const double Gutter = 12;
 
     internal static Rect Dock(Size stage)
@@ -121,6 +124,15 @@ internal static class MiniPlayerGeometry
                (start.Y + d.Y + Side(stage) >= stage.Height + 8 || point.Y >= dock.Top + 8);
     }
 
+    /// <summary>Where a released square would coast to, so a flick carries and a careful drop stays put.</summary>
+    internal static Vector Coast(Vector perMs)
+    {
+        const double slowest = .25, seconds = 165, farthest = 320;
+        var speed = perMs.Length;
+        if (!double.IsFinite(speed) || speed <= slowest) return default;
+        return perMs / speed * Math.Min(farthest, (speed - slowest) * seconds);
+    }
+
     private static double Lerp(double a, double b, double p) => a + (b - a) * p;
 
     // The original held pull necks in earlier than its height grows:
@@ -140,22 +152,24 @@ internal static class MiniPlayerGeometry
     {
         if (t <= 0) return a;
         if (t >= 1) return b;
-        // Most of this finite clock is spent visibly reshaping the player, rather than
-        // arriving in the first few frames and spending the rest at its destination.
-        // Zero launch speed for activation, a bounded forward tangent for a moving grip.
-        var rest = 1 - t;
-        var load = t * t * rest;
-        var drive = t * t * (3 - 2 * t) + 8 * load * load + tangent * t * rest * rest * rest * rest;
-        var p = Math.Min(1, drive);
+        // A real spring: it gathers speed from rest (or from a moving grip), passes the
+        // destination by a few percent about halfway through this clock, then settles.
+        var drive = SpringCurve.At(t, tangent, SettleDecay, SettleRing);
+        var p = Math.Clamp(drive, 0, 1);
         var size = MaterialSize(stage, a, b, p);
         var from = a.Frame;
         var to = b.Frame;
-        // A few DIPs of material rebound, never a scaled/frozen picture of the UI.
-        var rebound = Math.Max(0, drive - 1);
+        // The outline rebounds in layout; its text and icons are never stretched by it.
+        var rebound = drive - p;
         var w = Math.Max(0, size.Width + Math.Clamp(to.Width - from.Width, -160, 160) * rebound);
         var h = Math.Max(0, size.Height + Math.Clamp(to.Height - from.Height, -160, 160) * rebound);
-        var cx = Lerp(from.X + from.Width / 2, to.X + to.Width / 2, p);
-        var cy = Lerp(from.Y + from.Height / 2, to.Y + to.Height / 2, p);
+        // A thrown square may carry visibly past its spot. A morph keeps its feet.
+        var carry = Math.Abs(b.Mix - a.Mix) < .001 ? 18d : 5d;
+        static double Past(double distance, double limit) => limit * Math.Tanh(distance / limit);
+        var dx = to.X + to.Width / 2 - from.X - from.Width / 2;
+        var dy = to.Y + to.Height / 2 - from.Y - from.Height / 2;
+        var cx = from.X + from.Width / 2 + dx * p + Past(dx * rebound, carry);
+        var cy = from.Y + from.Height / 2 + dy * p + Past(dy * rebound, carry);
         return new(Inside(new(cx - w / 2, cy - h / 2, w, h), stage), Lerp(a.Mix, b.Mix, p));
     }
 }

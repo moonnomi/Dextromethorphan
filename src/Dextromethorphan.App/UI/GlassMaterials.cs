@@ -66,17 +66,35 @@ internal static class GlassMaterials
         return color;
     }
 
+    /// <summary>The brightest part of a field, tab or popup; outlines must stay visible against it.</summary>
+    internal static Color FieldLipColor(ThemePalette p) =>
+        SafeFieldColor(p, Mix(p.SurfaceRaised, Colors.White, p.Theme == "Light" ? .60 : .085));
+
+    private static Color SafeFieldColor(ThemePalette p, Color color)
+    {
+        for (var i = 0; i < 24 && ThemeManager.ContrastRatio(p.TextMuted, color) < 4.6; i++)
+            color = Mix(color, p.OpaqueBackground, .17);
+        return color;
+    }
+
     internal static Dictionary<string, Brush> Create(ThemePalette p, bool effects)
     {
         var set = Transport(p, effects);
         var light = p.Theme == "Light";
-        set[Field] = effects ? Line(new(0,0), new(0,1),
-            (0, Mix(p.SurfaceRaised, Colors.White, light ? .40 : .035)),
-            (.52, Mix(p.SurfaceRaised, p.Surface, .40)), (1, p.SurfaceRaised))
+        // Tabs, the queue, menus and popups float over a flat matte: there is nothing behind them
+        // to bend, so a live lens would cost GPU time and show nothing. They share the lens's
+        // lighting instead: a lit upper lip, a quiet face and a faint return at the far edge.
+        Color Face(Color color) => SafeFieldColor(p, color);
+        set[Field] = effects ? Line(new(0,0), new(.18,1),
+            (0, FieldLipColor(p)),
+            (.16, Face(Mix(p.SurfaceRaised, Colors.White, light ? .30 : .025))),
+            (.60, Face(Mix(p.SurfaceRaised, p.Surface, .45))),
+            (1, Face(Mix(p.SurfaceRaised, Colors.White, light ? .20 : .03))))
             : new SolidColorBrush(p.SurfaceRaised);
-        set[FieldRim] = effects ? Line(new(0,0), new(.62,1),
-            (0, Mix(p.Border, light ? Colors.Black : Colors.White, light ? .04 : .24)),
-            (.53, p.Border), (1, Mix(p.Border, p.Surface, .28)))
+        var glint = light ? Colors.Black : Colors.White;
+        set[FieldRim] = effects ? Line(new(0,0), new(1,1),
+            (0, Mix(p.Border, glint, light ? .10 : .46)), (.22, Mix(p.Border, glint, light ? .04 : .16)),
+            (.52, Mix(p.Border, p.Surface, .35)), (.80, p.Border), (1, Mix(p.Border, glint, light ? .06 : .26)))
             : new SolidColorBrush(p.Border);
         return set;
     }

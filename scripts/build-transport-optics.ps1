@@ -23,21 +23,24 @@ if ([string]::IsNullOrWhiteSpace($Fxc)) {
 }
 $repo = Split-Path -Parent $PSScriptRoot
 $ui = Join-Path $repo 'src\Dextromethorphan.App\UI'
-$source = Join-Path $ui 'TransportOptics.hlsl'
-$binary = Join-Path $ui 'TransportOptics.ps'
-$temp = [IO.Path]::GetTempFileName()
-try {
-    & $Fxc /nologo /T ps_2_0 /E main /O3 /Fo $temp $source
-    if ($LASTEXITCODE -ne 0) { throw "fxc.exe failed ($LASTEXITCODE)." }
-    if ($Check) {
-        if ((Get-FileHash -LiteralPath $temp).Hash -ne (Get-FileHash -LiteralPath $binary).Hash) {
-            throw 'Compiled shader differs from checked-in resource. Compare SDK version and shader edits.'
+# One shader serves the player and the navigation rail.
+foreach ($name in @('LiquidGlass')) {
+    $source = Join-Path $ui "$name.hlsl"
+    $binary = Join-Path $ui "$name.ps"
+    $temp = [IO.Path]::GetTempFileName()
+    try {
+        & $Fxc /nologo /T ps_2_0 /E main /O3 /Fo $temp $source
+        if ($LASTEXITCODE -ne 0) { throw "fxc.exe failed for $name ($LASTEXITCODE)." }
+        if ($Check) {
+            if ((Get-FileHash -LiteralPath $temp).Hash -ne (Get-FileHash -LiteralPath $binary).Hash) {
+                throw "Compiled $name shader differs from checked-in resource. Compare SDK version and shader edits."
+            }
+            Write-Output "$name.ps matches compiled source."
+        } else {
+            Copy-Item -LiteralPath $temp -Destination $binary
+            Get-FileHash -LiteralPath $binary
         }
-        Write-Output 'TransportOptics.ps matches compiled source.'
-    } else {
-        Copy-Item -LiteralPath $temp -Destination $binary
-        Get-FileHash -LiteralPath $binary
+    } finally {
+        Remove-Item -LiteralPath $temp
     }
-} finally {
-    Remove-Item -LiteralPath $temp
 }

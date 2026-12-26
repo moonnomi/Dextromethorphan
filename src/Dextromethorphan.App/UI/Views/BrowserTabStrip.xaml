@@ -26,7 +26,7 @@
                 <ItemsControl.ItemsPanel><ItemsPanelTemplate><StackPanel Orientation="Horizontal"/></ItemsPanelTemplate></ItemsControl.ItemsPanel>
                 <ItemsControl.ItemTemplate>
                     <DataTemplate>
-                        <Border x:Name="TabSurface" Margin="0,0,4,0" Width="{Binding HeaderWidth, RelativeSource={RelativeSource AncestorType=UserControl}}" Height="34" CornerRadius="8"
+                        <Border x:Name="TabSurface" Margin="0,0,4,0" Width="{Binding HeaderWidth, RelativeSource={RelativeSource AncestorType=UserControl}}" Height="34" CornerRadius="13"
                                 BorderThickness="1" BorderBrush="Transparent" Background="Transparent"
                                 PreviewMouseDown="Header_PreviewMouseDown">
                             <Grid>

@@ -63,6 +63,7 @@ public sealed class ShellPolishTests
         var outline = Assert.IsType<SolidColorBrush>(resources["SearchOutlineBrush"]).Color;
         Assert.Equal(255, outline.A);
         Assert.True(ThemeManager.ContrastRatio(outline, p.SurfaceRaised) >= 3);
+        Assert.True(ThemeManager.ContrastRatio(outline, GlassMaterials.FieldLipColor(p)) >= 3);
         var hc = new HighContrastThemePalette(Colors.Black, Colors.Yellow, Colors.Blue, Colors.White, Colors.Gray);
         ThemeManager.ApplyHighContrast(resources, hc);
         Assert.Equal(hc.WindowText, Assert.IsType<SolidColorBrush>(resources["SearchOutlineBrush"]).Color);
