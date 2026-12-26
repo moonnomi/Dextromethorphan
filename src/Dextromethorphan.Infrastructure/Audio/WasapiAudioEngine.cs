@@ -168,6 +168,14 @@ public sealed class WasapiAudioEngine : IAudioEngine
             : tap.Snapshot(bandCount);
     }
 
+    public int CopyAudibleSamples(Span<float> destination)
+    {
+        var tap = _visualizationTap;
+        return tap is not null && _state == PlaybackState.Playing && tap.TryCopyAudible(destination)
+            ? tap.WaveFormat.SampleRate
+            : 0;
+    }
+
     private TimeSpan Position
     {
         get
@@ -638,7 +646,8 @@ public sealed class WasapiAudioEngine : IAudioEngine
                 waveProvider,
                 canAnalyze: !isDsd)
             {
-                Enabled = _visualizationEnabled
+                Enabled = _visualizationEnabled,
+                OutputLatency = Math.Clamp(_profile.BufferMilliseconds, 2, 300) / 1000d
             };
             waveProvider = _visualizationTap;
             _timedProvider = new TimingWaveProvider(waveProvider);

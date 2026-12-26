@@ -59,10 +59,11 @@
                     </Grid>
                 </Border>
                 <StackPanel Width="{Binding Width, ElementName=HeroArtworkBorder}" Margin="0,16,0,0">
-                    <StackPanel Orientation="Horizontal">
+                    <DockPanel>
+                        <controls:RatingStars DockPanel.Dock="Right" Margin="0,-5,-5,-5" VerticalAlignment="Center"/>
                         <Border Width="18" Height="2" Margin="0,0,7,0" Background="{DynamicResource AccentBrush}" VerticalAlignment="Center"/>
-                        <TextBlock Text="NOW PLAYING" FontWeight="SemiBold" FontSize="10" Foreground="{DynamicResource TextMutedBrush}"/>
-                    </StackPanel>
+                        <TextBlock Text="NOW PLAYING" FontWeight="SemiBold" FontSize="10" Foreground="{DynamicResource TextMutedBrush}" VerticalAlignment="Center"/>
+                    </DockPanel>
                     <TextBlock Text="{Binding CurrentTitle}" FontSize="26" FontWeight="SemiBold" Margin="0,3,0,0"
                                TextTrimming="CharacterEllipsis" ToolTip="{Binding CurrentTitle}" AutomationProperties.Name="{Binding CurrentTitle}"/>
                     <TextBlock Text="{Binding CurrentArtist}" FontSize="14" Margin="0,3,0,0" Foreground="{DynamicResource TextMutedBrush}"

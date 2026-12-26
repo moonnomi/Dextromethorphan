@@ -23,13 +23,14 @@ if ([string]::IsNullOrWhiteSpace($Fxc)) {
 }
 $repo = Split-Path -Parent $PSScriptRoot
 $ui = Join-Path $repo 'src\Dextromethorphan.App\UI'
-# One shader serves the player and the navigation rail.
-foreach ($name in @('LiquidGlass')) {
+# One lens serves the player and the navigation rail; the other paints the full-screen player.
+foreach ($shader in @(@('LiquidGlass', 'ps_2_0'), @('Focus\FocusScene', 'ps_3_0'))) {
+    $name, $model = $shader
     $source = Join-Path $ui "$name.hlsl"
     $binary = Join-Path $ui "$name.ps"
     $temp = [IO.Path]::GetTempFileName()
     try {
-        & $Fxc /nologo /T ps_2_0 /E main /O3 /Fo $temp $source
+        & $Fxc /nologo /T $model /E main /O3 /Fo $temp $source
         if ($LASTEXITCODE -ne 0) { throw "fxc.exe failed for $name ($LASTEXITCODE)." }
         if ($Check) {
             if ((Get-FileHash -LiteralPath $temp).Hash -ne (Get-FileHash -LiteralPath $binary).Hash) {

@@ -13,9 +13,7 @@ internal readonly record struct ResponsiveShellMetrics(
     bool ShowSecondaryUtilities,
     double SearchWidth,
     double QueueMaximumWidth,
-    double PlayerIdentityWidth,
-    double PlayerUtilitiesWidth,
-    double VisualizerWidth)
+    double PlayerIdentityWidth)
 {
     public static ResponsiveShellMetrics ForWidth(double width)
     {
@@ -28,11 +26,7 @@ internal readonly record struct ResponsiveShellMetrics(
                 ShowSecondaryUtilities: false,
                 SearchWidth: 0,
                 QueueMaximumWidth: Math.Clamp(width * 0.34, 240, 280),
-                PlayerIdentityWidth: 190,
-                // A compact window without the queue can still use the wide dock.
-                // Leave room for the volume track after its fixed-width buttons.
-                PlayerUtilitiesWidth: 192,
-                VisualizerWidth: 0);
+                PlayerIdentityWidth: 190);
         }
 
         if (width < 1220)
@@ -43,9 +37,7 @@ internal readonly record struct ResponsiveShellMetrics(
                 ShowSecondaryUtilities: false,
                 SearchWidth: 170,
                 QueueMaximumWidth: 300,
-                PlayerIdentityWidth: 230,
-                PlayerUtilitiesWidth: 190,
-                VisualizerWidth: 0);
+                PlayerIdentityWidth: 230);
         }
 
         return new ResponsiveShellMetrics(
@@ -54,9 +46,7 @@ internal readonly record struct ResponsiveShellMetrics(
             ShowSecondaryUtilities: true,
             SearchWidth: 230,
             QueueMaximumWidth: double.PositiveInfinity,
-            PlayerIdentityWidth: 310,
-            PlayerUtilitiesWidth: 250,
-            VisualizerWidth: 58);
+            PlayerIdentityWidth: 310);
     }
 }
 

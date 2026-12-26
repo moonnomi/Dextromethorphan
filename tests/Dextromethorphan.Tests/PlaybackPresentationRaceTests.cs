@@ -87,6 +87,17 @@ public sealed partial class PlaybackLifecycleAndCoordinatorTests
     }
 
     [Fact]
+    public async Task LoveBecomesAvailableWhenASongStarts()
+    {
+        await using var h = new MainViewModelHarness();
+        Assert.False(h.ViewModel.LoveCommand.CanExecute(null));
+        var announced = false;
+        h.ViewModel.LoveCommand.CanExecuteChanged += (_, _) => announced |= h.ViewModel.LoveCommand.CanExecute(null);
+        await PlayFixture(h, FixtureSong(1));
+        Assert.True(announced); // a bound button stays greyed out without this
+    }
+
+    [Fact]
     public async Task PlayingRatingAndLoveSurvivePositionTicks()
     {
         await using var h = new MainViewModelHarness();

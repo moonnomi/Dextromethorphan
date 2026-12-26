@@ -39,7 +39,7 @@ public partial class SettingsWindow : Window
         new("Theme and accent", "Dark, Light, AMOLED, accent color, and contrast", "Appearance"),
         new("Liquid glass", "Navigation and playback glass, refraction strength, tint density, transparency", "Appearance"),
         new("Font and opacity", "Interface font, size, and surface opacity", "Appearance"),
-        new("Queue and fullscreen", "Panel width, visualizer, animations, and navigation", "Appearance"),
+        new("Queue and fullscreen", "Panel width, animations, waveform seek bar, and navigation", "Appearance"),
         new("Per-view settings", "Sort, density, cover size, quick filter, and columns", "Views"),
         new("Diagnostics", "Decoder check, safe mode, and private diagnostic bundle", "Diagnostics"),
         new("Import, backup, reset", "Portable settings and user-data recovery", "Data"),

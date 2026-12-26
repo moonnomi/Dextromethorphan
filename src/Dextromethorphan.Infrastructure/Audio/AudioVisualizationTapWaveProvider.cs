@@ -9,14 +9,13 @@ namespace Dextromethorphan.Infrastructure.Audio;
 /// </summary>
 internal sealed class AudioVisualizationTapWaveProvider : IWaveProvider
 {
-    private const int RingSize = 8192;
     private const int FftSize = 2048;
     private static readonly double[] Window = Enumerable.Range(0, FftSize)
         .Select(i => .5 - .5 * Math.Cos(2 * Math.PI * i / (FftSize - 1)))
         .ToArray();
     private readonly IWaveProvider _source;
     private readonly bool _canAnalyze;
-    private readonly float[] _ring = new float[RingSize];
+    private readonly float[] _ring;
     private readonly double[] _real = new double[FftSize];
     private readonly double[] _imaginary = new double[FftSize];
     private readonly double[] _smoothed = new double[96];
@@ -25,6 +24,9 @@ internal sealed class AudioVisualizationTapWaveProvider : IWaveProvider
     private int _sampleCount;
     private volatile bool _enabled;
     private long _outputFrames, _nonFiniteSamples;
+    private long _capturedFrames, _capturedAt;
+    private double _playhead;
+    private long _playheadAt;
     private long _measurementSequence;
     private long _measuredFrames;
     private double _measuredRms;
@@ -66,10 +68,16 @@ internal sealed class AudioVisualizationTapWaveProvider : IWaveProvider
         _source = source;
         WaveFormat = source.WaveFormat;
         _canAnalyze = canAnalyze && Supports(WaveFormat);
+        // Room for the longest analysis window behind a deep output buffer, at any sample rate.
+        _ring = new float[_canAnalyze
+            ? (int)System.Numerics.BitOperations.RoundUpToPowerOf2((uint)Math.Max(8192, WaveFormat.SampleRate * 3 / 5))
+            : 2];
     }
 
     public WaveFormat WaveFormat { get; }
     public bool Enabled { get => _enabled; set => _enabled = value; }
+    /// <summary>How far ahead of the speakers samples pass through here, in seconds.</summary>
+    public double OutputLatency { get; init; }
 
     public int Read(byte[] buffer, int offset, int count)
     {
@@ -117,6 +125,38 @@ internal sealed class AudioVisualizationTapWaveProvider : IWaveProvider
         Array.Clear(_smoothed);
         Volatile.Write(ref _writeIndex, 0);
         Volatile.Write(ref _sampleCount, 0);
+        _playhead = 0;
+    }
+
+    /// <summary>
+    /// Copies the mono samples being heard right now, oldest first. The device pulls audio in
+    /// blocks well ahead of time, so the newest samples would arrive early and in visible jerks;
+    /// a playhead that runs on the wall clock and follows the blocks turns that into a smooth feed.
+    /// Call from one thread. Returns false when there is nothing to read yet.
+    /// </summary>
+    public bool TryCopyAudible(Span<float> destination)
+    {
+        if (!_enabled || !_canAnalyze) return false;
+        long captured = Volatile.Read(ref _capturedFrames), at = Volatile.Read(ref _capturedAt);
+        var now = System.Diagnostics.Stopwatch.GetTimestamp();
+        double rate = WaveFormat.SampleRate;
+        var since = System.Diagnostics.Stopwatch.GetElapsedTime(at, now).TotalSeconds;
+        if (captured < destination.Length || since > .6) return false; // starved: paused or stopped
+        var audible = captured - OutputLatency * rate + since * rate;
+        if (_playhead <= 0 || Math.Abs(audible - _playhead) > rate * .25) _playhead = audible;
+        else
+        {
+            var step = System.Diagnostics.Stopwatch.GetElapsedTime(_playheadAt, now).TotalSeconds;
+            _playhead += step * rate;
+            _playhead += (audible - _playhead) * (1 - Math.Exp(-step * 3));
+        }
+        _playheadAt = now;
+
+        var behind = Math.Clamp(captured - (long)_playhead, 0, _ring.Length - destination.Length);
+        var start = Volatile.Read(ref _writeIndex) - behind - destination.Length;
+        for (var i = 0; i < destination.Length; i++)
+            destination[i] = _ring[(int)((start + i) & (_ring.Length - 1))];
+        return true;
     }
 
     public AudioVisualizationSnapshot Snapshot(int requestedBandCount)
@@ -199,14 +239,16 @@ internal sealed class AudioVisualizationTapWaveProvider : IWaveProvider
             for (var channel = 0; channel < channels; channel++)
                 mixed += ReadSample(buffer, frame + channel * bytesPerSample);
             _ring[write] = (float)(mixed / channels);
-            write = (write + 1) & (RingSize - 1);
+            write = (write + 1) & (_ring.Length - 1);
             captured++;
         }
         Volatile.Write(ref _writeIndex, write);
+        Volatile.Write(ref _capturedAt, System.Diagnostics.Stopwatch.GetTimestamp());
+        Volatile.Write(ref _capturedFrames, _capturedFrames + captured);
         if (captured > 0)
             Volatile.Write(
                 ref _sampleCount,
-                Math.Min(RingSize, Volatile.Read(ref _sampleCount) + captured));
+                Math.Min(_ring.Length, Volatile.Read(ref _sampleCount) + captured));
     }
 
     private double ReadSample(byte[] buffer, int offset)
@@ -236,10 +278,10 @@ internal sealed class AudioVisualizationTapWaveProvider : IWaveProvider
     private void CopyLatestSamples()
     {
         var end = Volatile.Read(ref _writeIndex);
-        var start = (end - FftSize + RingSize) & (RingSize - 1);
+        var start = (end - FftSize + _ring.Length) & (_ring.Length - 1);
         for (var i = 0; i < FftSize; i++)
         {
-            _real[i] = _ring[(start + i) & (RingSize - 1)];
+            _real[i] = _ring[(start + i) & (_ring.Length - 1)];
             _imaginary[i] = 0;
         }
     }

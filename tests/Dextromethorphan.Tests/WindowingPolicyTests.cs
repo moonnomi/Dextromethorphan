@@ -5,18 +5,17 @@ namespace Dextromethorphan.Tests;
 public sealed class WindowingPolicyTests
 {
     [Theory]
-    [InlineData(800, "Compact", false, false, 190, 192)]
-    [InlineData(1024, "Medium", true, false, 230, 190)]
-    [InlineData(1366, "Expanded", true, true, 310, 250)]
-    [InlineData(1920, "Expanded", true, true, 310, 250)]
-    [InlineData(3440, "Expanded", true, true, 310, 250)]
+    [InlineData(800, "Compact", false, false, 190)]
+    [InlineData(1024, "Medium", true, false, 230)]
+    [InlineData(1366, "Expanded", true, true, 310)]
+    [InlineData(1920, "Expanded", true, true, 310)]
+    [InlineData(3440, "Expanded", true, true, 310)]
     public void ResponsiveShellPreservesPrimaryPlaybackSpace(
         double width,
         string expectedClass,
         bool fullSearch,
         bool secondaryUtilities,
-        double identityWidth,
-        double utilityWidth)
+        double identityWidth)
     {
         var metrics = ResponsiveShellMetrics.ForWidth(width);
 
@@ -24,8 +23,8 @@ public sealed class WindowingPolicyTests
         Assert.Equal(fullSearch, metrics.ShowFullSearch);
         Assert.Equal(secondaryUtilities, metrics.ShowSecondaryUtilities);
         Assert.Equal(identityWidth, metrics.PlayerIdentityWidth);
-        Assert.Equal(utilityWidth, metrics.PlayerUtilitiesWidth);
-        Assert.True(width - identityWidth - utilityWidth >= 300);
+        // The player uses this width on both sides, so Play stays centred.
+        Assert.True(width - identityWidth * 2 >= 300);
     }
 
     [Fact]
@@ -36,7 +35,6 @@ public sealed class WindowingPolicyTests
         Assert.Equal(272, metrics.QueueMaximumWidth, precision: 3);
         Assert.False(metrics.ShowFullSearch);
         Assert.Equal(0, metrics.SearchWidth);
-        Assert.Equal(0, metrics.VisualizerWidth);
     }
 
     [Theory]
@@ -263,6 +261,9 @@ public sealed class WindowingPolicyTests
             "pressedKey == Key.Escape && _isFullScreen",
             mainWindow,
             StringComparison.Ordinal);
+        // F11 belongs to regular full screen; only the player's button and menu open the focus view.
+        var keys = mainWindow[mainWindow.IndexOf("void Window_PreviewKeyDown", StringComparison.Ordinal)..];
+        Assert.DoesNotContain("ToggleFocusView", keys, StringComparison.Ordinal);
     }
 
     private static WindowPlacementRecord Placement(

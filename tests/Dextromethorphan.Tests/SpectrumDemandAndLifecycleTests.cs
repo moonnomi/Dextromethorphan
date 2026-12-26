@@ -88,6 +88,12 @@ public sealed class SpectrumDemandAndLifecycleTests(ITestOutputHelper output)
             var dsdTrack = pcmTrack with { Id = 2, Path = "C:\\music\\dsd.dsf", Codec = "DSD" };
 
             harness.ViewModel.AnimationsEnabled = true;
+            // The full-screen view listens whatever the bar's own spectrum is set to, and lets go when it closes.
+            harness.ViewModel.SetFocusViewListens(true);
+            Assert.True(harness.Audio.LastVisualizationEnabled);
+            Assert.False(harness.ViewModel.IsSpectrumRenderingActive);
+            harness.ViewModel.SetFocusViewListens(false);
+            Assert.False(harness.Audio.LastVisualizationEnabled);
             harness.ViewModel.VisualizerEnabled = true;
             Assert.True(harness.Settings.Current.VisualizerEnabled);
 
@@ -115,9 +121,9 @@ public sealed class SpectrumDemandAndLifecycleTests(ITestOutputHelper output)
 
             void ApplyWidth(double width)
             {
-                var metrics = ResponsiveShellMetrics.ForWidth(width);
-                harness.ViewModel.SetShellAllowsSpectrum(metrics.VisualizerWidth > 0);
-                visualizer.Width = metrics.VisualizerWidth;
+                var allowed = width >= 1220;
+                harness.ViewModel.SetShellAllowsSpectrum(allowed);
+                visualizer.Width = allowed ? 58 : 0;
             }
 
             try

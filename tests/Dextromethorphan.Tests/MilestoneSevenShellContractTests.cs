@@ -40,6 +40,30 @@ public sealed class MilestoneSevenShellContractTests
     }
 
     [Fact]
+    public void PlayerBarCarriesOnlyEssentialControlsAndTheRestHaveAHome()
+    {
+        var main = Load("src/Dextromethorphan.App/MainWindow.xaml");
+        var body = NamedElement(main, "PlayerBody");
+        var controls = body.Descendants()
+            .Where(element => element.Name.LocalName is "Button" or "Slider" or "PlaybackSeekSlider")
+            .Select(element => Attribute(element, "Name") ?? Attribute(element, "Command"))
+            .ToArray();
+        Assert.Equal(
+        [
+            "TransportArtworkButton", "TransportTitleButton", "ShuffleButton",
+            "{Binding PreviousCommand}", "{Binding TogglePlaybackCommand}", "{Binding NextCommand}", "RepeatButton", "SeekSlider",
+            "VolumeButton", "TransportQueueButton", "FocusViewButton", "PlaybackMenuButton"
+        ], controls);
+
+        var volume = NamedElement(main, "VolumeSlider");
+        Assert.Contains(NamedElement(main, "VolumePill"), volume.Ancestors());
+        Assert.Equal("Vertical", Attribute(volume, "Orientation"));
+        Assert.Single(
+            Load("src/Dextromethorphan.App/UI/Views/NowPlayingView.xaml").Descendants(),
+            element => element.Name.LocalName == "RatingStars");
+    }
+
+    [Fact]
     public void NowPlayingInspectorHasMutuallySelectableLyricsAndDetails()
     {
         var main = Load("src/Dextromethorphan.App/MainWindow.xaml");

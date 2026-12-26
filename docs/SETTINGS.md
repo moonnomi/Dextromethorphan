@@ -20,13 +20,14 @@ or stored glass preferences. Appearance reset returns to Astra.
 
 Dark, Light, and AMOLED are live themes. Theme, accent, interface font, font
 size, background opacity, queue visibility and width, fullscreen navigation,
-animations, the spectrum visualizer, opt-in cached waveform seek bar, cover size,
+animations, opt-in cached waveform seek bar, cover size,
 and Now Playing modules can all be changed from the interface.
 
-Spectrum rendering is demand-gated (`SpectrumRenderingPolicy`): when the shell
-narrows below 1220 DIPs, minimizes, pauses playback, runs in Safe Mode,
-enables reduced motion, or plays DSD/DoP audio, FFT taps and frame timers stop
-without overwriting the saved `VisualizerEnabled` preference.
+The player bar no longer shows a spectrum; the visualizer lives in the focus
+view. A saved `VisualizerEnabled` preference is kept. The bar's rendering stays
+demand-gated (`SpectrumRenderingPolicy`): with no visible spectrum, when minimized
+or paused, in Safe Mode, with reduced motion, or for DSD/DoP audio, FFT taps and
+frame timers do not run.
 
 The cached waveform seek bar (`WaveformSeekBarEnabled`) is off by default and
 never decodes DSD/DoP tracks or runs in Safe Mode; when enabled, background-computed

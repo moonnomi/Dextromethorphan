@@ -56,6 +56,7 @@ public partial class MainWindow
         PlayerBody.RenderTransform = _faceScale;
         FloatingTransport.RenderTransformOrigin = PlayerBody.RenderTransformOrigin = new Point(.5, .5);
         AttachPressSprings();
+        InitializeVolumePill();
         RefitTransport();
     }
 
@@ -84,6 +85,7 @@ public partial class MainWindow
         StopTransportClock();
         ClearTransportGrab();
         RestGlass();
+        CloseVolume(animate: false); // its icon is about to move
         ApplyPlayerLayoutChrome();
         SetTransportPose(CommittedTransportPose());
     }
@@ -232,8 +234,7 @@ public partial class MainWindow
     {
         if (IsClassicLayout || TransportStage.ActualWidth < 1) return;
         if (MiniOptionsButton.IsKeyboardFocusWithin ||
-            detached && (PlayerUtilities.IsKeyboardFocusWithin || LoveButton.IsKeyboardFocusWithin ||
-                TransportRating.IsKeyboardFocusWithin || ShuffleButton.IsKeyboardFocusWithin || RepeatButton.IsKeyboardFocusWithin))
+            detached && (PlayerUtilities.IsKeyboardFocusWithin || ShuffleButton.IsKeyboardFocusWithin || RepeatButton.IsKeyboardFocusWithin))
             TransportGrip.Focus();
         _miniDetached = detached;
         // Fixed Now Playing content must end above the dock. When it becomes
@@ -462,6 +463,7 @@ public partial class MainWindow
     {
         _squareFace = mini;
         var star = new GridLength(1, GridUnitType.Star);
+        CloseVolume(animate: false);
         var zero = new GridLength(0);
         PlayerBody.Margin = mini ? new Thickness(18, 31, 18, 12) : new Thickness(14, 16, 14, 6);
         PlayerBody.RowDefinitions[1].Height = new GridLength(mini ? 48 : 24);
@@ -493,9 +495,7 @@ public partial class MainWindow
             Grid.SetRowSpan(PlayerIdentity, 1);
             Grid.SetColumn(TransportSeek, 0);
             TransportSeek.Margin = new Thickness(0);
-            ShuffleButton.Visibility = RepeatButton.Visibility = LoveButton.Visibility =
-                TransportRating.Visibility = Visibility.Collapsed;
-            ViewModel.SetShellAllowsSpectrum(false);
+            ShuffleButton.Visibility = RepeatButton.Visibility = Visibility.Collapsed;
         }
         else
         {

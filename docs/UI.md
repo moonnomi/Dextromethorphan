@@ -8,7 +8,7 @@ Branding is derived from the supplied open-record and waveform mark. Compact sur
 
 Album art and library rows stay matte. The floating transport is the main glass layer. Search, the active navigation pill, the collection tab, the smoked queue and menus give quieter echoes without putting blur under large blocks of text. Keyboard focus remains distinct from selection.
 
-The transport is an inset, width-capped overlay inside the current browsing pane. The same album covers and song rows continue all the way behind its rounded body and through the visible gutters. The rail and the queue (on either side) own separate space. Native buttons, labels and sliders render above the lens, not inside the shader. The transport reflows when the shelf narrows, with shuffle, repeat, visualizer and ratings still available under **More playback options**. A trailing inset after the final item keeps it reachable; it is not a permanent footer. The mouse wheel passes from the glass to the real scrolling surface below it.
+The transport is an inset, width-capped overlay inside the current browsing pane. The same album covers and song rows continue all the way behind its rounded body and through the visible gutters. The rail and the queue (on either side) own separate space. Native buttons, labels and sliders render above the lens, not inside the shader. The bar shows only the cover, title, shuffle, previous/play/next, repeat, the timeline, volume, queue, focus view and **More playback options**. Its two sides are equal, so Play sits in the true centre. Volume is a single icon that mutes on click; a vertical glass slider rises from it on hover, wheel or keyboard focus (Up/Down). Ratings sit in Now Playing. Love and rating are under **More playback options**, as are shuffle and repeat in the mini-player and on very narrow shelves. A trailing inset after the final item keeps it reachable; it is not a permanent footer. The mouse wheel passes from the glass to the real scrolling surface below it.
 
 The shader samples a bounded, coordinate-registered live WPF brush of a sibling visual in the same window. Scrolling, navigation and artwork decode update the optical input as they happen. The transport does not allocate bitmaps, capture the desktop or feed its own controls back into the scene. There is no settle delay, stale-frame crossfade or animation clock driving an idle lens. **⋯ → Now Playing modules → Ambience mode** optionally tints the controls and active navigation from the current album; it does not recolor the library.
 
@@ -22,7 +22,18 @@ The rail's faint runout grooves are fixed to the sidebar and visible even in an 
 
 The production shader uses a compatible WPF tier-2 hardware surface and a bounded render target. In Windows **Contrast themes**, with **Transparency effects** disabled, in safe mode, or without a compatible renderer, the same floating, keyboard-accessible controls use a solid theme-colored plate.
 
-Regular .NET builds embed the checked-in shader. After editing `LiquidGlass.hlsl`, developers with the Windows SDK can regenerate it with `./scripts/build-transport-optics.ps1` or verify the bytecode with `-Check`. A test-only software render of the same shader can prove pixel displacement in an offscreen WPF capture; it is not a production software fallback.
+### Focus view
+
+The focus button in the player bar (a small cover, lyrics and ribbon) and **⋯** in the mini-player open `FocusWindow`: a window of its own over the whole monitor, so the library beneath keeps its size, scroll position and selection. It grows out of the application's rectangle while the cover flies from the player bar to its place, and folds back the same way on Esc. It has no key of its own: **F11** (also in **⋯**) is regular full screen, and the focus view can be opened from there too.
+
+- **Cover:** floats at the top left beside the lyrics, or in the middle when a song has none. Tags such as `[au: instrumental]` do not count as lyrics.
+- **Visualizer:** `FocusScene.hlsl` (shader model 3) melts the cover into a slowly moving backdrop and draws ribbons in its three strongest colours. The bass is nearest the cover, treble runs outwards, and each ribbon hears the music slightly later than the one before. `MusicPulse` analyses the samples being heard at that moment (`IAudioEngine.CopyAudibleSamples`), not the ones just handed to the device. Without shader model 3 a still gradient of the same colours is shown.
+- **Lyrics:** `LivingLyrics` enlarges and lights the current line, blurs lines by distance and lets everything drift slightly. Files with word timing light up word by word; files with only line timing light the whole line in a quick ripple rather than guessing. Pauses of three seconds or more show three filling dots. Click a line to jump to it; the wheel browses and returns after a moment.
+- **Controls** appear when the pointer moves and hide, with the pointer, after a few seconds. The display stays awake while music plays here.
+
+With reduced motion the scene stands still and lines change without springs. While the view is open the library beneath is not drawn. Resting lyric lines are single cached textures, so a frame costs one full-screen draw and a handful of quads.
+
+Regular .NET builds embed the checked-in shader. After editing `LiquidGlass.hlsl` or `Focus/FocusScene.hlsl`, developers with the Windows SDK can regenerate it with `./scripts/build-transport-optics.ps1` or verify the bytecode with `-Check`. A test-only software render of the same shader can prove pixel displacement in an offscreen WPF capture; it is not a production software fallback.
 
 ## Navigation
 

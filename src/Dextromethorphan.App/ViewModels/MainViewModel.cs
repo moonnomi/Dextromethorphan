@@ -833,7 +833,7 @@ public sealed partial class MainViewModel : ObservableObject
             EditMetadataCommand.RaiseCanExecuteChanged();
         }
     }
-    public Track? CurrentTrack { get => _currentTrack; private set { if (!string.Equals(_currentTrack?.Path, value?.Path, StringComparison.OrdinalIgnoreCase)) ResetManualLyricSearch(); if (Set(ref _currentTrack, value)) { Raise(nameof(HasCurrentTrack)); Raise(nameof(CurrentTitle)); Raise(nameof(CurrentArtist)); Raise(nameof(CurrentArtworkPath)); Raise(nameof(LoveGlyph)); Raise(nameof(LoveText)); Raise(nameof(CurrentRating)); Raise(nameof(CanEditLyrics)); Raise(nameof(CurrentTrackHasPlaybackOverride)); Raise(nameof(PlaybackProcessingText)); RaiseLyricsState(); UpdateSeekStatusText(); RefreshWaveformSeekBar(); ReloadLyricsCommand.RaiseCanExecuteChanged(); FetchOnlineLyricsCommand.RaiseCanExecuteChanged(); ToggleLyricsEditorCommand.RaiseCanExecuteChanged(); SaveLyricsCommand.RaiseCanExecuteChanged(); SetCurrentRatingCommand.RaiseCanExecuteChanged(); SaveTrackPlaybackOverrideCommand.RaiseCanExecuteChanged(); ClearTrackPlaybackOverrideCommand.RaiseCanExecuteChanged(); AddBookmarkCommand.RaiseCanExecuteChanged(); } } }
+    public Track? CurrentTrack { get => _currentTrack; private set { if (!string.Equals(_currentTrack?.Path, value?.Path, StringComparison.OrdinalIgnoreCase)) ResetManualLyricSearch(); if (Set(ref _currentTrack, value)) { Raise(nameof(HasCurrentTrack)); Raise(nameof(CurrentTitle)); Raise(nameof(CurrentArtist)); Raise(nameof(CurrentArtworkPath)); Raise(nameof(LoveGlyph)); Raise(nameof(LoveText)); Raise(nameof(CurrentRating)); Raise(nameof(CanEditLyrics)); Raise(nameof(CurrentTrackHasPlaybackOverride)); Raise(nameof(PlaybackProcessingText)); RaiseLyricsState(); UpdateSeekStatusText(); RefreshWaveformSeekBar(); ReloadLyricsCommand.RaiseCanExecuteChanged(); FetchOnlineLyricsCommand.RaiseCanExecuteChanged(); ToggleLyricsEditorCommand.RaiseCanExecuteChanged(); SaveLyricsCommand.RaiseCanExecuteChanged(); SetCurrentRatingCommand.RaiseCanExecuteChanged(); LoveCommand.RaiseCanExecuteChanged(); SaveTrackPlaybackOverrideCommand.RaiseCanExecuteChanged(); ClearTrackPlaybackOverrideCommand.RaiseCanExecuteChanged(); AddBookmarkCommand.RaiseCanExecuteChanged(); } } }
     public IReadOnlyList<QueueEntryViewModel> SelectedQueueEntries
     {
         get => _selectedQueueEntries;
@@ -1355,6 +1355,19 @@ public sealed partial class MainViewModel : ObservableObject
             RunOnUi(UpdateSpectrumRenderingDemand);
     }
 
+    private bool _focusViewListens;
+    private bool _isAudioTapEnabled;
+
+    /// <summary>The full-screen view draws from the live signal, whatever the player bar shows.</summary>
+    internal void SetFocusViewListens(bool listens)
+    {
+        _focusViewListens = listens;
+        UpdateSpectrumRenderingDemand();
+    }
+
+    internal int CopyAudibleSamples(Span<float> destination) => _audio.CopyAudibleSamples(destination);
+    internal PlaybackSnapshot PlaybackNow => _audio.Snapshot;
+
     private void UpdateSpectrumRenderingDemand()
     {
         var shouldRender = SpectrumRenderingPolicy.ShouldRender(new SpectrumDemandInputs(
@@ -1371,9 +1384,14 @@ public sealed partial class MainViewModel : ObservableObject
             IsAudioSupported: _isAudioSupportedForSpectrum,
             IsShuttingDown: _isShuttingDown));
 
+        var listen = shouldRender || _focusViewListens && !IsSafeMode && !_isShuttingDown;
+        if (_isAudioTapEnabled != listen)
+        {
+            _isAudioTapEnabled = listen;
+            _audio.SetVisualizationEnabled(listen);
+        }
         if (_isSpectrumRenderingActive == shouldRender) return;
         _isSpectrumRenderingActive = shouldRender;
-        _audio.SetVisualizationEnabled(shouldRender);
         Raise(nameof(IsSpectrumRenderingActive));
     }
 

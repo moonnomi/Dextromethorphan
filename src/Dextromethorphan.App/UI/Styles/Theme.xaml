@@ -1045,6 +1045,46 @@
         </Setter>
     </Style>
     <Style TargetType="Slider" BasedOn="{StaticResource ThemedSliderStyle}"/>
+    <!-- The code behind maps the pointer with this 14-high thumb. -->
+    <Style x:Key="VerticalSliderStyle" TargetType="Slider">
+        <Setter Property="Foreground" Value="{DynamicResource AccentBrush}"/>
+        <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="Slider">
+                    <Grid Background="Transparent">
+                        <Border x:Name="FocusRing" Width="20" Margin="0,-4" CornerRadius="10" BorderThickness="1"
+                                BorderBrush="{DynamicResource AccentBrush}" Opacity="0"/>
+                        <Border Width="5" Margin="0,4" CornerRadius="2.5" Background="{DynamicResource TextMutedBrush}" Opacity=".35"/>
+                        <Track x:Name="PART_Track" Orientation="Vertical">
+                            <Track.DecreaseRepeatButton>
+                                <RepeatButton Background="{TemplateBinding Foreground}" IsTabStop="False" Command="Slider.DecreaseLarge">
+                                    <RepeatButton.Template><ControlTemplate TargetType="RepeatButton">
+                                        <Border Width="5" Margin="0,-3,0,4" CornerRadius="2.5" Background="{TemplateBinding Background}"/>
+                                    </ControlTemplate></RepeatButton.Template>
+                                </RepeatButton>
+                            </Track.DecreaseRepeatButton>
+                            <Track.Thumb>
+                                <Thumb Width="14" Height="14" Background="{TemplateBinding Foreground}">
+                                    <Thumb.Template><ControlTemplate TargetType="Thumb">
+                                        <Ellipse Fill="{TemplateBinding Background}"/>
+                                    </ControlTemplate></Thumb.Template>
+                                </Thumb>
+                            </Track.Thumb>
+                            <Track.IncreaseRepeatButton>
+                                <RepeatButton IsTabStop="False" Command="Slider.IncreaseLarge">
+                                    <RepeatButton.Template><ControlTemplate TargetType="RepeatButton"><Border Background="Transparent"/></ControlTemplate></RepeatButton.Template>
+                                </RepeatButton>
+                            </Track.IncreaseRepeatButton>
+                        </Track>
+                    </Grid>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="FocusRing" Property="Opacity" Value=".6"/></Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
     <sys:Double x:Key="ScrollBarThickness">14</sys:Double>
     <Style x:Key="ThemedScrollBarStyle" TargetType="ScrollBar">
         <Setter Property="Background" Value="Transparent"/><Setter Property="Width" Value="Auto"/><Setter Property="Height" Value="Auto"/><Setter Property="Focusable" Value="False"/>

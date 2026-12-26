@@ -613,7 +613,6 @@
                             <CheckBox Content="Use interface animations" IsChecked="{Binding AnimationsEnabled}" Margin="0,10,0,0"/>
                             <CheckBox Content="Glow around bottom-player artwork" IsChecked="{Binding PlayerArtworkGlow}" Margin="0,10,0,0"/>
                             <CheckBox Content="Glow around Now Playing artwork" IsChecked="{Binding NowPlayingArtworkGlow}" Margin="0,10,0,0"/>
-                            <CheckBox Content="Enable visualizer" IsChecked="{Binding VisualizerEnabled}" Margin="0,10,0,0"/>
                             <CheckBox Content="Show cached waveform in seek bar (PCM only)"
                                       IsChecked="{Binding WaveformSeekBarEnabled}"
                                       Margin="0,10,0,0"

@@ -478,7 +478,7 @@ public partial class MainWindow : Window
     {
         menu.Items.Clear();
         menu.DataContext = ViewModel;
-        AppendCompactTransportOptions(menu);
+        AppendTransportOptions(menu);
         var addBookmark = new MenuItem { Header = $"Add bookmark at {ViewModel.PositionText}" };
         addBookmark.Click += (_, _) =>
         {
@@ -1763,16 +1763,15 @@ public partial class MainWindow : Window
                 var critical = new List<FrameworkElement>
                 {
                     SeekSlider,
-                    VolumeSlider,
+                    VolumeButton,
                     SettingsButton,
-                    FullScreenButton
+                    FocusViewButton
                 };
                 critical.AddRange(transportButtons);
                 if (searchAccess is not null) critical.Add(searchAccess);
                 if (scenario.Queue && _queuePanel is not null) critical.Add(_queuePanel);
                 var controlsInside = critical.All(IsInsideShell)
                                      && SeekSlider.ActualWidth >= 80
-                                     && VolumeSlider.ActualWidth >= 32
                                      && transportButtons.Length >= 3
                                      && LibraryNav.Children.OfType<RadioButton>().All(tab =>
                                          tab.IsVisible && tab.ActualWidth >= 32 && tab.ActualHeight >= 32 && IsInsideShell(tab))
@@ -1847,7 +1846,7 @@ public partial class MainWindow : Window
                                           && Math.Abs(ActualWidth - expectedWorkArea.Width) <= 1
                                           && Math.Abs(ActualHeight - expectedWorkArea.Height) <= 1
                                           && IsInsideShell(SeekSlider)
-                                          && IsInsideShell(FullScreenButton);
+                                          && IsInsideShell(FocusViewButton);
             ExitFullScreen();
         }
         finally
@@ -2451,6 +2450,7 @@ public partial class MainWindow : Window
         UpdateVolumeFromPointer(e);
         _isVolumeDragging = false;
         VolumeSlider.ReleaseMouseCapture();
+        RefreshVolumeReveal();
         e.Handled = true;
     }
 
@@ -2462,8 +2462,10 @@ public partial class MainWindow : Window
 
     private static void SetSliderFromPointer(Slider slider, MouseEventArgs e)
     {
-        var width = Math.Max(1, slider.ActualWidth);
-        var ratio = Math.Clamp(e.GetPosition(slider).X / width, 0, 1);
+        var point = e.GetPosition(slider);
+        var ratio = slider.Orientation == Orientation.Vertical
+            ? VerticalRatio(point.Y, slider.ActualHeight)
+            : Math.Clamp(point.X / Math.Max(1, slider.ActualWidth), 0, 1);
         slider.SetCurrentValue(RangeBase.ValueProperty, slider.Minimum + ((slider.Maximum - slider.Minimum) * ratio));
     }
 
@@ -2491,8 +2493,7 @@ public partial class MainWindow : Window
             ? WindowState.Normal
             : WindowState.Maximized;
     }
-    private async void FullScreen_Click(object sender, RoutedEventArgs e) =>
-        await ToggleFullScreenAsync();
+    private void FocusView_Click(object sender, RoutedEventArgs e) => ToggleFocusView();
 
     private async Task ToggleFullScreenAsync()
     {
@@ -2560,9 +2561,6 @@ public partial class MainWindow : Window
         Width = monitorBounds.Width;
         Height = monitorBounds.Height;
         _isFullScreen = true;
-        FullScreenButton.Content = "\uE73F";
-        FullScreenButton.ToolTip = "Exit full screen (F11 or Esc)";
-        AutomationProperties.SetName(FullScreenButton, "Exit full screen");
     }
 
     private void ExitFullScreen()
@@ -2581,9 +2579,6 @@ public partial class MainWindow : Window
         if (_fullScreenRestoreState == WindowState.Maximized)
             WindowState = WindowState.Maximized;
         _isFullScreen = false;
-        FullScreenButton.Content = "\uE740";
-        FullScreenButton.ToolTip = "Full screen (F11)";
-        AutomationProperties.SetName(FullScreenButton, "Enter full screen");
     }
 
     private Task AnimateShellAsync(
@@ -2659,7 +2654,8 @@ public partial class MainWindow : Window
             || pressedKey == Key.Escape && _isFullScreen)
         {
             e.Handled = true;
-            if (!e.IsRepeat) await ToggleFullScreenAsync();
+            if (e.IsRepeat) return;
+            await ToggleFullScreenAsync();
             return;
         }
         // ButtonBase consumes Space during its own key handling. Route the
@@ -2745,6 +2741,7 @@ public partial class MainWindow : Window
     {
         if (_allowClose) return;
         e.Cancel = true;
+        _focusWindow?.Close();
         if (_isFullScreen) ExitFullScreen();
         _windowPlacement.Save(this);
         await ViewModel.ShutdownAsync();

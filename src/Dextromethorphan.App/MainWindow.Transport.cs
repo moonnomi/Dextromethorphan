@@ -35,6 +35,7 @@ public partial class MainWindow
         _isVolumeDragging = false;
         // Volume is live; keep the last applied value and relinquish only our own capture.
         if (VolumeSlider.IsMouseCaptured) VolumeSlider.ReleaseMouseCapture();
+        RefreshVolumeReveal();
         return true;
     }
 
@@ -56,11 +57,11 @@ public partial class MainWindow
         var compact = width < CompactPlayerWidth;
         // The shelf, not the monitor, owns the transport. A left or right inspector
         // can make it compact while the main window is still quite wide.
-        var first = compact ? new GridLength(1, GridUnitType.Star)
-            : new GridLength(Math.Min(shell.PlayerIdentityWidth, Math.Clamp(width * .275, 166, 246)));
-        var middle = compact ? new GridLength(142) : new GridLength(1, GridUnitType.Star);
-        var roomForSpectrum = shell.VisualizerWidth > 0 && width >= 818;
-        var utility = compact ? 0 : Math.Min(shell.PlayerUtilitiesWidth, roomForSpectrum ? 250 : 198);
+        // Equal sides keep Play in the true centre of the glass.
+        var side = Math.Min(shell.PlayerIdentityWidth, Math.Clamp(width * .265, 186, 300));
+        var first = compact ? new GridLength(1, GridUnitType.Star) : new GridLength(side);
+        var middle = compact ? new GridLength(width < 372 ? 136 : 200) : new GridLength(1, GridUnitType.Star);
+        var utility = compact ? 0 : side;
         PlayerBody.ColumnDefinitions[0].Width = first;
         PlayerBody.ColumnDefinitions[1].Width = middle;
         PlayerBody.ColumnDefinitions[2].Width = new GridLength(utility);
@@ -70,19 +71,14 @@ public partial class MainWindow
         Grid.SetColumn(PlayerUtilities, compact ? 1 : 2);
         Grid.SetRow(PlayerUtilities, compact ? 1 : 0);
         Grid.SetRowSpan(PlayerUtilities, compact ? 1 : 2);
-        var longForm = compact ? Visibility.Collapsed : Visibility.Visible;
-        ShuffleButton.Visibility = RepeatButton.Visibility = VisualizerButton.Visibility = longForm;
-        TransportRating.Visibility = longForm;
-        LoveButton.Visibility = width < 420 ? Visibility.Collapsed : Visibility.Visible;
-        FullScreenButton.Height = compact ? 24 : 32;
-        FullScreenButton.Width = compact ? 26 : 32;
-        TransportQueueButton.Height = compact ? 24 : 32;
-        TransportQueueButton.Width = compact ? 26 : 32;
-        PlaybackMenuButton.Height = compact ? 24 : 26;
-        PlaybackMenuButton.Width = compact ? 25 : 30;
-        LiveSpectrum.Width = roomForSpectrum ? 39 : 0;
-        LiveSpectrum.Margin = roomForSpectrum ? new Thickness(3, 0, 4, 0) : default;
-        ViewModel.SetShellAllowsSpectrum(roomForSpectrum);
+        // Below this the title would have no room left; both modes then move to More.
+        ShuffleButton.Visibility = RepeatButton.Visibility = width < 372 ? Visibility.Collapsed : Visibility.Visible;
+        ShuffleButton.Width = RepeatButton.Width = compact ? 32 : 40;
+        foreach (var button in new[] { VolumeButton, TransportQueueButton, FocusViewButton, PlaybackMenuButton })
+        {
+            button.Width = compact ? 27 : 32;
+            button.Height = compact ? 24 : 32;
+        }
     }
 
     // A wheel notch over the glass should move the shelf just as it does in the
@@ -90,6 +86,7 @@ public partial class MainWindow
     private void FloatingTransport_PreviewMouseWheel(object sender, MouseWheelEventArgs e)
     {
         if (e.Handled || e.Delta == 0 || Mouse.Captured is not null) return;
+        if (VolumeButton.IsMouseOver) { WheelVolume(e); return; }
         var hit = TransportBackdropSource.InputHitTest(e.GetPosition(TransportBackdropSource));
         if (hit is not DependencyObject target) return;
         var element = target as UIElement ?? DependencyObjectTree.FindAncestor<UIElement>(target);
@@ -143,9 +140,8 @@ public partial class MainWindow
         }, DispatcherPriority.Loaded);
     }
 
-    private void AppendCompactTransportOptions(ContextMenu menu)
+    private void AppendTransportOptions(ContextMenu menu)
     {
-        if (!_squareFace && FloatingTransport.ActualWidth >= CompactPlayerWidth) return;
         if (_squareFace)
         {
             // The square keeps its face uncluttered. Its menu still reaches the docked
@@ -159,16 +155,22 @@ public partial class MainWindow
                 volume.Items.Add(item);
             }
             menu.Items.Add(volume);
-            var full = new MenuItem { Header = _isFullScreen ? "Exit full screen" : "Enter full screen", InputGestureText = "F11" };
-            full.Click += FullScreen_Click;
-            menu.Items.Add(full);
+            var focus = new MenuItem { Header = "Focus view" };
+            focus.Click += FocusView_Click;
+            menu.Items.Add(focus);
             menu.Items.Add(new MenuItem { Header = ViewModel.QueueButtonText, Command = ViewModel.ToggleQueueCommand });
         }
-        if (LoveButton.Visibility != Visibility.Visible)
-            menu.Items.Add(new MenuItem { Header = ViewModel.LoveText, Command = ViewModel.LoveCommand });
-        menu.Items.Add(new MenuItem { Header = ViewModel.ShuffleText, Command = ViewModel.ToggleShuffleCommand });
-        menu.Items.Add(new MenuItem { Header = ViewModel.RepeatText, Command = ViewModel.CycleRepeatCommand });
-        menu.Items.Add(new MenuItem { Header = ViewModel.VisualizerText, Command = ViewModel.ToggleVisualizerCommand });
+        var full = new MenuItem { Header = _isFullScreen ? "Exit full screen" : "Full screen", InputGestureText = "F11" };
+        full.Click += async (_, _) => await ToggleFullScreenAsync();
+        menu.Items.Add(full);
+        menu.Items.Add(new MenuItem { Header = ViewModel.LoveText, Command = ViewModel.LoveCommand });
+        if (ShuffleButton.Visibility != Visibility.Visible)
+        {
+            menu.Items.Add(new MenuItem { Header = "Shuffle", Command = ViewModel.ToggleShuffleCommand,
+                IsCheckable = true, IsChecked = ViewModel.IsShuffleEnabled });
+            menu.Items.Add(new MenuItem { Header = ViewModel.RepeatText, Command = ViewModel.CycleRepeatCommand,
+                IsCheckable = true, IsChecked = ViewModel.IsRepeatEnabled });
+        }
         var ratings = new MenuItem { Header = "Rate current track" };
         for (var value = 1; value <= 5; value++)
         {

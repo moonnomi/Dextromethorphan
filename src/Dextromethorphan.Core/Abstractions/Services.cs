@@ -198,6 +198,11 @@ public interface IAudioEngine : IAsyncDisposable
     void SetVisualizationEnabled(bool enabled) { }
     AudioVisualizationSnapshot GetVisualizationSnapshot(int bandCount = 40) =>
         AudioVisualizationSnapshot.Empty(bandCount);
+    /// <summary>
+    /// Fills <paramref name="destination"/> with the mono samples being heard right now, oldest
+    /// first, and returns their sample rate; 0 when nothing audible can be read.
+    /// </summary>
+    int CopyAudibleSamples(Span<float> destination) => 0;
 }
 
 public enum QueueChangeKind
