@@ -223,7 +223,11 @@ public sealed class WasapiAudioEngine : IAudioEngine
         return Task.FromResult(devices);
     }
 
-    public Task<AudioDeviceCapabilities> GetDeviceCapabilitiesAsync(string deviceId, CancellationToken cancellationToken = default)
+    // Some drivers take several milliseconds for each of the eighty questions, so never ask on the caller's thread.
+    public Task<AudioDeviceCapabilities> GetDeviceCapabilitiesAsync(string deviceId, CancellationToken cancellationToken = default) =>
+        Task.Run(() => QueryDeviceCapabilities(deviceId, cancellationToken), cancellationToken);
+
+    private AudioDeviceCapabilities QueryDeviceCapabilities(string deviceId, CancellationToken cancellationToken)
     {
         using var device = ResolveDevice(deviceId);
         using var client = device.AudioClient;
@@ -250,7 +254,7 @@ public sealed class WasapiAudioEngine : IAudioEngine
             var format = WaveFormat.CreateIeeeFloatWaveFormat(rate, channels);
             if (client.IsFormatSupported(AudioClientShareMode.Exclusive, format)) supported.Add(FormatInfo(format));
         }
-        return Task.FromResult(new AudioDeviceCapabilities(
+        return new AudioDeviceCapabilities(
             deviceId,
             device.FriendlyName,
             FormatInfo(client.MixFormat),
@@ -260,7 +264,7 @@ public sealed class WasapiAudioEngine : IAudioEngine
                 .ThenBy(format => format.SampleRate)
                 .ThenBy(format => format.BitsPerSample)
                 .ToArray(),
-            supported.Count > 0));
+            supported.Count > 0);
     }
 
     public async Task LoadAsync(Track track, CancellationToken cancellationToken = default)
@@ -291,7 +295,7 @@ public sealed class WasapiAudioEngine : IAudioEngine
                 _parked = parked with { Next = null };
                 if (track is not null)
                 {
-                    using var candidate = AudioDecoderFactory.Open(track);
+                    using var candidate = await Task.Run(() => AudioDecoderFactory.Open(track));
                     ValidateTrackPolicyAndRequiresDsp(candidate);
                     _parked = parked with { Next = track };
                 }
@@ -401,7 +405,7 @@ public sealed class WasapiAudioEngine : IAudioEngine
                 _parked = parked with { Position = position < TimeSpan.Zero ? TimeSpan.Zero
                     : end > TimeSpan.Zero && position > end ? end : position };
             }
-            else if (_direct is not null) _direct.Seek(position);
+            else if (_direct is { } direct) await Task.Run(() => direct.Seek(position));
             else if (CurrentTrack is not null)
             {
                 StopOutputForRebuild();
@@ -543,21 +547,28 @@ public sealed class WasapiAudioEngine : IAudioEngine
     {
         ThrowIfDisposed();
         cancellationToken.ThrowIfCancellationRequested();
-        DisposePlayback();
-        Volatile.Write(ref _track, track);
-        Volatile.Write(ref _tempo, null);
-        _state = PlaybackState.Buffering;
-        _error = null;
-        _diagnostics = null;
-        _pipelineCompleted = false;
-        Publish();
         DecodedAudio? decoded = null;
         var ownershipTransferred = false;
+        var replaced = false;
+        void Replace()
+        {
+            replaced = true;
+            DisposePlayback();
+            Volatile.Write(ref _track, track);
+            Volatile.Write(ref _tempo, null);
+            _state = PlaybackState.Buffering;
+            _error = null;
+            _diagnostics = null;
+            _pipelineCompleted = false;
+            Publish();
+        }
         try
         {
-            decoded = AudioDecoderFactory.Open(track);
-            if (position > TimeSpan.Zero)
-                decoded.Reader.CurrentTime = position > decoded.Reader.TotalTime ? decoded.Reader.TotalTime : position;
+            // Reading the headers and finding the position can take a while and the caller is often
+            // the interface thread. The previous pipeline stays until its successor is ready, so
+            // nobody sees a player without a position in between.
+            decoded = await Task.Run(() => OpenAt(track, position));
+            Replace();
             var isDsd = decoded.IsDsd;
             var useDsp = ValidateTrackPolicyAndRequiresDsp(decoded);
             IWaveProvider waveProvider;
@@ -698,7 +709,8 @@ public sealed class WasapiAudioEngine : IAudioEngine
         }
         catch (Exception error)
         {
-            DisposePlayback();
+            if (replaced) DisposePlayback();
+            else Replace();
             if (!ownershipTransferred) decoded?.Dispose();
             _state = error is OperationCanceledException ? PlaybackState.Stopped : PlaybackState.Faulted;
             _error = error is OperationCanceledException ? null : FriendlyAudioError(error);
@@ -707,11 +719,27 @@ public sealed class WasapiAudioEngine : IAudioEngine
         }
     }
 
+    private static DecodedAudio OpenAt(Track track, TimeSpan position)
+    {
+        var decoded = AudioDecoderFactory.Open(track);
+        try
+        {
+            if (position > TimeSpan.Zero)
+                decoded.Reader.CurrentTime = position > decoded.Reader.TotalTime ? decoded.Reader.TotalTime : position;
+            return decoded;
+        }
+        catch
+        {
+            decoded.Dispose();
+            throw;
+        }
+    }
+
     private async Task QueueNextCoreAsync(Track track, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         LogTransition("predecode-start", new Dictionary<string, object?> { ["requestedNextTitle"] = track.Title });
-        var decoded = AudioDecoderFactory.Open(track);
+        var decoded = await Task.Run(() => AudioDecoderFactory.Open(track));
         var ownershipTransferred = false;
         try
         {
@@ -779,7 +807,6 @@ public sealed class WasapiAudioEngine : IAudioEngine
                 decoded.Dispose();
         }
         LogTransition("predecode-completed", new Dictionary<string, object?> { ["nextTitle"] = track.Title });
-        await Task.CompletedTask;
     }
 
     private void CancelBoundaryAnalysis()
