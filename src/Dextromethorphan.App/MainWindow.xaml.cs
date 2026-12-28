@@ -989,10 +989,50 @@ public partial class MainWindow : Window
         if (!_restoringScrollState
             && GalleryList.IsVisible
             && e.OriginalSource is ScrollViewer viewer)
+        {
             CaptureGalleryViewState(
                 ViewModel.PrimaryViewStateKey,
                 viewer,
                 ViewModel.GalleryGroups.Count);
+            PrepareCoversAhead(e);
+        }
+    }
+
+    private const int RowsAhead = 2;
+    private const int GalleryCoverWidth = 192; // as GroupCardTemplate decodes them
+    private readonly CancellationTokenSource?[] _coversAhead = new CancellationTokenSource?[RowsAhead];
+    private int _firstRowAhead = -1;
+
+    // The next rows are only built as they arrive, but their covers are already decoded by then.
+    private void PrepareCoversAhead(ScrollChangedEventArgs e)
+    {
+        var rows = GalleryList.Items.Count;
+        if (rows == 0 || e.VerticalChange == 0 || e.ExtentHeight <= 0 || ArtworkImageService.Current is not { } covers) return;
+        var rowHeight = e.ExtentHeight / rows;
+        var direction = e.VerticalChange > 0 ? 1 : -1;
+        var edge = direction > 0 ? e.VerticalOffset + e.ViewportHeight : e.VerticalOffset;
+        var first = (int)Math.Floor(edge / rowHeight) + direction;
+        if (first == _firstRowAhead) return;
+        _firstRowAhead = first;
+        for (var i = 0; i < RowsAhead; i++)
+        {
+            var row = first + i * direction;
+            if (row < 0 || row >= rows || GalleryList.Items[row] is not GalleryRowViewModel { Cards: var cards }) continue;
+            // One request list per slot: racing on replaces the rows that were passed before they were needed.
+            ref var slot = ref _coversAhead[((row % RowsAhead) + RowsAhead) % RowsAhead];
+            slot?.Cancel();
+            slot = new CancellationTokenSource();
+            foreach (var card in cards)
+                if (card.ArtworkPath is { Length: > 0 } path && covers.PeekMemory(path, GalleryCoverWidth) is null)
+                    _ = Quietly(covers.GetAsync(path, GalleryCoverWidth, ArtworkRequestPriority.Deferred, slot.Token));
+        }
+
+        static async Task Quietly(Task request)
+        {
+            // The row's own image reports a missing or damaged cover.
+            try { await request.ConfigureAwait(false); }
+            catch (Exception) { }
+        }
     }
 
     private void CaptureGalleryViewState(
@@ -2214,7 +2254,7 @@ public partial class MainWindow : Window
             cancellationToken.ThrowIfCancellationRequested();
             var step = Math.Max(32, viewer.ViewportHeight / 10);
             var target = Math.Min(viewer.ScrollableHeight, viewer.VerticalOffset + step);
-            viewer.ScrollToVerticalOffset(target);
+            SmoothScrollBehavior.ApplyVerticalOffset(viewer, target);
             var rendered = await NextRenderedFrameTimestampAsync(cancellationToken);
             intervals.Add(Stopwatch.GetElapsedTime(previous, rendered).TotalMilliseconds);
             previous = rendered;

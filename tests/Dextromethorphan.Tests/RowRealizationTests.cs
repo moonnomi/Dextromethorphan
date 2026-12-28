@@ -11,6 +11,32 @@ namespace Dextromethorphan.Tests;
 [Collection(WpfTestCollection.Name)]
 public sealed class RowRealizationTests
 {
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public Task ScrollOffsetsReachTheViewerAndRaiseScrollChanged(bool virtualized) => OnSta(() =>
+    {
+        var list = new ListBox { Width = 300, Height = 500, ItemsSource = Enumerable.Range(0, 400).ToArray() };
+        ScrollViewer.SetCanContentScroll(list, virtualized);
+        VirtualizingPanel.SetScrollUnit(list, ScrollUnit.Pixel);
+        using var host = new HwndSource(new HwndSourceParameters("scroll", 300, 500)
+            { WindowStyle = unchecked((int)0x80000000) }) { RootVisual = list };
+        list.UpdateLayout();
+        Pump();
+        var viewer = Assert.Single(Find<ScrollViewer>(list));
+        double reported = -1;
+        viewer.ScrollChanged += (_, e) => reported = e.VerticalOffset;
+        foreach (var offset in new[] { 600d, 120d, 0d })
+        {
+            SmoothScrollBehavior.ApplyVerticalOffset(viewer, offset);
+            list.UpdateLayout();
+            Pump();
+            Assert.Equal(offset, viewer.VerticalOffset);
+            Assert.Equal(offset, reported);
+        }
+        host.RootVisual = null;
+    });
+
     [Fact]
     public Task RowsKnowTheirHeightOnTheFirstPassAndBuildSecondaryContentAfterwards() => OnSta(() =>
     {

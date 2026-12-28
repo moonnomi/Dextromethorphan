@@ -1,6 +1,5 @@
 using System.Windows;
 using System.Windows.Media;
-using System.Windows.Media.Effects;
 
 namespace Dextromethorphan.App.UI;
 
@@ -88,46 +87,45 @@ internal static class TransportBackdrop
 }
 
 /// <summary>
-/// The live textures one lens reads. The shelf crop is composed once into a retained surface that
-/// feeds both the sharp and the blurred view, so scrolling pays for the library once, not twice.
-/// Moving the lens slides a viewbox and leaning it changes one retained transform; nothing is
+/// The live picture one lens reads. A frosted lens and the screen share one texture of the shelf
+/// (its BitmapCache), so a scrolled frame draws the library once and the glass only reads it.
+/// A VisualBrush there would build a temporary surface per use and per frame, and a BlurEffect
+/// inside another effect's input two more; that took longer than a whole 144 Hz frame.
+/// Moving the lens slides one retained transform and leaning it changes another; nothing is
 /// re-recorded until its size or clipping changes.
 /// </summary>
 internal sealed class GlassBackdrop
 {
-    // WPF's Gaussian reaches Radius DIPs; its visible softness is about a third of that.
     internal const double BlurRadius = 15;
-    // The blur hides everything a full-size surface would add, at a quarter of the pixels.
-    private const double BlurScale = .5;
+    // A blur without an effect: the crop halves three times, which is what plain bilinear reads can
+    // average without skipping a pixel (and shimmering as it scrolls), then grows once more, which rounds the squares off. Each step is one
+    // rectangle in a texture far smaller than the lens, drawn in that texture's own pixels: a
+    // fraction of a pixel left over at every step would add up to a visibly squeezed shelf.
+    private static readonly double[] Steps = [.5, .25, .125, .17];
 
     private readonly double _margin;
-    private readonly DrawingVisual _crop = new();
     private readonly MatrixTransform _upright = new();
-    private readonly DrawingVisual? _blurred;
-    private readonly BitmapCache? _surface;
-    private VisualBrush? _live;
+    private readonly MatrixTransform _slide = new();
+    private readonly DrawingVisual[] _steps = [];
+    private Brush? _live;
     private FrameworkElement? _source;
     private TransportOpticalProfile? _profile;
     private Rect _destination;
-    private Size _lens;
+    private Size _lens, _shelf;
+    private double _pixelsPerDip;
 
     internal GlassBackdrop(bool frosted)
     {
-        Sharp = View(_crop);
         if (!frosted) return;
-        // A margin beyond the lens, otherwise the Gaussian mixes in transparent black
-        // near the contour and the glass grows a dirty inner edge.
+        // A margin beyond the lens, otherwise its contour would blur into nothing.
         _margin = BlurRadius;
-        _crop.CacheMode = _surface = new BitmapCache { SnapsToDevicePixels = false, EnableClearType = false };
-        _blurred = new DrawingVisual
-        {
-            Effect = new BlurEffect { Radius = BlurRadius * BlurScale, KernelType = KernelType.Gaussian, RenderingBias = RenderingBias.Performance }
-        };
-        Soft = View(_blurred);
+        _steps = [.. Steps.Select(_ => new DrawingVisual())];
+        Soft = Read(_steps[^1]);
     }
 
-    internal VisualBrush Sharp { get; }
-    internal VisualBrush? Soft { get; }
+    /// <summary>What the lens covers, in focus. The optics host it as their only content.</summary>
+    internal DrawingVisual Sharp { get; } = new();
+    internal BitmapCacheBrush? Soft { get; }
     /// <summary>How often the vector instructions were re-recorded, as opposed to slid.</summary>
     internal int RecordCount { get; private set; }
 
@@ -147,56 +145,98 @@ internal sealed class GlassBackdrop
             level.TranslatePrepend(-cx, -cy);
             if (_upright.Matrix != level) _upright.Matrix = level;
         }
-        // An absolute VisualBrush viewbox includes the source's in-parent layout offset.
-        var viewbox = plan.Crop;
-        viewbox.Offset(plan.SourceOffset);
-        // A monitor change can alter the density without changing the size in DIPs.
-        if (_surface is not null && _surface.RenderAtScale != pixelsPerDip) _surface.RenderAtScale = pixelsPerDip;
-        if (_live is not null && ReferenceEquals(source, _source) && ReferenceEquals(profile, _profile)
-            && Near(plan.Destination, _destination) && plan.Lens == _lens)
+        if (Soft is not null) ShareSurface(source, pixelsPerDip);
+        var shelf = plan.Destination;
+        if (leaning) shelf.Offset(-reach, 0);
+        var known = _live is not null && ReferenceEquals(source, _source);
+        if (!known)
+            _live = Soft is not null
+                ? new BitmapCacheBrush(source) { AutoLayoutContent = false }
+                : new VisualBrush(source) { AutoLayoutContent = false, ViewboxUnits = BrushMappingMode.Absolute, Stretch = Stretch.Fill };
+        if (_live is VisualBrush crop)
         {
-            _live.Viewbox = viewbox;
-            return;
+            // An absolute VisualBrush viewbox includes the source's in-parent layout offset.
+            var viewbox = plan.Crop;
+            viewbox.Offset(plan.SourceOffset);
+            crop.Viewbox = viewbox;
         }
-        if (_live is null || !ReferenceEquals(source, _source))
-            _live = new VisualBrush(source) { AutoLayoutContent = false, ViewboxUnits = BrushMappingMode.Absolute, Stretch = Stretch.Fill };
-        _live.Viewbox = viewbox;
+        else
+        {
+            // The whole shelf is laid under the lens and clipped to it; only the visible part is read.
+            double sx = shelf.Width / plan.Crop.Width, sy = shelf.Height / plan.Crop.Height;
+            var slide = new Matrix(sx, 0, 0, sy, shelf.X - plan.Crop.X * sx, shelf.Y - plan.Crop.Y * sy);
+            if (_slide.Matrix != slide) _slide.Matrix = slide;
+        }
+        if (known && ReferenceEquals(profile, _profile) && Near(plan.Destination, _destination)
+            && plan.Lens == _lens && source.RenderSize == _shelf && pixelsPerDip == _pixelsPerDip)
+            return;
         _source = source;
         _profile = profile;
         _destination = plan.Destination;
         _lens = plan.Lens;
+        _shelf = source.RenderSize;
+        _pixelsPerDip = pixelsPerDip;
         RecordCount++;
 
-        // Explicit source and destination crops prevent the tile brush from sizing
-        // the source to the lens (or the GPU effect to the entire shelf).
-        using (var dc = _crop.RenderOpen())
+        // A cached picture is as large as its contents, so every clip is part of the drawing itself.
+        var whole = new Rect(lens.Lens);
+        using (var dc = Sharp.RenderOpen())
         {
-            dc.DrawRectangle(Solid(profile.Matte), null, surface);
-            var shelf = plan.Destination;
-            if (leaning)
-            {
-                shelf.Offset(-reach, 0);
-                dc.PushClip(new RectangleGeometry(surface)); // keeps the retained surface its usual size
-                dc.PushTransform(_upright);
-            }
-            dc.DrawRectangle(Solid(profile.Viewport), null, shelf);
-            dc.DrawRectangle(_live, null, shelf);
+            dc.PushClip(Frame(whole));
+            if (_margin > 0) dc.PushTransform(new TranslateTransform(-_margin, -_margin));
+            Paint(dc, surface, shelf, leaning, profile);
         }
-        Sharp.Viewbox = new Rect(new Point(_margin, _margin), lens.Lens);
-        if (_blurred is null || Soft is null) return;
-        var small = new Size(surface.Width * BlurScale, surface.Height * BlurScale);
-        var whole = View(_crop);
-        whole.Viewbox = surface;
-        using (var dc = _blurred.RenderOpen()) dc.DrawRectangle(whole, null, new Rect(small));
-        Soft.Viewbox = new Rect(_margin * BlurScale, _margin * BlurScale, lens.Lens.Width * BlurScale, lens.Lens.Height * BlurScale);
+        for (var i = 0; i < _steps.Length; i++)
+        {
+            // The last one drops the margin, so texture and shader share one set of coordinates.
+            var shown = i == _steps.Length - 1 ? new Rect(_margin, _margin, whole.Width, whole.Height) : surface;
+            var pixels = new Rect(0, 0, Math.Ceiling(shown.Width * pixelsPerDip * Steps[i]), Math.Ceiling(shown.Height * pixelsPerDip * Steps[i]));
+            using var dc = _steps[i].RenderOpen();
+            dc.PushClip(Frame(pixels));
+            dc.PushTransform(new ScaleTransform(pixels.Width / shown.Width, pixels.Height / shown.Height));
+            dc.PushTransform(new TranslateTransform(-shown.X, -shown.Y));
+            if (i == 0) Paint(dc, surface, shelf, leaning, profile);
+            else dc.DrawRectangle(Read(_steps[i - 1]), null, surface);
+        }
+    }
+
+    private static BitmapCacheBrush Read(Visual picture) =>
+        new(picture) { BitmapCache = new BitmapCache(1), AutoLayoutContent = false };
+
+    private void Paint(DrawingContext dc, Rect surface, Rect shelf, bool leaning, TransportOpticalProfile profile)
+    {
+        dc.DrawRectangle(Solid(profile.Matte), null, surface);
+        if (leaning)
+        {
+            dc.PushClip(Frame(surface));
+            dc.PushTransform(_upright);
+        }
+        dc.DrawRectangle(Solid(profile.Viewport), null, shelf);
+        if (_live is VisualBrush)
+        {
+            dc.DrawRectangle(_live, null, shelf);
+            return;
+        }
+        dc.PushClip(Frame(shelf));
+        dc.PushTransform(_slide);
+        dc.DrawRectangle(_live, null, new Rect(_shelf));
+    }
+
+    // Opaque and on whole pixels, so the shelf's own text keeps its ClearType.
+    private static void ShareSurface(FrameworkElement source, double pixelsPerDip)
+    {
+        if (source.CacheMode is BitmapCache cache && cache.RenderAtScale == pixelsPerDip) return;
+        source.CacheMode = new BitmapCache(pixelsPerDip) { EnableClearType = true, SnapsToDevicePixels = true };
     }
 
     private static bool Near(Rect a, Rect b) => Math.Abs(a.X - b.X) + Math.Abs(a.Y - b.Y)
         + Math.Abs(a.Right - b.Right) + Math.Abs(a.Bottom - b.Bottom) < .001;
-    private static VisualBrush View(Visual visual) => new(visual)
+    private static RectangleGeometry Frame(Rect area)
     {
-        AutoLayoutContent = false, ViewboxUnits = BrushMappingMode.Absolute, Stretch = Stretch.Fill, TileMode = TileMode.None
-    };
+        var frame = new RectangleGeometry(area);
+        frame.Freeze();
+        return frame;
+    }
     private static SolidColorBrush Solid(Color color)
     {
         var brush = new SolidColorBrush(color);

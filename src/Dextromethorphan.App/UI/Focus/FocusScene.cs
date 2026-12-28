@@ -149,7 +149,11 @@ internal sealed class FocusBackdrop : FrameworkElement
             _rows[band * 4 + 2] = (byte)high;
             _rows[band * 4 + 1] = (byte)Math.Round((value - high) * 255);
         }
-        _spectrum.WritePixels(new Int32Rect(0, 0, MusicPulse.BandCount, History), _rows, stride, 0);
+        // The renderer may still be reading the previous rows. Waiting for it would hold up the whole
+        // interface; the next step brings every row along anyway.
+        if (!_spectrum.TryLock(TimeSpan.Zero)) return;
+        try { _spectrum.WritePixels(new Int32Rect(0, 0, MusicPulse.BandCount, History), _rows, stride, 0); }
+        finally { _spectrum.Unlock(); }
     }
 
     protected override void OnRender(DrawingContext drawingContext) =>

@@ -11,10 +11,13 @@ public sealed class OutputProbeGraph : FrameworkElement
 {
     public static readonly DependencyProperty DiagnosticsProperty = DependencyProperty.Register(
         nameof(Diagnostics), typeof(AudioDiagnostics), typeof(OutputProbeGraph),
-        new FrameworkPropertyMetadata(null, FrameworkPropertyMetadataOptions.AffectsRender, Changed));
+        new FrameworkPropertyMetadata(null, Changed));
     public AudioDiagnostics? Diagnostics { get => (AudioDiagnostics?)GetValue(DiagnosticsProperty); set => SetValue(DiagnosticsProperty, value); }
     private readonly Queue<(double Time, double Outgoing, double Incoming, double Output)> _history = new();
     private long _lastFrames;
+
+    public OutputProbeGraph() => IsVisibleChanged += (_, e) => { if (e.NewValue is true) InvalidateVisual(); };
+
     protected override AutomationPeer OnCreateAutomationPeer() => new ProbePeer(this);
     private sealed class ProbePeer(OutputProbeGraph owner) : FrameworkElementAutomationPeer(owner)
     {
@@ -27,7 +30,10 @@ public sealed class OutputProbeGraph : FrameworkElement
     private static void Changed(DependencyObject owner, DependencyPropertyChangedEventArgs args)
     {
         var graph = (OutputProbeGraph)owner;
-        if (!graph.IsVisible || args.NewValue is not AudioDiagnostics { OutputMeasurement: { Available: true } output } diagnostics) return;
+        // Several readings arrive per second; a hidden graph must not cost a layout pass each time.
+        if (!graph.IsVisible) return;
+        graph.InvalidateVisual();
+        if (args.NewValue is not AudioDiagnostics { OutputMeasurement: { Available: true } output } diagnostics) return;
         if (output.Frames < graph._lastFrames) graph._history.Clear();
         if (output.Frames == graph._lastFrames) return;
         graph._lastFrames = output.Frames;

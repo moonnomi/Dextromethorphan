@@ -50,12 +50,16 @@
                         <ui:RoundedSleeve Width="{Binding Path=(ui:RowMetrics.TileSize), RelativeSource={RelativeSource Self}}" Height="{Binding Path=(ui:RowMetrics.TileSize), RelativeSource={RelativeSource Self}}" CornerRadius="7" ClipToBounds="True" Background="{DynamicResource SurfaceRaisedBrush}">
                             <Grid>
                                 <!-- A die-cut record sleeve when local cover art is absent; a single frozen vector for every tile. -->
+                                <!-- Not drawn beneath a cover: these strokes cost more than everything else on the shelf together. -->
                                 <Grid Margin="15" IsHitTestVisible="False">
+                                    <Grid.Style><Style TargetType="Grid"><Setter Property="Visibility" Value="Hidden"/><Style.Triggers>
+                                        <DataTrigger Binding="{Binding Source, ElementName=Cover}" Value="{x:Null}"><Setter Property="Visibility" Value="Visible"/></DataTrigger>
+                                    </Style.Triggers></Style></Grid.Style>
                                     <Viewbox Stretch="Uniform"><Path Stroke="{DynamicResource ArtworkPlaceholderBrush}" StrokeThickness="1.4" Data="{StaticResource RecordRunoutGeometry}"/></Viewbox>
                                     <Border Width="36" Height="36" CornerRadius="18" Background="{DynamicResource SurfaceRaisedBrush}" HorizontalAlignment="Center" VerticalAlignment="Center">
                                         <TextBlock Text="{Binding Initial}" FontWeight="SemiBold" Foreground="{DynamicResource TextMutedBrush}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
                                     </Border>
-                                </Grid><Image ui:AsyncArtwork.Path="{Binding ArtworkPath}" ui:AsyncArtwork.DecodePixelWidth="192" ui:AsyncArtwork.Priority="Visible" ui:AsyncArtwork.ArtworkLoaded="GalleryArtwork_Loaded" Stretch="UniformToFill"/></Grid>
+                                </Grid><Image x:Name="Cover" ui:AsyncArtwork.Path="{Binding ArtworkPath}" ui:AsyncArtwork.DecodePixelWidth="192" ui:AsyncArtwork.Priority="Visible" ui:AsyncArtwork.ArtworkLoaded="GalleryArtwork_Loaded" Stretch="UniformToFill"/></Grid>
                         </ui:RoundedSleeve>
                         <Grid Grid.Row="1" Height="{Binding Path=(ui:RowMetrics.MetadataHeight), RelativeSource={RelativeSource Self}}"><StackPanel Margin="3,7,3,0">
                             <TextBlock Text="{Binding Title}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" ToolTip="{Binding Title}">
@@ -271,7 +275,9 @@
                 <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
                 <!-- Only this in-app shelf is sampled. Rail, queue, transport, diagnostic
                      surfaces, toasts and the desktop are never inputs to the shader. -->
-                <Grid x:Name="TransportBackdropSource" Grid.Column="1" Background="{DynamicResource BackgroundBrush}"
+                <!-- The glass reads this outer picture, whose size never varies: the clip has to be inside it. -->
+                <Grid x:Name="TransportShelf" Grid.Column="1">
+                <Grid x:Name="TransportBackdropSource" Background="{DynamicResource BackgroundBrush}"
                       ClipToBounds="True" GotKeyboardFocus="BrowseSurface_GotKeyboardFocus">
                 <Grid x:Name="ViewTransitionHost" RenderTransformOrigin="0.5,0.5">
                     <Grid.RenderTransform><TranslateTransform/></Grid.RenderTransform>
@@ -404,6 +410,7 @@
                 </Grid>
 
                 </Grid>
+                </Grid>
 
                 <!-- A transparent, non-hit-testing space outside the actual player. Both poses use
                      the very same lens, native transport controls, seek binding and playback session. -->
@@ -425,12 +432,14 @@
                       SizeChanged="FloatingTransport_SizeChanged" PreviewMouseWheel="FloatingTransport_PreviewMouseWheel"
                       AutomationProperties.Name="Floating playback controls">
                     <!-- Shadow only the static rounded shape, never the changing visual or the controls. -->
-                    <Border x:Name="TransportShadow" CornerRadius="30" Background="#A5101214" IsHitTestVisible="False">
+                    <!-- Kept as a picture: the shelf scrolls beneath it and would have it blurred anew every frame. -->
+                    <Grid IsHitTestVisible="False"><Grid.CacheMode><BitmapCache RenderAtScale="1"/></Grid.CacheMode>
+                    <Border x:Name="TransportShadow" CornerRadius="30" Background="#A5101214">
                         <Border.Effect><DropShadowEffect ShadowDepth="7" Direction="270" BlurRadius="28" Opacity="0.36" Color="Black"/></Border.Effect>
                         <Border.Style><Style TargetType="Border"><Setter Property="Visibility" Value="Collapsed"/>
                             <Style.Triggers><DataTrigger Binding="{Binding IsActive, ElementName=PlayerOptics}" Value="True"><Setter Property="Visibility" Value="Visible"/></DataTrigger></Style.Triggers>
                         </Style></Border.Style>
-                    </Border>
+                    </Border></Grid>
                     <ui:RoundedSleeve x:Name="PlayerSleeve" CornerRadius="30">
                         <Grid Background="Transparent">
                             <Border x:Name="TransportGlass" CornerRadius="30" Background="{DynamicResource SurfaceBrush}"
@@ -440,7 +449,7 @@
                                 </Style.Triggers></Style></Border.Style>
                             </Border>
                             <ui:TransportOptics x:Name="PlayerOptics" CornerRadius="30" Style="{StaticResource UserGlassOptics}"
-                                    Profile="{DynamicResource TransportOpticalProfile}" BackdropSource="{Binding ElementName=TransportBackdropSource}"/>
+                                    Profile="{DynamicResource TransportOpticalProfile}" BackdropSource="{Binding ElementName=TransportShelf}"/>
                             <!-- These native controls are siblings of the optics; never part of its input. -->
                             <Grid x:Name="PlayerBody" Margin="14,16,14,6">
                                 <Grid.RowDefinitions><RowDefinition Height="*"/><RowDefinition Height="24"/><RowDefinition Height="0"/></Grid.RowDefinitions>
@@ -589,7 +598,7 @@
                             </Style.Triggers></Style></Border.Style>
                         </Border>
                         <ui:TransportOptics x:Name="VolumeOptics" CornerRadius="20" Style="{StaticResource UserGlassOptics}"
-                                Profile="{DynamicResource TransportOpticalProfile}" BackdropSource="{Binding ElementName=TransportBackdropSource}"/>
+                                Profile="{DynamicResource TransportOpticalProfile}" BackdropSource="{Binding ElementName=TransportShelf}"/>
                         <Slider x:Name="VolumeSlider" Orientation="Vertical" Style="{StaticResource VerticalSliderStyle}" Margin="0,12" Minimum="0" Maximum="1" SmallChange="0.01" LargeChange="0.1" Value="{Binding Volume, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" ui:SliderAccessibilityBehavior.Enabled="True" AutomationProperties.Name="Volume" AutomationProperties.ItemStatus="{Binding Volume, StringFormat={}{0:P0}}" AutomationProperties.HelpText="Independent app volume. Use Arrow keys for one-percent steps, Control plus Arrow or Page Up and Page Down for ten-percent steps, and Home or End for mute or full volume." PreviewMouseLeftButtonDown="VolumeSlider_MouseLeftButtonDown" PreviewMouseMove="VolumeSlider_MouseMove" PreviewMouseLeftButtonUp="VolumeSlider_MouseLeftButtonUp" ValueChanged="VolumeSlider_ValueChanged" LostMouseCapture="TransportSlider_LostCapture"/>
                     </Grid>
                 </Canvas>

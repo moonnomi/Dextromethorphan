@@ -54,6 +54,7 @@ public sealed class TransportOptics : FrameworkElement
 
     private LiquidGlassEffect? _lens;
     private GlassBackdrop? _backdrop;
+    private Visual? _content;
     private FrameworkElement? _registeredSource;
     private TransportOpticalProfile? _registeredProfile;
     private TransportBackdropPlan? _registration;
@@ -152,11 +153,15 @@ public sealed class TransportOptics : FrameworkElement
         base.OnDpiChanged(oldDpi, newDpi);
         RefreshPolicy();
     }
-    protected override void OnRender(DrawingContext dc)
+    protected override int VisualChildrenCount => _content is null ? 0 : 1;
+    protected override Visual GetVisualChild(int index) =>
+        index == 0 && _content is { } content ? content : throw new ArgumentOutOfRangeException(nameof(index));
+    private void ShowContent(Visual? content)
     {
-        base.OnRender(dc);
-        if (_backdrop is { } backdrop && IsActive)
-            dc.DrawRectangle(backdrop.Sharp, null, new Rect(RenderSize));
+        if (ReferenceEquals(content, _content)) return;
+        if (_content is { } old) RemoveVisualChild(old);
+        _content = content;
+        if (content is not null) AddVisualChild(content);
     }
     private void OnWindowStateChanged(object? sender, EventArgs args) => RefreshPolicy();
     private void OnTierChanged(object? sender, EventArgs args)
@@ -249,8 +254,8 @@ public sealed class TransportOptics : FrameworkElement
         if (!IsActive)
         {
             Effect = _lens;
+            ShowContent(_backdrop.Sharp);
             SetValue(IsActivePropertyKey, true);
-            InvalidateVisual();
         }
     }
 
@@ -268,8 +273,8 @@ public sealed class TransportOptics : FrameworkElement
         _registeredSource = null;
         if (!IsActive) return;
         Effect = null;
+        ShowContent(null);
         SetValue(IsActivePropertyKey, false);
-        InvalidateVisual();
     }
     private void StopTracking()
     {

@@ -3055,6 +3055,7 @@ public sealed partial class MainViewModel : ObservableObject
                 cancellationToken);
             await _ui.InvokeAsync(() =>
             {
+                if (SelectedOutputDevice?.Id != device.Id) return;
                 OutputCapabilities = capabilities;
                 OutputProfileStatus = SupportedExclusiveFormats.Count == 0
                     ? "This endpoint reported no tested exclusive PCM formats. Shared mode remains available."
@@ -3073,7 +3074,13 @@ public sealed partial class MainViewModel : ObservableObject
         }
         finally
         {
-            _ui.Post(() => IsOutputProfileBusy = false);
+            _ui.Post(() =>
+            {
+                IsOutputProfileBusy = false;
+                // Another endpoint may have been picked while this one was still answering.
+                if (SelectedOutputDevice is { } picked && picked.Id != device.Id && !cancellationToken.IsCancellationRequested)
+                    _ = SelectOutputDeviceAsync(picked, cancellationToken);
+            });
         }
     }
 

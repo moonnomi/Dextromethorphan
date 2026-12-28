@@ -226,6 +226,7 @@ public partial class App : Application
         var processStartedAt = new DateTimeOffset(Process.GetCurrentProcess().StartTime.ToUniversalTime(), TimeSpan.Zero);
         var libraryInitialization = window.ViewModel.InitializeLibraryAsync();
         await window.CompleteStartupPresentationAsync();
+        if (benchmark is null && windowingSmokeOutput is null && !openSettings) window.RehearseViews();
         if (windowingSmokeOutput is not null)
         {
             Directory.CreateDirectory(windowingSmokeOutput);

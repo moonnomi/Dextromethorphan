@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
@@ -9,7 +8,10 @@ namespace Dextromethorphan.App.UI;
 public static class SmoothScrollBehavior
 {
     private static readonly Dictionary<ScrollViewer, ScrollTarget> Targets = [];
-    private static long _lastFrameTimestamp;
+    // Rows racing past need no hover effects; below this they react to the pointer again.
+    private const double HoverSpeed = 260;
+    private static readonly TimeSpan FirstFrame = TimeSpan.FromSeconds(1 / 120d);
+    private static TimeSpan? _lastFrame;
     private static bool _isRendering;
 
     public static readonly DependencyProperty EnabledProperty = DependencyProperty.RegisterAttached(
@@ -22,6 +24,7 @@ public static class SmoothScrollBehavior
         var viewer = element as ScrollViewer ?? FindDescendant<ScrollViewer>(element);
         return viewer is not null && Targets.ContainsKey(viewer);
     }
+    internal static bool IsBusy => Targets.Count > 0;
     internal static void Cancel(DependencyObject element) => RemoveViewer(element);
 
     private static void OnEnabledChanged(DependencyObject element, DependencyPropertyChangedEventArgs args)
@@ -61,7 +64,7 @@ public static class SmoothScrollBehavior
         var horizontal = Keyboard.Modifiers.HasFlag(ModifierKeys.Shift) && viewer.ScrollableWidth > 0;
         var state = Targets.TryGetValue(viewer, out var pending)
             ? pending
-            : new ScrollTarget(viewer.HorizontalOffset, viewer.VerticalOffset);
+            : new ScrollTarget(viewer.HorizontalOffset, viewer.VerticalOffset, HoverContent(viewer));
         var delta = args.Delta * 0.72;
         var next = horizontal
             ? state with { Horizontal = Math.Clamp(state.Horizontal - delta, 0, viewer.ScrollableWidth) }
@@ -78,7 +81,7 @@ public static class SmoothScrollBehavior
         {
             viewer.ScrollToHorizontalOffset(next.Horizontal);
             viewer.ScrollToVerticalOffset(next.Vertical);
-            Targets.Remove(viewer);
+            Forget(viewer);
             StopRenderingIfIdle();
             return;
         }
@@ -90,22 +93,25 @@ public static class SmoothScrollBehavior
     private static void StartRendering()
     {
         if (_isRendering) return;
-        _lastFrameTimestamp = Stopwatch.GetTimestamp();
+        _lastFrame = null;
         CompositionTarget.Rendering += OnRendering;
         _isRendering = true;
     }
 
     private static void OnRendering(object? sender, EventArgs args)
     {
-        var now = Stopwatch.GetTimestamp();
-        var elapsed = Stopwatch.GetElapsedTime(_lastFrameTimestamp, now);
-        _lastFrameTimestamp = now;
+        // Step by when frames are shown, not by when this handler got its turn: a late turn
+        // would otherwise make one step longer and the next shorter, which reads as judder.
+        var now = ((RenderingEventArgs)args).RenderingTime;
+        if (now == _lastFrame) return;
+        var elapsed = _lastFrame is { } last ? now - last : FirstFrame;
+        _lastFrame = now;
         foreach (var pair in Targets.ToArray())
         {
             var viewer = pair.Key;
             if (!viewer.IsLoaded || !viewer.IsVisible)
             {
-                Targets.Remove(viewer);
+                Forget(viewer);
                 continue;
             }
             if (!MotionPolicy.IsEnabled(
@@ -114,7 +120,7 @@ public static class SmoothScrollBehavior
             {
                 viewer.ScrollToHorizontalOffset(pair.Value.Horizontal);
                 viewer.ScrollToVerticalOffset(pair.Value.Vertical);
-                Targets.Remove(viewer);
+                Forget(viewer);
                 continue;
             }
 
@@ -122,24 +128,54 @@ public static class SmoothScrollBehavior
             var verticalTarget = Math.Clamp(pair.Value.Vertical, 0, viewer.ScrollableHeight);
             var horizontal = SmoothScrollMath.Next(viewer.HorizontalOffset, horizontalTarget, elapsed);
             var vertical = SmoothScrollMath.Next(viewer.VerticalOffset, verticalTarget, elapsed);
-            viewer.ScrollToHorizontalOffset(horizontal);
-            viewer.ScrollToVerticalOffset(vertical);
-            if (SmoothScrollMath.IsSettled(horizontal, horizontalTarget)
-                && SmoothScrollMath.IsSettled(vertical, verticalTarget))
-            {
-                viewer.ScrollToHorizontalOffset(horizontalTarget);
-                viewer.ScrollToVerticalOffset(verticalTarget);
-                Targets.Remove(viewer);
-            }
+            SetHover(pair.Value.Content, Math.Abs(vertical - viewer.VerticalOffset) < HoverSpeed * elapsed.TotalSeconds);
+            var settled = SmoothScrollMath.IsSettled(horizontal, horizontalTarget)
+                && SmoothScrollMath.IsSettled(vertical, verticalTarget);
+            if (settled) (horizontal, vertical) = (horizontalTarget, verticalTarget);
+            if (horizontal != viewer.HorizontalOffset) viewer.ScrollToHorizontalOffset(horizontal);
+            if (vertical != viewer.VerticalOffset) ApplyVerticalOffset(viewer, vertical);
+            if (settled) Forget(viewer);
         }
         StopRenderingIfIdle();
+    }
+
+    // During rendering the panel can accept the offset before layout. Queuing a
+    // ScrollViewer command instead can require another layout pass to apply it.
+    internal static void ApplyVerticalOffset(ScrollViewer viewer, double offset)
+    {
+        if (viewer.CanContentScroll && viewer.Content is ItemsPresenter rows
+            && VisualTreeHelper.GetChildrenCount(rows) == 1
+            && VisualTreeHelper.GetChild(rows, 0) is VirtualizingStackPanel panel
+            && panel.ScrollOwner == viewer && panel.CanVerticallyScroll)
+            panel.SetVerticalOffset(offset);
+        else
+            viewer.ScrollToVerticalOffset(offset);
     }
 
     private static void RemoveViewer(DependencyObject control)
     {
         var viewer = control as ScrollViewer ?? FindDescendant<ScrollViewer>(control);
-        if (viewer is not null) Targets.Remove(viewer);
+        if (viewer is not null) Forget(viewer);
         StopRenderingIfIdle();
+    }
+
+    private static void Forget(ScrollViewer viewer)
+    {
+        if (Targets.Remove(viewer, out var target)) SetHover(target.Content, true);
+    }
+
+    // WPF looks up what is under a resting pointer again after every layout pass, and each row that
+    // passes beneath it plays its hover effects. Only a list with a painted background may skip
+    // that: the wheel must still find the list itself.
+    private static UIElement? HoverContent(ScrollViewer viewer) =>
+        viewer.TemplatedParent is ItemsControl { Background: not null } && viewer.Content is ItemsPresenter { IsHitTestVisible: true } rows
+            ? rows : null;
+
+    private static void SetHover(UIElement? rows, bool enabled)
+    {
+        if (rows is null || rows.IsHitTestVisible == enabled) return;
+        if (enabled) rows.ClearValue(UIElement.IsHitTestVisibleProperty);
+        else rows.IsHitTestVisible = false;
     }
 
     private static void StopRenderingIfIdle()
@@ -160,7 +196,7 @@ public static class SmoothScrollBehavior
         return null;
     }
 
-    private readonly record struct ScrollTarget(double Horizontal, double Vertical);
+    private readonly record struct ScrollTarget(double Horizontal, double Vertical, UIElement? Content);
 }
 
 internal static class SmoothScrollMath

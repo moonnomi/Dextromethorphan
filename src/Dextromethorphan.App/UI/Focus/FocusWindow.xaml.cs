@@ -39,7 +39,7 @@ internal partial class FocusWindow : Window
     private bool _wantsWords, _closing, _placed, _moving, _seeking, _listening, _keepsAwake;
     private double _stageTime, _time, _idle, _chrome, _sinceClock = 1, _clock, _speed = 1, _openness;
     private double _baseSize = 480;
-    private int _warmUp = 6;
+    private int _warmUp = 3;
     private bool _playing;
     private TimeSpan _lastFrame = TimeSpan.MinValue;
     private Point _lastMouse = new(double.NaN, 0);
@@ -59,6 +59,27 @@ internal partial class FocusWindow : Window
         _model.PropertyChanged += Model_PropertyChanged;
         _model.Lyrics.CollectionChanged += Lyrics_Changed;
     }
+
+    /// <summary>
+    /// Loads the markup, the shader and the code of this view while nobody is waiting. The first
+    /// opening would otherwise stand still for a fifth of a second.
+    /// </summary>
+    internal static void Rehearse(MainWindow shell, MainViewModel model)
+    {
+        var rehearsal = new FocusWindow(shell, model) { _rehearsing = true };
+        try
+        {
+            var stage = new Size(1280, 720);
+            rehearsal.Root.Measure(stage);
+            rehearsal.Root.Arrange(new Rect(stage));
+            rehearsal.ShowLyrics();
+            rehearsal._warmUp = 0;
+            for (var i = 0; i < 2; i++) rehearsal.Step(1 / 60d);
+        }
+        finally { rehearsal.Close(); }
+        _ = Task.Run(() => CoverArt.Read(model.CurrentArtworkPath));
+    }
+    private bool _rehearsing;
 
     /// <summary>For checks: true once the view has fully opened.</summary>
     internal bool IsSettled => !_closing && _openness >= 1;
@@ -118,21 +139,33 @@ internal partial class FocusWindow : Window
 
     private void ShowShell()
     {
-        ((UIElement)_shell.Content).Opacity = 1;
+        var content = (FrameworkElement)_shell.Content;
+        content.Opacity = 1;
         var dpi = VisualTreeHelper.GetDpi(_shell);
         Origin.Width = _shellPixels.Width / dpi.DpiScaleX;
         Origin.Height = _shellPixels.Height / dpi.DpiScaleY;
         Canvas.SetLeft(Origin, _shellPixels.X / dpi.DpiScaleX);
         Canvas.SetTop(Origin, _shellPixels.Y / dpi.DpiScaleY);
-        var content = (FrameworkElement)_shell.Content;
-        // Exactly the window's own area: some of its content reaches past the edge and would shrink the picture.
-        Origin.Fill = new VisualBrush(content)
+        // One texture that is only touched up where the application changes. A VisualBrush would draw
+        // all of it again, glass included, for every frame of the motion. The picture is as large as
+        // its contents and some of those reach past the window's edge, so clip them just outside of it.
+        _clipsShell |= !content.ClipToBounds;
+        content.ClipToBounds = true;
+        Origin.Fill = new BitmapCacheBrush((Visual)VisualTreeHelper.GetParent(content))
         {
-            Stretch = Stretch.Fill, ViewboxUnits = BrushMappingMode.Absolute,
-            Viewbox = new Rect(0, 0, Math.Max(1, content.ActualWidth), Math.Max(1, content.ActualHeight))
+            BitmapCache = new BitmapCache(dpi.DpiScaleX) { EnableClearType = true, SnapsToDevicePixels = true }, AutoLayoutContent = false
         };
         Origin.Visibility = Visibility.Visible;
     }
+
+    private void HideShell()
+    {
+        Origin.Fill = null;
+        Origin.Visibility = Visibility.Collapsed;
+        if (_clipsShell) ((UIElement)_shell.Content).ClipToBounds = false;
+        _clipsShell = false;
+    }
+    private bool _clipsShell;
 
     internal void Leave()
     {
@@ -152,10 +185,13 @@ internal partial class FocusWindow : Window
         _lyricsSettle.Stop();
         _model.PropertyChanged -= Model_PropertyChanged;
         _model.Lyrics.CollectionChanged -= Lyrics_Changed;
-        _model.SetFocusViewListens(false);
         KeepAwake(false);
-        Origin.Fill = null;
-        ((UIElement)_shell.Content).Opacity = 1;
+        if (!_rehearsing)
+        {
+            _model.SetFocusViewListens(false);
+            HideShell();
+            ((UIElement)_shell.Content).Opacity = 1;
+        }
         base.OnClosed(e);
     }
 
@@ -279,8 +315,7 @@ internal partial class FocusWindow : Window
         Origin.Opacity = 1 - scene;
         if (!_closing && _openness >= 1 && Origin.Fill is not null)
         {
-            Origin.Fill = null;
-            Origin.Visibility = Visibility.Collapsed;
+            HideShell();
             // Completely covered, the library would still redraw its glass on every tick of the song.
             // Transparent, it draws nothing, yet stays loaded exactly as it was.
             ((UIElement)_shell.Content).Opacity = 0;
@@ -341,14 +376,23 @@ internal partial class FocusWindow : Window
 
     private void MoveEdge()
     {
-        if (_openness >= 1) { if (!_edgeOpen) { _edgeOpen = true; SetWindowRgn(_handle, IntPtr.Zero, true); } return; }
+        if (_rehearsing) return;
+        if (_openness >= 1) { if (!_edgeOpen) { _edgeOpen = true; _edge = default; SetWindowRgn(_handle, IntPtr.Zero, true); } return; }
         _edgeOpen = false;
-        if (_warmUp > 3) return; // nothing drawn yet
+        if (_warmUp > 0) return; // nothing drawn yet
         // The view grows out of the application's own rectangle and folds back into it.
         var t = _closing ? Smooth(_openness) : 1 - Math.Pow(1 - _openness, 4);
-        SetWindowRgn(_handle, CreateRectRgn((int)Mix(_shellPixels.Left, 0, t), (int)Mix(_shellPixels.Top, 0, t),
-            (int)Math.Ceiling(Mix(_shellPixels.Right, _monitor.Width, t)), (int)Math.Ceiling(Mix(_shellPixels.Bottom, _monitor.Height, t))), true);
+        var edge = new PixelBox
+        {
+            Left = (int)Mix(_shellPixels.Left, 0, t), Top = (int)Mix(_shellPixels.Top, 0, t),
+            Right = (int)Math.Ceiling(Mix(_shellPixels.Right, _monitor.Width, t)), Bottom = (int)Math.Ceiling(Mix(_shellPixels.Bottom, _monitor.Height, t))
+        };
+        if (edge == _edge) return; // a maximized application already fills the monitor
+        _edge = edge;
+        // Every frame covers the whole monitor already, so the uncovered strip needs no repaint of its own.
+        SetWindowRgn(_handle, CreateRectRgn(edge.Left, edge.Top, edge.Right, edge.Bottom), false);
     }
+    private PixelBox _edge;
     private bool _edgeOpen, _tabbing;
 
     protected override void OnPreviewMouseMove(MouseEventArgs e)
@@ -429,7 +473,7 @@ internal partial class FocusWindow : Window
     private static double Mix(double a, double b, double t) => a + (b - a) * t;
     private static double Smooth(double x) { x = Math.Clamp(x, 0, 1); return x * x * (3 - 2 * x); }
 
-    [StructLayout(LayoutKind.Sequential)] private struct PixelBox { public int Left, Top, Right, Bottom; }
+    [StructLayout(LayoutKind.Sequential)] private record struct PixelBox { public int Left, Top, Right, Bottom; }
     [StructLayout(LayoutKind.Sequential)] private struct MonitorInfo { public int Size; public PixelBox Monitor, Work; public uint Flags; }
     [DllImport("user32.dll")] private static extern bool GetWindowRect(IntPtr window, out PixelBox box);
     [DllImport("user32.dll")] private static extern IntPtr MonitorFromWindow(IntPtr window, uint flags);
