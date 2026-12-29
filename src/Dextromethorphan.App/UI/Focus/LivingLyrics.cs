@@ -169,7 +169,7 @@ internal sealed class LivingLyrics : FrameworkElement
             }
             if (!row.IsBuilt)
             {
-                row.Build(_stage, _fontSize, _pixelsPerDip);
+                row.Build(_stage, _fontSize, _pixelsPerDip, _synced);
                 row.Y.Value = _placed ? target : row.Y.Value;
                 row.Scale.Value = row.RestScale(_synced);
             }
@@ -259,6 +259,8 @@ internal sealed class LivingLyrics : FrameworkElement
     }
 
     private static bool IsUnspaced(char c) => c is >= '\u3040' and <= '\u30FF' or >= '\u3400' and <= '\u9FFF' or >= '\uF900' and <= '\uFAFF' or >= '\uFF66' and <= '\uFF9F' or >= '\u0E00' and <= '\u0E7F';
+    internal static bool CanBreakBetween(string before, string after) =>
+        before.EndsWith(' ') || IsUnspaced(before[^1]) || IsUnspaced(after[0]);
     private static bool IsOpening(char c) => char.GetUnicodeCategory(c) is UnicodeCategory.OpenPunctuation or UnicodeCategory.InitialQuotePunctuation;
     // Never at the start of a line, and Thai marks never leave their letter.
     private static bool IsSmallKana(char c) => "ぁぃぅぇぉっゃゅょゎァィゥェォッャュョヮヵヶー々".Contains(c) || c is >= '\u0E00' and <= '\u0E7F';
@@ -327,8 +329,8 @@ internal sealed class LivingLyrics : FrameworkElement
                 word.Width = text.WidthIncludingTrailingWhitespace;
                 word.Height = lineHeight;
                 // Break only where the previous piece ended a word: syllables stay together.
-                var canBreak = i > 0 && (words[i - 1].Text.EndsWith(' ') || IsUnspaced(words[i - 1].Text[^1]) || IsUnspaced(word.Text[0]));
-                if (x > 0 && canBreak && x + RunWidth(words, i, dpi) > width * .97) { x = 0; y += lineHeight; }
+                var canBreak = i > 0 && CanBreakBetween(words[i - 1].Text, word.Text);
+                if (x > 0 && canBreak && x + RunWidth(words, i, text, dpi) > width * .97) { x = 0; y += lineHeight; }
                 word.X = x;
                 word.Y = y;
                 x += word.Width;
@@ -339,10 +341,13 @@ internal sealed class LivingLyrics : FrameworkElement
         }
 
         // The width up to the next place a line may break.
-        private double RunWidth(List<Word> words, int first, double dpi)
+        private double RunWidth(List<Word> words, int first, FormattedText shaped, double dpi)
         {
             var run = words[first].Text;
-            for (var i = first + 1; i < words.Count && !words[i - 1].Text.EndsWith(' ') && !IsUnspaced(words[i - 1].Text[^1]) && !IsUnspaced(words[i].Text[0]); i++)
+            // Most runs are already shaped. Ignore trailing spaces for wrapping,
+            // but still measure a sequence of timed syllables together for kerning.
+            if (first + 1 == words.Count || CanBreakBetween(run, words[first + 1].Text)) return shaped.Width;
+            for (var i = first + 1; i < words.Count && !CanBreakBetween(words[i - 1].Text, words[i].Text); i++)
                 run += words[i].Text;
             return Shape(run, White, dpi).Width;
         }
@@ -396,17 +401,21 @@ internal sealed class LivingLyrics : FrameworkElement
 
         // At rest a line is one picture (and its blurred twin). Only the line being sung is taken
         // apart into words, so a full column costs little more than the one line that moves.
-        internal void Build(ContainerVisual stage, double fontSize, double dpi)
+        internal void Build(ContainerVisual stage, double fontSize, double dpi, bool synced)
         {
             _place = new MatrixTransform();
             _root = new ContainerVisual { Transform = _place };
             if (!IsBreak)
             {
                 _sharp = Cached(Picture(_words, White, dpi, 0, true), dpi);
-                _soft = Cached(Picture(_words, White, dpi, fontSize * .26, true), dpi * .5);
-                _sharp.Opacity = _soft.Opacity = 0;
+                _sharp.Opacity = 0;
                 _root.Children.Add(_sharp);
-                _root.Children.Add(_soft);
+                if (synced)
+                {
+                    _soft = Cached(Picture(_words, White, dpi, fontSize * .26, true), dpi * .5);
+                    _soft.Opacity = 0;
+                    _root.Children.Add(_soft);
+                }
             }
             stage.Children.Add(_root);
         }
@@ -465,7 +474,7 @@ internal sealed class LivingLyrics : FrameworkElement
             _rest = _opacity * (1 - soft) * (synced ? Unsung : .88);
             if (_sharp is null) return;
             _sharp.Opacity = _apart ? 0 : _rest;
-            _soft!.Opacity = _opacity * soft * Unsung * 1.25;
+            if (_soft is not null) _soft.Opacity = _opacity * soft * Unsung * 1.25;
         }
 
         internal void Animate(double position, double seconds, double time, double focus, bool synced, double voice, Brush tint, double dpi, bool moving)

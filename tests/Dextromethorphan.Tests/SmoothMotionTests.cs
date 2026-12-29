@@ -5,6 +5,7 @@ using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using System.Xml.Linq;
 using Dextromethorphan.App.UI;
+using Dextromethorphan.App.UI.Tuning;
 
 namespace Dextromethorphan.Tests;
 
@@ -12,6 +13,35 @@ namespace Dextromethorphan.Tests;
 [Collection(WpfTestCollection.Name)]
 public sealed class SmoothMotionTests
 {
+    [Fact]
+    public Task DialRedrawsMatchFreshFacesAfterValueAndPaletteChanges() => OnSta(() =>
+    {
+        var face = new DialFace();
+        var initial = Render(face, 1, Brushes.White, Brushes.Black);
+        Assert.Equal(initial, Render(face, 1, Brushes.White, Brushes.Black));
+        var changed = Render(face, 2, Brushes.White, Brushes.Black);
+        Assert.NotEqual(initial, changed); // only the digits changed
+        var light = Render(face, 2, Brushes.Black, Brushes.White);
+        Assert.NotEqual(changed, light);
+        Assert.Equal(Render(new DialFace(), 2, Brushes.Black, Brushes.White), light);
+        Assert.Equal(initial, Render(face, 1, Brushes.White, Brushes.Black));
+
+        static byte[] Render(DialFace dial, double value, Brush text, Brush surface)
+        {
+            const int size = (int)DialFace.DesignSize;
+            dial.Resources["TextBrush"] = text;
+            dial.Resources["SurfaceRaisedBrush"] = surface;
+            dial.Show(DialKind.Speed, value, 0, animated: false);
+            dial.Measure(new Size(size, size));
+            dial.Arrange(new Rect(0, 0, size, size));
+            var target = new RenderTargetBitmap(size, size, 96, 96, PixelFormats.Pbgra32);
+            target.Render(dial);
+            var pixels = new byte[size * size * 4];
+            target.CopyPixels(pixels, size * 4, 0);
+            return pixels;
+        }
+    });
+
     [Theory]
     [InlineData(217, 93, 1.25)]
     [InlineData(236, 94, 1)]

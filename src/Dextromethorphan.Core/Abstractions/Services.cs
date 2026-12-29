@@ -30,6 +30,8 @@ public interface ISettingsService
     Task InitializeAsync(CancellationToken cancellationToken = default);
     Task SaveAsync(CancellationToken cancellationToken = default);
     Task UpdateAsync(Action<AppSettings> update, CancellationToken cancellationToken = default);
+    Task UpdateTuningAsync(TuningUpdate update, CancellationToken cancellationToken = default) =>
+        UpdateAsync(update.Apply, cancellationToken);
     Task ExportAsync(string path, CancellationToken cancellationToken = default);
     Task ImportAsync(string path, CancellationToken cancellationToken = default);
     Task ResetAsync(SettingsResetScope scope, CancellationToken cancellationToken = default);

@@ -88,6 +88,45 @@ public sealed class AudioVisualizationTapTests
     }
 
     [Fact]
+    public void EnabledTapMetersAllChannelsAndCopiesOnlyCompleteFrames()
+    {
+        float[] samples = [.5f, -.5f, .25f, .75f, float.NaN, .5f, -1];
+        var bytes = new byte[samples.Length * sizeof(float)];
+        Buffer.BlockCopy(samples, 0, bytes, 0, bytes.Length);
+        var format = WaveFormat.CreateIeeeFloatWaveFormat(48_000, 2);
+        var tap = new AudioVisualizationTapWaveProvider(new MemoryWaveProvider(format, bytes)) { Enabled = true };
+        var output = new byte[bytes.Length + 4];
+        Assert.Equal(bytes.Length, tap.Read(output, 4, bytes.Length));
+        Assert.Equal(bytes, output[4..]);
+        Assert.Equal(3, tap.Measurement.Frames);
+        Assert.Equal(1, tap.Measurement.NonFiniteSamples);
+        Assert.Equal(1, tap.Measurement.Peak);
+        Assert.Equal(Math.Sqrt(2.375 / 7), tap.Measurement.Rms, 10);
+        var mono = new float[3];
+        Assert.True(tap.TryCopyAudible(mono));
+        Assert.Equal(0, mono[0]);
+        Assert.Equal(.5f, mono[1]);
+        Assert.True(float.IsNaN(mono[2]));
+        Assert.False(tap.TryCopyAudible(new float[4]));
+    }
+
+    [Fact]
+    public void SmallerTapRejectsPreviousRatesWindowAndCopiesAcrossRingWrap()
+    {
+        var format = new WaveFormat(8_000, 16, 2); // 8,192 frame ring
+        var bytes = CreateSine(format, 16_400, 230);
+        var tap = new AudioVisualizationTapWaveProvider(new MemoryWaveProvider(format, bytes)) { Enabled = true };
+        Assert.Equal(bytes.Length, tap.Read(new byte[bytes.Length], 0, bytes.Length));
+        Assert.False(tap.TryCopyAudible(new float[16_384])); // previous 192 kHz window
+        var mono = new float[4_096];
+        Assert.True(tap.TryCopyAudible(mono));
+        for (var i = 0; i < mono.Length; i++)
+            Assert.Equal(BitConverter.ToInt16(bytes, bytes.Length - (mono.Length - i) * format.BlockAlign) / 32768f, mono[i]);
+        tap.Reset();
+        Assert.False(tap.TryCopyAudible(mono));
+    }
+
+    [Fact]
     public void Snapshot_ReportsFrequencyEnergy_AfterEnoughAudio()
     {
         var format = new WaveFormat(48000, 16, 2);

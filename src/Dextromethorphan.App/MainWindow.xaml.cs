@@ -723,7 +723,7 @@ public partial class MainWindow : Window
         if (GalleryList.IsVisible
             && FindVisualChild<ScrollViewer>(GalleryList) is { } galleryViewer)
         {
-            CaptureGalleryViewState(
+            UpdateGalleryViewport(
                 ViewModel.PrimaryViewStateKey,
                 galleryViewer,
                 ViewModel.GalleryGroups.Count);
@@ -953,16 +953,9 @@ public partial class MainWindow : Window
 
     private void Gallery_ScrollChanged(object sender, ScrollChangedEventArgs e)
     {
-        if (!_restoringScrollState
-            && GalleryList.IsVisible
-            && e.OriginalSource is ScrollViewer viewer)
-        {
-            CaptureGalleryViewState(
-                ViewModel.PrimaryViewStateKey,
-                viewer,
-                ViewModel.GalleryGroups.Count);
-            PrepareCoversAhead(e);
-        }
+        if (!GalleryList.IsVisible || e.OriginalSource is not ScrollViewer viewer) return;
+        UpdateGalleryViewport(ViewModel.PrimaryViewStateKey, viewer, ViewModel.GalleryGroups.Count);
+        if (!_restoringScrollState) PrepareCoversAhead(e);
     }
 
     private const int RowsAhead = 2;
@@ -1002,12 +995,19 @@ public partial class MainWindow : Window
         }
     }
 
-    private void CaptureGalleryViewState(
+    private void UpdateGalleryViewport(
         string stateKey,
         ScrollViewer viewer,
         int materializedItemCount)
     {
-        if (TryGetViewportAnchor(GalleryList, viewer, out var anchor))
+        var anchored = TryGetViewportAnchor(GalleryList, viewer, out var anchor);
+        if (anchored)
+        {
+            var visibleRows = (int)Math.Ceiling((viewer.ViewportHeight + anchor.WithinRowOffset) / ViewModel.GalleryItemHeight);
+            ViewModel.SetGalleryArtworkViewport(anchor.RowIndex, visibleRows);
+        }
+        if (_restoringScrollState) return;
+        if (anchored)
             _viewStates.Capture(
                 stateKey,
                 viewer.VerticalOffset,
@@ -1140,6 +1140,8 @@ public partial class MainWindow : Window
                         viewer.ScrollToTop();
                     if (state.RequiresVerticalRestore)
                         ReapplyScrollStateAtRender(GalleryList, stateKey, state, _lastInteraction);
+                    // A tab can reuse the same containers and offset without a ScrollChanged event.
+                    UpdateGalleryViewport(stateKey, viewer, ViewModel.GalleryGroups.Count);
                 }
             }
 

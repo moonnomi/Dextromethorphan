@@ -11,6 +11,43 @@ public sealed class PersistenceTests : IDisposable
     private readonly string _root = Path.Combine(Path.GetTempPath(), "Dextromethorphan.Tests", Guid.NewGuid().ToString("N"));
 
     [Fact]
+    public async Task TuningSavesPreserveTheValidatedQueueAndRoundTripOverrides()
+    {
+        var token = TestContext.Current.CancellationToken;
+        var paths = new AppPaths(_root);
+        var service = new JsonSettingsService(paths);
+        await service.InitializeAsync(token);
+        const string song = @"C:\Music\track.flac";
+        await service.UpdateAsync(x =>
+        {
+            x.PlaybackSession.QueuePaths = [song, song];
+            x.PlaybackSession.ShuffleUpcomingPaths = [song];
+            x.PlaybackSession.ShuffleUpcomingIndices = [1];
+        }, token);
+        var queue = service.Current.PlaybackSession.QueuePaths;
+        var order = service.Current.PlaybackSession.ShuffleUpcomingPaths;
+        var changes = 0;
+        service.Changed += (_, _) => changes++;
+        await service.UpdateTuningAsync(new(new(1.001, 12, false)), token);
+        Assert.Equal((1d, 6d, false), (service.Current.PlaybackSpeed, service.Current.PitchSemitones, service.Current.PreservePitch));
+        await service.UpdateTuningAsync(new(new(1.25, 0, true), song, new(9, -2.001, false)), token);
+        Assert.Same(queue, service.Current.PlaybackSession.QueuePaths);
+        Assert.Same(order, service.Current.PlaybackSession.ShuffleUpcomingPaths);
+        Assert.Equal(2, changes);
+
+        var restored = new JsonSettingsService(paths);
+        await restored.InitializeAsync(token);
+        Assert.Equal(queue, restored.Current.PlaybackSession.QueuePaths);
+        Assert.Equal(order, restored.Current.PlaybackSession.ShuffleUpcomingPaths);
+        Assert.Equal(1, Assert.Single(restored.Current.PlaybackSession.ShuffleUpcomingIndices!));
+        var own = restored.Current.TrackPlaybackOverrides[song];
+        Assert.Equal((4d, -2d, false), (own.Speed, own.PitchSemitones, own.PreservePitch));
+        await restored.UpdateTuningAsync(new(null, song.ToUpperInvariant()), token);
+        Assert.Empty(restored.Current.TrackPlaybackOverrides);
+        Assert.Equal(1.25, restored.Current.PlaybackSpeed);
+    }
+
+    [Fact]
     public async Task SettingsRoundTripAndNormalizeValues()
     {
         var cancellationToken = TestContext.Current.CancellationToken;

@@ -12,10 +12,27 @@ public sealed record LibrarySearchQuery(
     public bool IsStructured => Clauses.Count > 0;
     public string RepositoryText => string.Join(' ', FreeTerms);
 
-    public bool Matches(Track track)
+    // Prepare free terms once for callers that scan a result set. Keep the original
+    // spelling for the repository's full-text query.
+    public Func<Track, bool> CreateMatcher()
     {
-        if (FreeTerms.Count > 0 && !FreeTerms.All(term => ContainsAny(track, term))) return false;
-        return Clauses.All(clause => clause.Field == "playlist" || clause.Matches(track));
+        if (FreeTerms.Count == 0) return Matches;
+        var terms = FreeTerms.Select(Normalize).ToArray();
+        return track => Matches(track, terms);
+    }
+
+    public bool Matches(Track track) => Matches(track, null);
+
+    private bool Matches(Track track, string[]? terms)
+    {
+        for (var i = 0; i < FreeTerms.Count; i++)
+            if (!ContainsAny(track, terms is null ? Normalize(FreeTerms[i]) : terms[i])) return false;
+        for (var i = 0; i < Clauses.Count; i++)
+        {
+            var clause = Clauses[i];
+            if (clause.Field != "playlist" && !clause.Matches(track)) return false;
+        }
+        return true;
     }
 
     public static LibrarySearchQuery Parse(string? input)
@@ -33,11 +50,16 @@ public sealed record LibrarySearchQuery(
         return new LibrarySearchQuery(free.Where(value => value.Length > 0).ToArray(), clauses);
     }
 
-    internal static bool ContainsAny(Track track, string term)
-    {
-        var normalized = Normalize(term);
-        return new[] { track.Title, track.Artist, track.AlbumArtist, track.Album, track.Genre, track.Comment, track.Path, track.Codec }.Any(value => Normalize(value).Contains(normalized, StringComparison.Ordinal));
-    }
+    internal static bool ContainsAny(Track track, string normalized) =>
+        Contains(track.Title, normalized) || Contains(track.Artist, normalized)
+        || Contains(track.AlbumArtist, normalized) || Contains(track.Album, normalized)
+        || Contains(track.Genre, normalized) || Contains(track.Comment, normalized)
+        || Contains(track.Path, normalized) || Contains(track.Codec, normalized);
+
+    internal static bool Contains(string? value, string normalized) =>
+        value is not null && Ascii.IsValid(value) && Ascii.IsValid(normalized)
+            ? value.Contains(normalized, StringComparison.OrdinalIgnoreCase)
+            : Normalize(value).Contains(normalized, StringComparison.Ordinal);
 
     internal static string Normalize(string? value) => string.Concat((value ?? string.Empty).Normalize(NormalizationForm.FormD).Where(character => System.Globalization.CharUnicodeInfo.GetUnicodeCategory(character) != UnicodeCategory.NonSpacingMark)).Normalize(NormalizationForm.FormC).ToUpperInvariant();
 
@@ -58,6 +80,17 @@ public sealed record LibrarySearchQuery(
 
 public sealed record SearchClause(string Field, string Value, bool IsNegative, int? Number, bool TextFallback)
 {
+    private readonly string _normalizedValue = LibrarySearchQuery.Normalize(Value);
+    public string Value
+    {
+        get;
+        init
+        {
+            field = value;
+            _normalizedValue = LibrarySearchQuery.Normalize(value);
+        }
+    } = Value;
+
     private static readonly Regex NumberPattern = new("^(?<op>>=|<=|=|>|<)?(?<value>\\d+)$", RegexOptions.CultureInvariant | RegexOptions.Compiled);
 
     public bool Matches(Track track)
@@ -67,7 +100,7 @@ public sealed record SearchClause(string Field, string Value, bool IsNegative, i
             "title" => Contains(track.Title), "artist" => Contains(track.Artist) || Contains(track.AlbumArtist), "album" => Contains(track.Album),
             "genre" => Contains(track.Genre), "filename" => Contains(Path.GetFileName(track.Path)), "comment" => Contains(track.Comment),
             "source" => track.Path.StartsWith(Value, StringComparison.OrdinalIgnoreCase), "codec" => track.Codec.Equals(Value, StringComparison.OrdinalIgnoreCase),
-            "text" => LibrarySearchQuery.ContainsAny(track, Value),
+            "text" => LibrarySearchQuery.ContainsAny(track, _normalizedValue),
             "year" => Compare(track.Year), "rating" => Compare(track.Rating), "loved" => track.IsLoved == (Value is "true" or "1" or "yes"),
             // Keep legacy compilation-only behavior unless the value explicitly requests its complement.
             "compilation" => (track.IsCompilation || track.AlbumArtist.Equals("Various Artists", StringComparison.OrdinalIgnoreCase))
@@ -93,7 +126,7 @@ public sealed record SearchClause(string Field, string Value, bool IsNegative, i
         clause = new SearchClause(field, value, negative, number, textFallback); return true;
     }
 
-    private bool Contains(string? value) => LibrarySearchQuery.Normalize(value).Contains(LibrarySearchQuery.Normalize(Value), StringComparison.Ordinal);
+    private bool Contains(string? value) => LibrarySearchQuery.Contains(value, _normalizedValue);
     private bool Compare(int value)
     {
         var match = NumberPattern.Match(Value); if (!match.Success || Number is null) return false;

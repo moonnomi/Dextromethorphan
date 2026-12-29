@@ -9,6 +9,21 @@ namespace Dextromethorphan.Tests;
 
 public sealed class MetadataAndSearchTests
 {
+    [Fact]
+    public void PreparedSearchRetainsAccentsExclusionsAndCopiedClauseValues()
+    {
+        var track = new Track { Path = "a.flac", Title = "Déjà Vu", AlbumArtist = "Beyoncé", Genre = "Pop" };
+        var query = LibrarySearchQuery.Parse("deja artist:beyonce -live");
+        var matches = query.CreateMatcher();
+        Assert.Equal("deja", query.RepositoryText);
+        Assert.True(matches(track));
+        Assert.False(matches(track with { Comment = "LIVE" }));
+        Assert.True(matches(track with { Title = "DEJA VU", AlbumArtist = "BEYONCE" }));
+        var other = query.Clauses[0] with { Value = "Nina" };
+        Assert.False(other.Matches(track));
+        Assert.True(other.Matches(track with { Artist = "Niña" }));
+    }
+
     private static string Fixture(string name) => Path.Combine(AppContext.BaseDirectory, "Fixtures", "AudioFormats", name);
 
     [Fact]

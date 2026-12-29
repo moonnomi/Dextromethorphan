@@ -65,6 +65,20 @@ public sealed class JsonSettingsService(AppPaths paths) : ISettingsService
         Changed?.Invoke(this, Current);
     }
 
+    public async Task UpdateTuningAsync(TuningUpdate update, CancellationToken cancellationToken = default)
+    {
+        await _gate.WaitAsync(cancellationToken);
+        try
+        {
+            // Only the changed values need validation. Leave the already validated session
+            // intact and keep serialization and the durable flush off the dispatcher.
+            update.Apply(Current);
+            await Task.Run(() => SaveCoreAsync(cancellationToken), cancellationToken);
+        }
+        finally { _gate.Release(); }
+        Changed?.Invoke(this, Current);
+    }
+
     public async Task SaveAsync(CancellationToken cancellationToken = default)
     {
         await _gate.WaitAsync(cancellationToken);
@@ -327,7 +341,7 @@ public sealed class JsonSettingsService(AppPaths paths) : ISettingsService
         settings.TrackPlaybackOverrides = (settings.TrackPlaybackOverrides
                 ?? new Dictionary<string, TrackPlaybackOverrideSettings>(StringComparer.OrdinalIgnoreCase))
             .Where(pair => !string.IsNullOrWhiteSpace(pair.Key) && pair.Value is not null)
-            .Take(10_000)
+            .Take(TuningUpdate.MaximumOverrides)
             .Select(pair => new KeyValuePair<string, TrackPlaybackOverrideSettings>(
                 pair.Key.Trim(),
                 new TrackPlaybackOverrideSettings

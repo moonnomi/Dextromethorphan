@@ -5,12 +5,53 @@ using System.Windows.Media.Imaging;
 
 namespace Dextromethorphan.App.UI.Focus;
 
+/// <summary>Reuse the picture and its colours while the same album cover stays on screen.</summary>
+internal sealed record FocusCover(CoverPalette Palette, BitmapSource? Picture)
+{
+    private readonly record struct Version(string File, long Length, DateTime Written);
+    private Version? Source { get; init; }
+    private Color Fallback { get; init; }
+
+    internal static FocusCover Load(string? path, Color fallback, FocusCover? previous)
+    {
+        var version = Describe(path);
+        if (previous is not null && previous.Source == version &&
+            (version is not null || (string.IsNullOrWhiteSpace(path) && previous.Picture is null && previous.Fallback == fallback)))
+            return previous;
+
+        var palette = CoverPalette.TryRead(path);
+        var picture = CoverArt.Read(path);
+        // A failed read must be retried, even if the file's metadata did not change.
+        return new(palette ?? CoverPalette.FromColor(fallback), picture)
+        {
+            Source = picture is null || palette is null ? null : version,
+            Fallback = fallback
+        };
+    }
+
+    private static Version? Describe(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path)) return null;
+        try
+        {
+            var file = new FileInfo(path);
+            return file.Exists ? new Version(file.FullName, file.Length, file.LastWriteTimeUtc) : null;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or NotSupportedException or ArgumentException)
+        {
+            return null;
+        }
+    }
+}
+
 /// <summary>What the full-screen view takes from a cover: a soft wash of the picture itself and three lights.</summary>
 internal sealed record CoverPalette(BitmapSource Wash, Color First, Color Second, Color Third)
 {
     private const int Side = 64;
 
-    internal static CoverPalette Read(string? path, Color fallback)
+    internal static CoverPalette Read(string? path, Color fallback) => TryRead(path) ?? FromColor(fallback);
+
+    internal static CoverPalette? TryRead(string? path)
     {
         if (!string.IsNullOrWhiteSpace(path))
         {
@@ -35,7 +76,7 @@ internal sealed record CoverPalette(BitmapSource Wash, Color First, Color Second
                 // An unreadable cover simply lends no colours.
             }
         }
-        return FromColor(fallback);
+        return null;
     }
 
     /// <summary>No cover: a wash made from one colour, so the scene is never flat.</summary>

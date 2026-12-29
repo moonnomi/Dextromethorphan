@@ -1369,7 +1369,8 @@ public sealed partial class MainViewModel : ObservableObject
     }
 
     internal int CopyAudibleSamples(Span<float> destination) => _audio.CopyAudibleSamples(destination);
-    internal PlaybackSnapshot PlaybackNow => _audio.Snapshot;
+    // Only touched on the dispatcher. The render loop must never wait for a decoder read.
+    internal (double Position, bool Playing, double Speed, long Timestamp) PlaybackNow { get; private set; }
 
     private void UpdateSpectrumRenderingDemand()
     {
@@ -1572,6 +1573,7 @@ public sealed partial class MainViewModel : ObservableObject
         private set
         {
             if (!Set(ref _isArtworkCacheBusy, value)) return;
+            if (value) _tasks.CancelSlot("startup-artwork-stats");
             RefreshArtworkCacheCommand.RaiseCanExecuteChanged();
             ClearArtworkCacheCommand.RaiseCanExecuteChanged();
             RebuildArtworkCacheCommand.RaiseCanExecuteChanged();
@@ -2053,14 +2055,12 @@ public sealed partial class MainViewModel : ObservableObject
         Raise(nameof(IsPlaybackTuned));
     }
 
-    private sealed record Tuning(double Speed, double Semitones, bool KeepPitch);
-
     private readonly SemaphoreSlim _turned = new(0, 1);
     private bool _followingTuning;
-    private (Track? Song, Tuning Value)? _unsavedTuning; // Song is set when only that one keeps it
-    private Tuning _tuningBeforeSong = new(1, 0, true);
+    private (Track? Song, PlaybackTuning Value)? _unsavedTuning; // Song is set when only that one keeps it
+    private PlaybackTuning _tuningBeforeSong = new(1, 0, true);
 
-    private Tuning SavedTuning => _unsavedTuning is { Song: null } unsaved ? unsaved.Value
+    private PlaybackTuning SavedTuning => _unsavedTuning is { Song: null } unsaved ? unsaved.Value
         : new(_settings.Current.PlaybackSpeed, _settings.Current.PitchSemitones, _settings.Current.PreservePitch);
 
     /// <summary>
@@ -2087,28 +2087,34 @@ public sealed partial class MainViewModel : ObservableObject
                 await _audio.SetPlaybackOptionsAsync(CurrentPlaybackOptions(CurrentTrack), _lifetime.Token);
                 await Task.Delay(20, _lifetime.Token);
             }
-            await SaveTuningAsync();
         }
+        catch (OperationCanceledException) { return; }
+        catch (Exception exception)
+        {
+            ShowNotice($"Speed and pitch could not be changed: {exception.Message}", ToastSeverity.Error);
+            return;
+        }
+        finally
+        {
+            _followingTuning = false;
+            if (_turned.CurrentCount > 0 && !_lifetime.IsCancellationRequested) _ = FollowTuningAsync();
+        }
+        if (_followingTuning || _lifetime.IsCancellationRequested) return;
+        // A new turn can now reach the engine while the previous save finishes.
+        try { await SaveTuningAsync(); }
         catch (OperationCanceledException) { }
-        catch (Exception exception) { ShowNotice($"Speed and pitch could not be changed: {exception.Message}", ToastSeverity.Error); }
-        finally { _followingTuning = false; }
-        if (_turned.CurrentCount > 0 && !_lifetime.IsCancellationRequested) _ = FollowTuningAsync(); // turned while saving
+        catch (Exception exception) { ShowNotice($"Speed and pitch could not be saved: {exception.Message}", ToastSeverity.Error); }
     }
 
     private async Task SaveTuningAsync()
     {
         if (_unsavedTuning is not { } unsaved) return;
-        await _settings.UpdateAsync(settings =>
-        {
-            var (speed, semitones, keepPitch) = unsaved.Value;
-            if (unsaved.Song is { } song) settings.TrackPlaybackOverrides[song.Path] = OverrideOf(unsaved.Value);
-            else (settings.PlaybackSpeed, settings.PitchSemitones, settings.PreservePitch) = (speed, semitones, keepPitch);
-        }, _lifetime.Token);
+        var update = unsaved.Song is { } song
+            ? new TuningUpdate(null, song.Path, unsaved.Value)
+            : new TuningUpdate(unsaved.Value);
+        await _settings.UpdateTuningAsync(update, _lifetime.Token);
         if (_unsavedTuning == unsaved) _unsavedTuning = null;
     }
-
-    private static TrackPlaybackOverrideSettings OverrideOf(Tuning tuning) =>
-        new() { Speed = tuning.Speed, PitchSemitones = tuning.Semitones, PreservePitch = tuning.KeepPitch };
 
     /// <summary>
     /// Keeps the present speed and pitch for this song alone and gives the other songs back what
@@ -2118,16 +2124,10 @@ public sealed partial class MainViewModel : ObservableObject
     {
         if (CurrentTrack is not { } track || only == CurrentTrackHasPlaybackOverride) return;
         await SaveTuningAsync();
-        await _settings.UpdateAsync(settings =>
-        {
-            if (!only)
-            {
-                settings.TrackPlaybackOverrides.Remove(track.Path);
-                return;
-            }
-            settings.TrackPlaybackOverrides[track.Path] = OverrideOf(new(PlaybackSpeed, PitchSemitones, PreservePitch));
-            (settings.PlaybackSpeed, settings.PitchSemitones, settings.PreservePitch) = _tuningBeforeSong;
-        }, _lifetime.Token);
+        var update = only
+            ? new TuningUpdate(_tuningBeforeSong, track.Path, new(PlaybackSpeed, PitchSemitones, PreservePitch))
+            : new TuningUpdate(null, track.Path);
+        await _settings.UpdateTuningAsync(update, _lifetime.Token);
         if (!ReferenceEquals(CurrentTrack, track)) return;
         ApplyTrackPlaybackSettings(track);
         await _audio.SetPlaybackOptionsAsync(CurrentPlaybackOptions(track), _lifetime.Token);
@@ -2752,7 +2752,6 @@ public sealed partial class MainViewModel : ObservableObject
     {
         await _repository.InitializeAsync(_lifetime.Token);
         var refreshLibrary = RefreshLibraryAsync(cancellationToken: _lifetime.Token);
-        var refreshArtwork = RefreshArtworkCacheStatsAsync();
         await RefreshOutputDevicesAsync();
         var profile = _settings.Current.OutputProfiles.FirstOrDefault(x => x.DeviceId == _settings.Current.ActiveOutputDeviceId) ?? _settings.Current.OutputProfiles[0];
         await _audio.SetPlaybackOptionsAsync(
@@ -2760,7 +2759,7 @@ public sealed partial class MainViewModel : ObservableObject
             _lifetime.Token);
         await _audio.ConfigureOutputAsync(profile, _lifetime.Token);
         await _audio.SetVolumeAsync(_volume, _lifetime.Token);
-        await Task.WhenAll(refreshLibrary, refreshArtwork);
+        await refreshLibrary;
         RestartSourceWatchers();
         await RefreshLibrarySourceCountsAsync();
         if (!IsSafeMode)
@@ -2768,6 +2767,9 @@ public sealed partial class MainViewModel : ObservableObject
         IsLibraryReady = true;
         _lastCompletedLibraryScan = DateTimeOffset.UtcNow;
         _scheduledScanTimer.Start();
+        // Cache accounting is informational. A large thumbnail directory should
+        // not delay session restoration or the first usable library view.
+        _ = _tasks.RunLatest("startup-artwork-stats", "artwork", "cache-stats", RefreshArtworkCacheStatsAsync);
         StartArtworkReferenceReconciliation();
     }
 
@@ -2943,7 +2945,7 @@ public sealed partial class MainViewModel : ObservableObject
         _tuningBeforeSong = SavedTuning;
         (PlaybackSpeed, PitchSemitones, PreservePitch) =
             _settings.Current.TrackPlaybackOverrides.TryGetValue(track.Path, out var own)
-                ? new Tuning(own.Speed, own.PitchSemitones, own.PreservePitch)
+                ? new PlaybackTuning(own.Speed, own.PitchSemitones, own.PreservePitch)
                 : _tuningBeforeSong;
         Raise(nameof(CurrentTrackHasPlaybackOverride));
         RaiseTuning();
@@ -3377,7 +3379,9 @@ public sealed partial class MainViewModel : ObservableObject
             ? CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token, cancellationToken)
             : null;
         var token = linked?.Token ?? _lifetime.Token;
-        var stats = await _artwork.GetStatsAsync(token);
+        // An uncontended cache gate completes synchronously. Enumerating the
+        // thumbnail directory must still happen off the UI thread.
+        var stats = await Task.Run(() => _artwork.GetStatsAsync(token), token);
         await _ui.InvokeAsync(() =>
         {
             ArtworkCacheStatus =
@@ -3551,8 +3555,9 @@ public sealed partial class MainViewModel : ObservableObject
 
     private async Task ReconcileMissingArtworkReferencesAsync(CancellationToken cancellationToken)
     {
-        var stale = FindMissingArtworkReferences(_allTracks, File.Exists, cancellationToken);
-        if (stale.Length == 0) return;
+        var tracks = _allTracks;
+        var stale = await Task.Run(() => FindMissingArtworkReferences(tracks, File.Exists, cancellationToken), cancellationToken);
+        if (stale.Length == 0 || cancellationToken.IsCancellationRequested || !ReferenceEquals(tracks, _allTracks)) return;
 
         IsArtworkCacheBusy = true;
         ArtworkCacheStatus = $"Repairing artwork… 0 / {stale.Length:N0}";
@@ -3759,7 +3764,7 @@ public sealed partial class MainViewModel : ObservableObject
         if (string.IsNullOrWhiteSpace(query)) return await _repository.GetAllAsync(cancellationToken);
         if (!parsedSearch.IsStructured)
             return (await _repository.SearchAsync(parsedSearch.RepositoryText, 5000, cancellationToken))
-                .Where(parsedSearch.Matches).ToArray();
+                .Where(parsedSearch.CreateMatcher()).ToArray();
 
         var tracks = await _repository.SearchStructuredAsync(parsedSearch, cancellationToken);
         var clauses = parsedSearch.Clauses.Where(clause => clause.Field == "playlist").ToArray();
@@ -3851,30 +3856,63 @@ public sealed partial class MainViewModel : ObservableObject
         }
     }
 
+    private int _galleryFirstRow;
+    private int _galleryVisibleRows = 5;
+    private volatile bool _galleryWindowChanged;
+
+    internal void SetGalleryArtworkViewport(int firstRow, int visibleRows)
+    {
+        if (!IsGroupView || visibleRows <= 0 ||
+            (_galleryFirstRow == firstRow && _galleryVisibleRows == visibleRows)) return;
+        _galleryFirstRow = firstRow;
+        _galleryVisibleRows = visibleRows;
+        RefreshGalleryArtwork();
+    }
+
+    private void RefreshGalleryArtwork()
+    {
+        if (!IsGroupView || _artworkCancellation is not { IsCancellationRequested: false } active) return;
+        // Do not start four new workers for every row crossed by a fast scroll.
+        // Complete in-flight reads and pick up only the newest viewport next.
+        _galleryWindowChanged = true;
+        if (_artworkResolutionTask.IsCompleted)
+            _artworkResolutionTask = ResolveActiveArtworkAsync(active.Token);
+    }
+
+    private IReadOnlyList<LibraryCardViewModel> ActiveArtworkCards() =>
+        ArtworkResolutionPlanner.ForActiveView(
+            CurrentView, IsCollectionDetailOpen, SelectedCard,
+            IsGroupView ? ArtworkResolutionPlanner.GalleryWindow(_galleryRows, _galleryFirstRow, _galleryVisibleRows) : [],
+            SidebarCards);
+
     private void RestartActiveArtworkResolution()
     {
-        using var scope = _diagnostics.Measure("artwork", "resolution-queue-build");
         _artworkCancellation?.Cancel(); _artworkCancellation?.Dispose();
         _artworkCancellation = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
-        var token = _artworkCancellation.Token;
-        var planned = ArtworkResolutionPlanner.ForActiveView(
-            CurrentView,
-            IsCollectionDetailOpen,
-            SelectedCard,
-            GalleryGroups,
-            SidebarCards);
-        var cards = planned
-            .Where(x => x.ArtworkPath is null && x.RepresentativeTrack is not null)
-            .ToArray();
-        if (_diagnostics.Enabled)
-            _diagnostics.Mark("artwork", "resolution-started", new Dictionary<string, object?>
+        _artworkResolutionTask = ResolveActiveArtworkAsync(_artworkCancellation.Token);
+    }
+
+    private async Task ResolveActiveArtworkAsync(CancellationToken token)
+    {
+        do
+        {
+            _galleryWindowChanged = false;
+            LibraryCardViewModel[] cards;
+            using (_diagnostics.Measure("artwork", "resolution-queue-build"))
             {
-                ["view"] = CurrentView,
-                ["detailOpen"] = IsCollectionDetailOpen,
-                ["plannedCards"] = planned.Count,
-                ["unresolvedCards"] = cards.Length
-            });
-        _artworkResolutionTask = ResolveCardArtworkAsync(cards, token);
+                var planned = ActiveArtworkCards();
+                cards = planned.Where(x => x.ArtworkPath is null && x.RepresentativeTrack is not null).ToArray();
+                if (_diagnostics.Enabled)
+                    _diagnostics.Mark("artwork", "resolution-started", new Dictionary<string, object?>
+                    {
+                        ["view"] = CurrentView,
+                        ["detailOpen"] = IsCollectionDetailOpen,
+                        ["plannedCards"] = planned.Count,
+                        ["unresolvedCards"] = cards.Length
+                    });
+            }
+            if (cards.Length > 0) await ResolveCardArtworkAsync(cards, token);
+        } while (!token.IsCancellationRequested && _galleryWindowChanged);
     }
 
     public async Task WaitForBackgroundWorkAsync(CancellationToken cancellationToken)
@@ -3894,9 +3932,17 @@ public sealed partial class MainViewModel : ObservableObject
             {
                 try
                 {
+                    if (_galleryWindowChanged) return;
                     var track = card.RepresentativeTrack!;
+                    var misses = _resolvedArtwork.Misses;
+                    if (track.ArtworkPath is null && misses.Contains(track, Environment.TickCount64)
+                        && !_resolvedArtwork.TryGetKnownPath(track.Path, out _)) return;
                     var path = await ResolveArtworkAsync(track, ct);
-                    if (path is null) return;
+                    if (path is null)
+                    {
+                        if (!ct.IsCancellationRequested) misses.Remember(track, Environment.TickCount64);
+                        return;
+                    }
                     if (!string.Equals(track.ArtworkPath, path, StringComparison.OrdinalIgnoreCase))
                         resolvedTracks.Add(track with { ArtworkPath = path });
                     _artworkUpdates.Enqueue(
@@ -4372,6 +4418,7 @@ public sealed partial class MainViewModel : ObservableObject
         if (_galleryColumnCount == count) return;
         _galleryColumnCount = count;
         RebuildGalleryRows();
+        RefreshGalleryArtwork();
     }
 
     private void RebuildGalleryRows()
@@ -4766,7 +4813,16 @@ public sealed partial class MainViewModel : ObservableObject
         }
     }
 
-    private void ScannerOnArtworkChanged(string path) => _artworkImages.InvalidatePath(path);
+    private void ScannerOnArtworkChanged(string path)
+    {
+        _artworkImages.InvalidatePath(path);
+        _resolvedArtwork.InvalidateMisses();
+        _ = _tasks.RunLatest("gallery-artwork", "artwork", "refresh-visible", async token =>
+        {
+            await Task.Delay(180, token);
+            await _ui.InvokeAsync(RefreshGalleryArtwork, token);
+        });
+    }
 
     private void ScannerOnFilesChanged(
         object? sender,
@@ -5313,12 +5369,7 @@ public sealed partial class MainViewModel : ObservableObject
             retainedArtworkPaths.Add(CurrentTrack.Path);
         foreach (var entry in Queue)
             retainedArtworkPaths.Add(entry.Track.Path);
-        foreach (var card in ArtworkResolutionPlanner.ForActiveView(
-                     CurrentView,
-                     IsCollectionDetailOpen,
-                     SelectedCard,
-                     GalleryGroups,
-                     SidebarCards))
+        foreach (var card in ActiveArtworkCards())
         {
             if (card.RepresentativeTrack is not null)
                 retainedArtworkPaths.Add(card.RepresentativeTrack.Path);
@@ -6055,7 +6106,7 @@ public sealed partial class MainViewModel : ObservableObject
             if (restored.UpcomingIndices is { } indices) _queue.RestoreShuffleUpcomingIndices(indices);
             else if (session.ShuffleUpcomingPaths is { } legacyDeck) _queue.RestoreShuffleUpcoming(legacyDeck);
             if (!_settings.Current.ResumeOnStartup || _queue.Current is not { } track) return;
-            var artwork = await ResolveArtworkAsync(track, _lifetime.Token);
+            var artwork = await Task.Run(() => ResolveArtworkAsync(track, _lifetime.Token), _lifetime.Token);
             if (artwork is not null) track = track with { ArtworkPath = artwork };
             ApplyTrackPlaybackSettings(track);
             await _audio.SetPlaybackOptionsAsync(CurrentPlaybackOptions(track), _lifetime.Token);
@@ -6495,6 +6546,8 @@ public sealed partial class MainViewModel : ObservableObject
         }
         public void SyncListeningPresence(PlaybackSnapshot snapshot)
         {
+            owner.PlaybackNow = (snapshot.Position.TotalSeconds, snapshot.State == PlaybackState.Playing,
+                snapshot.Speed, System.Diagnostics.Stopwatch.GetTimestamp());
             if (owner._discordOptions.Enabled) owner.RefreshDiscord(presented: snapshot);
         }
         public bool HasPreviousTrack() => owner.HasPreviousTrack();

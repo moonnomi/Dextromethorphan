@@ -24,12 +24,12 @@ internal partial class FocusWindow : Window
 {
     private const double OpenSeconds = .62, CloseSeconds = .42;
     private const double IdleSeconds = 2.6;
-    private const double ClockCheckSeconds = .1;
 
     private readonly MainWindow _shell;
     private readonly MainViewModel _model;
     private readonly FocusBackdrop _backdrop;
     private readonly MusicPulse _pulse = new();
+    private readonly MusicPulse.SampleSource _samples;
     private readonly CoverArt _cover = new();
     private readonly DispatcherTimer _lyricsSettle = new() { Interval = TimeSpan.FromMilliseconds(420) };
     private IntPtr _handle;
@@ -37,18 +37,22 @@ internal partial class FocusWindow : Window
     private Int32Rect _monitor;
     private Spring _side, _flight;
     private bool _wantsWords, _closing, _placed, _moving, _seeking, _listening, _keepsAwake;
-    private double _stageTime, _time, _idle, _chrome, _sinceClock = 1, _clock, _speed = 1, _openness;
+    private double _stageTime, _time, _idle, _chrome, _clock, _speed = 1, _openness;
+    private long _lastClock;
     private double _baseSize = 480;
     private int _warmUp = 3;
     private bool _playing;
     private TimeSpan _lastFrame = TimeSpan.MinValue;
     private Point _lastMouse = new(double.NaN, 0);
     private int _paletteVersion;
+    private string? _requestedCover;
+    private FocusCover? _displayedCover;
 
     internal FocusWindow(MainWindow shell, MainViewModel model)
     {
         InitializeComponent();
         (_shell, _model) = (shell, model);
+        _samples = model.CopyAudibleSamples;
         Owner = shell;
         DataContext = model;
         BackdropHost.Child = _backdrop = new FocusBackdrop(model.FocusVisualizer);
@@ -110,6 +114,7 @@ internal partial class FocusWindow : Window
         SetWindowRgn(_handle, CreateRectRgn(0, 0, 0, 0), false);
         SetWindowPos(_handle, IntPtr.Zero, m.Left, m.Top, _monitor.Width, _monitor.Height, 0x0014 /* no z-order, no activate */);
         _moving = MotionPolicy.IsEnabled(_model.AnimationsEnabled);
+        ArtworkImageService.SourceInvalidated += CoverInvalidated;
         // The colours come first: opening in a stand-in shade would flash. A slow disk may not hold it up.
         await Task.WhenAny(ReadCover(blend: false), Task.Delay(250));
         if (_closing) return;
@@ -183,6 +188,8 @@ internal partial class FocusWindow : Window
 
     protected override void OnClosed(EventArgs e)
     {
+        _closing = true;
+        ArtworkImageService.SourceInvalidated -= CoverInvalidated;
         CompositionTarget.Rendering -= Frame;
         _lyricsSettle.Stop();
         _model.PropertyChanged -= Model_PropertyChanged;
@@ -202,7 +209,6 @@ internal partial class FocusWindow : Window
         if (e.PropertyName == nameof(MainViewModel.CurrentArtworkPath)) _ = ReadCover(blend: _moving);
         else if (e.PropertyName == nameof(MainViewModel.LyricsFontSize)) Lyrics.TextScale = _model.LyricsFontSize / 24d;
         else if (e.PropertyName == nameof(MainViewModel.FocusVisualizer)) { _backdrop.Visualizer = _model.FocusVisualizer; MarkStyle(); }
-        else if (e.PropertyName is nameof(MainViewModel.IsPlaybackPlaying)) _sinceClock = 1;
     }
 
     // A new song clears its lyrics and finds the next ones moments later. Wait for that to
@@ -234,19 +240,36 @@ internal partial class FocusWindow : Window
     {
         var version = ++_paletteVersion;
         var path = _model.CurrentArtworkPath;
+        Volatile.Write(ref _requestedCover, path);
+        var previous = _displayedCover;
         var fallback = (TryFindResource("AccentBrush") as SolidColorBrush)?.Color ?? Color.FromRgb(96, 110, 140);
-        var (palette, picture) = await Task.Run(() => (CoverPalette.Read(path, fallback), CoverArt.Read(path)));
-        if (version != _paletteVersion || _closing) return;
-        _backdrop.SetPalette(palette, blend);
-        _cover.Show(picture, palette.First, blend);
+        var cover = await Task.Run(() => FocusCover.Load(path, fallback, previous));
+        if (version != _paletteVersion || _closing || ReferenceEquals(cover, previous)) return;
+        _displayedCover = cover;
+        _backdrop.SetPalette(cover.Palette, blend);
+        _cover.Show(cover.Picture, cover.Palette.First, blend);
+    }
+
+    private void CoverInvalidated(string path)
+    {
+        if (!string.Equals(path, Volatile.Read(ref _requestedCover), StringComparison.OrdinalIgnoreCase)) return;
+        Dispatcher.BeginInvoke(() =>
+        {
+            if (_closing || !string.Equals(path, _requestedCover, StringComparison.OrdinalIgnoreCase)) return;
+            _displayedCover = null;
+            _ = ReadCover(_moving);
+        });
     }
 
     private void ReadClock()
     {
         var now = _model.PlaybackNow;
-        var position = now.Position.TotalSeconds;
-        _playing = now.State == PlaybackState.Playing;
+        if (now.Timestamp == _lastClock) return;
+        _lastClock = now.Timestamp;
+        var position = now.Position;
+        _playing = now.Playing;
         _speed = now.Speed;
+        if (_playing) position += Math.Min(.1, System.Diagnostics.Stopwatch.GetElapsedTime(now.Timestamp).TotalSeconds) * _speed;
         // The device reports time in blocks. Run on our own clock and lean towards it.
         var error = position - _clock;
         _clock += Math.Abs(error) > .30 || !_playing ? error : error * .16;
@@ -263,9 +286,8 @@ internal partial class FocusWindow : Window
         if (_listening != _moving) { _listening = _moving; _model.SetFocusViewListens(_moving); }
 
         if (_playing && !_seeking) _clock += seconds * _speed;
-        _sinceClock += seconds;
-        if (_sinceClock >= ClockCheckSeconds) { _sinceClock = 0; ReadClock(); }
-        _pulse.Update(_model.CopyAudibleSamples, seconds);
+        ReadClock();
+        _pulse.Update(_moving && _playing ? _samples : null, seconds);
         Step(seconds);
     }
 

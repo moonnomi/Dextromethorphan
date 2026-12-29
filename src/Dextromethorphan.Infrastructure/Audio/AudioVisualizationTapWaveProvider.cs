@@ -5,7 +5,7 @@ namespace Dextromethorphan.Infrastructure.Audio;
 
 /// <summary>
 /// Copies decoded samples into a small analysis ring while returning the exact
-/// bytes supplied by the source. Disabled analysis is a single volatile check.
+/// bytes supplied by the source. Output metering also runs when visualization is off.
 /// </summary>
 internal sealed class AudioVisualizationTapWaveProvider : IWaveProvider
 {
@@ -15,6 +15,7 @@ internal sealed class AudioVisualizationTapWaveProvider : IWaveProvider
         .ToArray();
     private readonly IWaveProvider _source;
     private readonly bool _canAnalyze;
+    private readonly bool _isFloat;
     private readonly float[] _ring;
     private readonly double[] _real = new double[FftSize];
     private readonly double[] _imaginary = new double[FftSize];
@@ -68,6 +69,7 @@ internal sealed class AudioVisualizationTapWaveProvider : IWaveProvider
         _source = source;
         WaveFormat = source.WaveFormat;
         _canAnalyze = canAnalyze && Supports(WaveFormat);
+        _isFloat = IsFloatFormat(WaveFormat);
         // Room for the longest analysis window behind a deep output buffer, at any sample rate.
         _ring = new float[_canAnalyze
             ? (int)System.Numerics.BitOperations.RoundUpToPowerOf2((uint)Math.Max(8192, WaveFormat.SampleRate * 3 / 5))
@@ -87,13 +89,30 @@ internal sealed class AudioVisualizationTapWaveProvider : IWaveProvider
             double energy = 0, peak = 0;
             var bytes = WaveFormat.BitsPerSample / 8;
             var samples = read / bytes;
-            for (var i = 0; i < samples; i++)
+            var channels = Math.Max(1, WaveFormat.Channels);
+            var captured = _enabled ? samples / channels : 0;
+            var i = 0;
+            if (captured > 0)
             {
-                var sample = ReadSample(buffer, offset + i * bytes);
-                if (!double.IsFinite(sample)) { _nonFiniteSamples++; continue; }
-                energy += sample * sample;
-                peak = Math.Max(peak, Math.Abs(sample));
+                // Meter each channel before downmixing so opposite channels never cancel in the probe.
+                var write = Volatile.Read(ref _writeIndex);
+                for (var frame = 0; frame < captured; frame++)
+                {
+                    double mixed = 0;
+                    for (var channel = 0; channel < channels; channel++, i++)
+                        mixed += MeasureSample(buffer, offset + i * bytes, ref energy, ref peak);
+                    _ring[write] = (float)(mixed / channels);
+                    write = (write + 1) & (_ring.Length - 1);
+                }
+                Volatile.Write(ref _writeIndex, write);
+                Volatile.Write(ref _capturedAt, System.Diagnostics.Stopwatch.GetTimestamp());
+                Volatile.Write(ref _capturedFrames, _capturedFrames + captured);
+                Volatile.Write(ref _sampleCount, Math.Min(_ring.Length, Volatile.Read(ref _sampleCount) + captured));
             }
+
+            // All samples when visualization is off, or just a trailing incomplete frame.
+            for (; i < samples; i++)
+                MeasureSample(buffer, offset + i * bytes, ref energy, ref peak);
             _outputFrames += read / WaveFormat.BlockAlign;
             PublishMeasurement(
                 _outputFrames,
@@ -101,8 +120,6 @@ internal sealed class AudioVisualizationTapWaveProvider : IWaveProvider
                 peak,
                 _nonFiniteSamples);
         }
-        if (_enabled && _canAnalyze && read > 0)
-            Capture(buffer, offset, read);
         return read;
     }
 
@@ -136,12 +153,13 @@ internal sealed class AudioVisualizationTapWaveProvider : IWaveProvider
     /// </summary>
     public bool TryCopyAudible(Span<float> destination)
     {
-        if (!_enabled || !_canAnalyze) return false;
+        // A rate change can leave the caller with a larger window than this tap can hold.
+        if (!_enabled || !_canAnalyze || destination.Length > Volatile.Read(ref _sampleCount)) return false;
         long captured = Volatile.Read(ref _capturedFrames), at = Volatile.Read(ref _capturedAt);
         var now = System.Diagnostics.Stopwatch.GetTimestamp();
         double rate = WaveFormat.SampleRate;
         var since = System.Diagnostics.Stopwatch.GetElapsedTime(at, now).TotalSeconds;
-        if (captured < destination.Length || since > .6) return false; // starved: paused or stopped
+        if (since > .6) return false; // starved: paused or stopped
         var audible = captured - OutputLatency * rate + since * rate;
         if (_playhead <= 0 || Math.Abs(audible - _playhead) > rate * .25) _playhead = audible;
         else
@@ -153,9 +171,10 @@ internal sealed class AudioVisualizationTapWaveProvider : IWaveProvider
         _playheadAt = now;
 
         var behind = Math.Clamp(captured - (long)_playhead, 0, _ring.Length - destination.Length);
-        var start = Volatile.Read(ref _writeIndex) - behind - destination.Length;
-        for (var i = 0; i < destination.Length; i++)
-            destination[i] = _ring[(int)((start + i) & (_ring.Length - 1))];
+        var start = (Volatile.Read(ref _writeIndex) - (int)behind - destination.Length) & (_ring.Length - 1);
+        var first = Math.Min(destination.Length, _ring.Length - start);
+        _ring.AsSpan(start, first).CopyTo(destination);
+        _ring.AsSpan(0, destination.Length - first).CopyTo(destination[first..]);
         return true;
     }
 
@@ -225,35 +244,21 @@ internal sealed class AudioVisualizationTapWaveProvider : IWaveProvider
         }
     }
 
-    private void Capture(byte[] buffer, int offset, int count)
+    private double MeasureSample(byte[] buffer, int offset, ref double energy, ref double peak)
     {
-        var bytesPerSample = WaveFormat.BitsPerSample / 8;
-        var channels = Math.Max(1, WaveFormat.Channels);
-        var frameSize = bytesPerSample * channels;
-        var end = offset + count - frameSize + 1;
-        var write = Volatile.Read(ref _writeIndex);
-        var captured = 0;
-        for (var frame = offset; frame < end; frame += frameSize)
+        var sample = ReadSample(buffer, offset);
+        if (!double.IsFinite(sample)) _nonFiniteSamples++;
+        else
         {
-            double mixed = 0;
-            for (var channel = 0; channel < channels; channel++)
-                mixed += ReadSample(buffer, frame + channel * bytesPerSample);
-            _ring[write] = (float)(mixed / channels);
-            write = (write + 1) & (_ring.Length - 1);
-            captured++;
+            energy += sample * sample;
+            peak = Math.Max(peak, Math.Abs(sample));
         }
-        Volatile.Write(ref _writeIndex, write);
-        Volatile.Write(ref _capturedAt, System.Diagnostics.Stopwatch.GetTimestamp());
-        Volatile.Write(ref _capturedFrames, _capturedFrames + captured);
-        if (captured > 0)
-            Volatile.Write(
-                ref _sampleCount,
-                Math.Min(_ring.Length, Volatile.Read(ref _sampleCount) + captured));
+        return sample;
     }
 
     private double ReadSample(byte[] buffer, int offset)
     {
-        if (IsFloatFormat(WaveFormat))
+        if (_isFloat)
             return WaveFormat.BitsPerSample == 64
                 ? BitConverter.ToDouble(buffer, offset)
                 : BitConverter.ToSingle(buffer, offset);

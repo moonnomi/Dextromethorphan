@@ -139,6 +139,35 @@ public sealed class AudioPlaybackOptions
 
 public sealed record QueueEntry(Guid Id, Track Track, DateTimeOffset AddedAt, bool IsPlaying = false);
 
+public sealed record PlaybackTuning(double Speed, double Semitones, bool KeepPitch);
+
+/// <summary>A track can start keeping its own settings and restore the global values in one save.</summary>
+public readonly record struct TuningUpdate(PlaybackTuning? Global, string? TrackPath = null, PlaybackTuning? TrackOverride = null)
+{
+    public const int MaximumOverrides = 10_000;
+
+    public void Apply(AppSettings settings)
+    {
+        if (Global is { } global)
+        {
+            settings.PlaybackSpeed = TuningRange.Speed(global.Speed);
+            settings.PitchSemitones = TuningRange.Pitch(global.Semitones);
+            settings.PreservePitch = global.KeepPitch;
+        }
+        if (string.IsNullOrWhiteSpace(TrackPath)) return;
+        var path = TrackPath.Trim();
+        var overrides = settings.TrackPlaybackOverrides;
+        if (TrackOverride is null) overrides.Remove(path);
+        else if (overrides.Count < MaximumOverrides || overrides.ContainsKey(path))
+            overrides[path] = new TrackPlaybackOverrideSettings
+            {
+                Speed = TuningRange.Speed(TrackOverride.Speed),
+                PitchSemitones = TuningRange.Pitch(TrackOverride.Semitones),
+                PreservePitch = TrackOverride.KeepPitch
+            };
+    }
+}
+
 public sealed class TrackPlaybackOverrideSettings
 {
     public double Speed { get; set; } = 1;

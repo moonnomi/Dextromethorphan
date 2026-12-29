@@ -8,6 +8,7 @@ namespace Dextromethorphan.App.UI.Focus;
 internal sealed class MusicPulse
 {
     internal const int BandCount = 64;
+    internal const double AnalysisInterval = 1 / 60d;
     private const int Size = 4096;          // about 90 ms: fine enough to separate bass notes
     private const int HighestRate = 50_000; // faster streams are averaged down to about this rate
     private const double LowestFrequency = 38, HighestFrequency = 13_000;
@@ -21,8 +22,10 @@ internal sealed class MusicPulse
 
     private readonly float[] _real = new float[Size], _imaginary = new float[Size], _power = new float[Size / 2];
     private readonly double[] _decibels = new double[BandCount], _held = new double[BandCount];
+    private readonly double[] _edges = new double[BandCount + 1], _tilt = new double[BandCount];
     private float[] _input = new float[Size];
-    private double _reference = -30, _bassAverage;
+    private double _reference = -30, _bassAverage, _bandRate, _elapsed, _phase;
+    private bool _started;
 
     /// <summary>0..1 per band, bass first, smoothed so neighbours rise together like cloth.</summary>
     internal double[] Bands { get; } = new double[BandCount];
@@ -35,24 +38,55 @@ internal sealed class MusicPulse
     internal delegate int SampleSource(Span<float> destination);
     private int _step = 1;
 
-    internal void Update(SampleSource source, double seconds)
+    internal void Update(SampleSource? source, double seconds)
+    {
+        // A new analysis for each history row is enough. Keep following the envelopes
+        // at the display's own rate, including on frames between transforms.
+        _elapsed += seconds;
+        _phase += seconds;
+        if (!_started || _phase >= AnalysisInterval - 1e-9)
+        {
+            _phase = _started ? Math.Clamp(_phase - AnalysisInterval, 0, AnalysisInterval) : 0;
+            _started = true;
+            if (source is null || !ReadWindow(source, _elapsed)) Array.Clear(_held);
+            _elapsed = 0;
+        }
+        Respond(seconds);
+    }
+
+    private bool ReadWindow(SampleSource source, double seconds)
     {
         var rate = source(_input);
-        var step = Math.Max(1, (int)Math.Round(rate / (double)HighestRate));
-        if (rate > 0 && step != _step)
+        // The next song may have a much smaller ring. Probe a short window to
+        // discover its rate without waiting for the old window to fill.
+        if (rate <= 0 && _step > 1)
+        {
+            rate = source(_input.AsSpan(0, Size));
+            if (rate <= 0 || StepFor(rate) == _step) return false;
+        }
+        if (rate <= 0) return false;
+        var step = StepFor(rate);
+        if (step != _step)
         {
             _step = step;
             _input = new float[Size * step];
-            rate = source(_input);
+            if (source(_input) != rate) return false;
         }
-        if (rate > 0) Analyze(_input, _step, rate / (double)_step, seconds);
-        else Settle(seconds);
+        Analyze(_input, _step, rate / (double)_step, seconds);
+        return true;
     }
 
-    private void Settle(double seconds)
+    private static int StepFor(int rate) => Math.Max(1, (int)Math.Round(rate / (double)HighestRate));
+
+    private void MapBands(double rate)
     {
-        Array.Clear(_held);
-        Respond(seconds);
+        _bandRate = rate;
+        var ratio = Math.Min(HighestFrequency, rate * .46) / LowestFrequency;
+        for (var band = 0; band <= BandCount; band++)
+            _edges[band] = LowestFrequency * Math.Pow(ratio, band / (double)BandCount) * Size / rate;
+        // Music falls off by a few decibels an octave. Lean against it so treble is seen too.
+        for (var band = 0; band < BandCount; band++)
+            _tilt[band] = 3.2 * Math.Log2(LowestFrequency * Math.Pow(ratio, (band + .5) / BandCount) / 220);
     }
 
     private void Analyze(ReadOnlySpan<float> input, int step, double rate, double seconds)
@@ -68,12 +102,11 @@ internal sealed class MusicPulse
         for (var i = 0; i < Size / 2; i++)
             _power[i] = (_real[i] * _real[i] + _imaginary[i] * _imaginary[i]) * (16f / Size / Size);
 
-        var ratio = Math.Min(HighestFrequency, rate * .46) / LowestFrequency;
+        if (rate != _bandRate) MapBands(rate);
         double loudest = -120;
         for (var band = 0; band < BandCount; band++)
         {
-            double low = LowestFrequency * Math.Pow(ratio, band / (double)BandCount) * Size / rate;
-            double high = LowestFrequency * Math.Pow(ratio, (band + 1d) / BandCount) * Size / rate;
+            double low = _edges[band], high = _edges[band + 1];
             double power;
             if (high - low < 1.5)
             {
@@ -87,9 +120,7 @@ internal sealed class MusicPulse
                 power = 0;
                 for (var bin = (int)low; bin < (int)high; bin++) power = Math.Max(power, _power[bin]);
             }
-            // Music falls off by a few decibels an octave. Lean against it so treble is seen too.
-            var octave = Math.Log2(LowestFrequency * Math.Pow(ratio, (band + .5) / BandCount) / 220);
-            _decibels[band] = 10 * Math.Log10(power + 1e-16) + 3.2 * octave;
+            _decibels[band] = 10 * Math.Log10(power + 1e-16) + _tilt[band];
             loudest = Math.Max(loudest, _decibels[band]);
         }
         // Follow the song's own level: quickly up, slowly down, and never far enough to turn noise into a show.
@@ -97,7 +128,6 @@ internal sealed class MusicPulse
         _reference = Math.Max(_reference, -62);
         for (var band = 0; band < BandCount; band++)
             _held[band] = Math.Pow(Math.Clamp((_decibels[band] - _reference + Range) / Range, 0, 1), 1.7);
-        Respond(seconds);
     }
 
     private void Respond(double seconds)

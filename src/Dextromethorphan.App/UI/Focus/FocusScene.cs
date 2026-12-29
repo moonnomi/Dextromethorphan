@@ -95,7 +95,7 @@ internal sealed class FocusBackdrop : FrameworkElement
     /// </summary>
     internal const double LargestPicture = 250_000; // pixels of four bytes
     private const int History = 32;
-    private const double RowSeconds = 1 / 60d;
+    private const double RowSeconds = MusicPulse.AnalysisInterval;
     private readonly WriteableBitmap _spectrum = new(MusicPulse.BandCount, History, 96, 96, PixelFormats.Bgr32, null);
     private readonly byte[] _rows = new byte[MusicPulse.BandCount * History * 4];
     private readonly FocusSceneEffect? _effect;

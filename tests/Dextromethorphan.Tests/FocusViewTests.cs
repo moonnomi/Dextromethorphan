@@ -1,5 +1,6 @@
 using System.IO;
 using System.Windows.Media;
+using System.Windows.Media.Imaging;
 using Dextromethorphan.App.UI.Focus;
 using Dextromethorphan.Core.Models;
 using Dextromethorphan.Infrastructure.Settings;
@@ -70,6 +71,41 @@ public sealed class FocusViewTests
         Assert.InRange(fast.Level / slow.Level, .8, 1.25);
     }
 
+    [Theory]
+    [InlineData(30, 30)]
+    [InlineData(60, 60)]
+    [InlineData(144, 60)]
+    [InlineData(240, 60)]
+    public void AnalysisIsCappedButEnvelopesMoveOnEachFrame(int frames, int expectedReads)
+    {
+        var tone = Tone(100, .5);
+        var pulse = new MusicPulse();
+        var reads = 0;
+        int Read(Span<float> destination)
+        {
+            reads++;
+            return tone(destination);
+        }
+        pulse.Update(Read, 1d / frames);
+        var first = pulse.Bass;
+        pulse.Update(Read, 1d / frames);
+        Assert.True(pulse.Bass > first);
+        if (frames > 60) Assert.Equal(1, reads);
+        for (var i = 2; i < frames; i++) pulse.Update(Read, 1d / frames);
+        Assert.Equal(expectedReads, reads);
+    }
+
+    [Fact]
+    public void AShorterRingCanReplaceAHighResolutionStream()
+    {
+        var pulse = Listen(Tone(440, .5, 192_000), 1);
+        var lowRate = Tone(1_200, .5, 8_000);
+        int Read(Span<float> destination) => destination.Length > 8_192 ? 0 : lowRate(destination);
+        for (var frame = 0; frame < 120; frame++) pulse.Update(Read, 1 / 60d);
+        Assert.Equal(Loudest(Listen(lowRate, 2)), Loudest(pulse));
+        Assert.True(pulse.Level > .01);
+    }
+
     [Fact]
     public void AudibleSamplesTrailTheDeviceBufferInOrder()
     {
@@ -100,6 +136,31 @@ public sealed class FocusViewTests
     }
 
     [Fact]
+    public void CoverReuseFollowsTheFileRevisionAndRetriesMissingPictures()
+    {
+        var root = Directory.CreateTempSubdirectory("focus-cover-");
+        try
+        {
+            var path = Path.Combine(root.FullName, "art.png");
+            var missing = FocusCover.Load(path, Colors.Orange, null);
+            Assert.Null(missing.Picture);
+            var encoder = new PngBitmapEncoder();
+            encoder.Frames.Add(BitmapFrame.Create(BitmapSource.Create(1, 1, 96, 96,
+                PixelFormats.Bgr32, null, new byte[] { 20, 30, 220, 0 }, 4)));
+            using (var file = File.Create(path)) encoder.Save(file);
+            var loaded = FocusCover.Load(path, Colors.Orange, missing);
+            Assert.Equal(1000, loaded.Picture?.PixelWidth);
+            Assert.Same(loaded, FocusCover.Load(path, Colors.Orange, loaded));
+            File.SetLastWriteTimeUtc(path, File.GetLastWriteTimeUtc(path).AddMinutes(-1));
+            var changed = FocusCover.Load(path, Colors.Orange, loaded);
+            Assert.NotSame(loaded, changed);
+            File.Delete(path);
+            Assert.Null(FocusCover.Load(path, Colors.Orange, changed).Picture);
+        }
+        finally { root.Delete(true); }
+    }
+
+    [Fact]
     public void ColourlessCoversStayColourlessAndWhiteOnesLeaveRoomForWords()
     {
         var white = Enumerable.Repeat((byte)250, 64 * 64 * 4).ToArray();
@@ -124,6 +185,14 @@ public sealed class FocusViewTests
         Assert.Equal(expected, string.Join('|', pieces));
         Assert.Equal(text, string.Concat(pieces));
     }
+
+    [Theory]
+    [InlineData("light", "ning ", false)]
+    [InlineData("lightning ", "flashes", true)]
+    [InlineData("いつ", "も", true)]
+    [InlineData("yeah", "声", true)]
+    public void WrappingKeepsTimedSyllablesTogether(string before, string after, bool canBreak) =>
+        Assert.Equal(canBreak, LivingLyrics.CanBreakBetween(before, after));
 
     [Theory]
     [InlineData("[au: instrumental]", true)]

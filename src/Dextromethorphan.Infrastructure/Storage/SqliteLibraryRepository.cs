@@ -715,7 +715,7 @@ public sealed class SqliteLibraryRepository(
         command.CommandText = $"SELECT {BrowseColumnsSql} FROM {BrowseRowsSql}"
             + (conditions.Count == 0 ? "" : $" WHERE {string.Join(" AND ", conditions)}")
             + " ORDER BY album_artist COLLATE NOCASE, album COLLATE NOCASE, disc_number, track_number, title COLLATE NOCASE";
-        return await ReadManyAsync(command, cancellationToken, query.Matches, includeLyrics: false);
+        return await ReadManyAsync(command, cancellationToken, query.CreateMatcher(), includeLyrics: false);
     }
 
     public async Task<IReadOnlyList<Track>> GetRecentlyAddedAsync(int limit = 100, CancellationToken cancellationToken = default)

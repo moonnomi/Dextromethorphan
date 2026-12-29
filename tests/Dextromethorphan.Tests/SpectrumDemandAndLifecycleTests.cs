@@ -133,8 +133,13 @@ public sealed class SpectrumDemandAndLifecycleTests(ITestOutputHelper output)
                 await PumpDispatcherAsync(dispatcher);
 
                 // Start playing PCM at 1220 DIPs. The Windows motion preference still wins.
-                harness.Audio.RaiseStateChanged(new PlaybackSnapshot(pcmTrack, PlaybackState.Playing, TimeSpan.FromSeconds(1), TimeSpan.FromMinutes(3), 0.8));
+                harness.Audio.RaiseStateChanged(new PlaybackSnapshot(pcmTrack, PlaybackState.Playing, TimeSpan.FromSeconds(1), TimeSpan.FromMinutes(3), 0.8, Speed: 1.25));
                 await PumpDispatcherAsync(dispatcher);
+                var clock = harness.ViewModel.PlaybackNow;
+                Assert.True(clock.Playing);
+                Assert.Equal(1, clock.Position);
+                Assert.Equal(1.25, clock.Speed);
+                Assert.Equal(clock, harness.ViewModel.PlaybackNow);
                 Assert.True(visualizer.IsLoaded);
                 Assert.True(visualizer.IsVisible);
                 if (!windowsAnimationsEnabled)
@@ -201,6 +206,9 @@ public sealed class SpectrumDemandAndLifecycleTests(ITestOutputHelper output)
                 // Paused -> zero snapshots, timer stopped, preference preserved.
                 harness.Audio.RaiseStateChanged(new PlaybackSnapshot(pcmTrack, PlaybackState.Paused, TimeSpan.FromSeconds(2), TimeSpan.FromMinutes(3), 0.8));
                 await PumpDispatcherAsync(dispatcher);
+                Assert.False(harness.ViewModel.PlaybackNow.Playing);
+                Assert.Equal(2, harness.ViewModel.PlaybackNow.Position);
+                Assert.True(harness.ViewModel.PlaybackNow.Timestamp > clock.Timestamp);
                 Assert.False(harness.ViewModel.IsSpectrumRenderingActive);
                 Assert.False(visualizer.IsTimerRunning);
                 Assert.True(harness.Settings.Current.VisualizerEnabled);
