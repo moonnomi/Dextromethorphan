@@ -161,6 +161,37 @@ public sealed class AudioVisualizationTapTests
         Assert.All(snapshot.Bands, value => Assert.Equal(0, value));
     }
 
+    [Fact]
+    public void HighRateTapDefersBuffersAndReusesThemAcrossVisibilityChanges()
+    {
+        var format = new WaveFormat(192000, 16, 2);
+        var bytes = CreateSine(format, 8192, 440);
+        var source = new MemoryWaveProvider(format, bytes);
+        var output = new byte[bytes.Length];
+        var half = output.Length / 2;
+        _ = new AudioVisualizationTapWaveProvider(source);
+        var start = GC.GetAllocatedBytesForCurrentThread();
+        var tap = new AudioVisualizationTapWaveProvider(source);
+        tap.Reset();
+        var disabledBytes = tap.Read(output, 0, half);
+        var allocated = GC.GetAllocatedBytesForCurrentThread() - start;
+        Assert.InRange(allocated, 0, 8192);
+        Assert.Equal(half, disabledBytes);
+        Assert.Equal(4096, tap.Measurement.Frames);
+
+        tap.Enabled = true;
+        Assert.Equal(half, tap.Read(output, half, half));
+        Assert.True(tap.TryCopyAudible(new float[4096]));
+        Assert.True(tap.Snapshot(28).IsActive);
+        Assert.Equal(bytes, output);
+        start = GC.GetAllocatedBytesForCurrentThread();
+        tap.Enabled = false;
+        tap.Reset();
+        tap.Enabled = true;
+        Assert.InRange(GC.GetAllocatedBytesForCurrentThread() - start, 0, 8192);
+        Assert.False(tap.Snapshot(28).IsActive);
+    }
+
     private static byte[] CreateSine(
         WaveFormat format,
         int frames,

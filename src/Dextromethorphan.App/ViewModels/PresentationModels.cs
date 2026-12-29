@@ -96,12 +96,9 @@ public sealed class QueueEntryViewModel : ObservableObject
     {
         var previousTrack = _entry.Track;
         var previousPlaying = _entry.IsPlaying;
-        var previousCanReorder = _canReorder;
         var previousHasError = HasPlaybackError;
         var previousSecondary = SecondaryText;
         var previousStateDesc = PlaybackStateDescription;
-        var previousAutomation = AutomationName;
-        var previousToolTip = ToolTipText;
         var previousIndex = _index;
         var previousPlaybackIndex = _playbackIndex;
 
@@ -127,13 +124,20 @@ public sealed class QueueEntryViewModel : ObservableObject
         if (previousPlaybackIndex != playbackIndex) Raise(nameof(PlaybackIndex));
         if (isPastChanged) Raise(nameof(IsPast));
         if (isNextChanged) Raise(nameof(IsNext));
-        if (canReorderChanged || previousCanReorder != canReorder) Raise(nameof(CanReorder));
+        if (canReorderChanged) Raise(nameof(CanReorder));
         if (errorChanged) Raise(nameof(PlaybackError));
         if (previousHasError != HasPlaybackError) Raise(nameof(HasPlaybackError));
         if (!string.Equals(previousSecondary, SecondaryText, StringComparison.Ordinal)) Raise(nameof(SecondaryText));
-        if (!string.Equals(previousStateDesc, PlaybackStateDescription, StringComparison.Ordinal)) Raise(nameof(PlaybackStateDescription));
-        if (!string.Equals(previousAutomation, AutomationName, StringComparison.Ordinal)) Raise(nameof(AutomationName));
-        if (!string.Equals(previousToolTip, ToolTipText, StringComparison.Ordinal)) Raise(nameof(ToolTipText));
+        var stateChanged = previousStateDesc != PlaybackStateDescription;
+        if (stateChanged) Raise(nameof(PlaybackStateDescription));
+
+        // A reorder can visit every row. Let the bindings format the labels only
+        // when their displayed content changes, including on offscreen rows.
+        var labelChanged = stateChanged || (!ReferenceEquals(previousTrack, entry.Track) &&
+            (previousTrack.Title != Track.Title || previousTrack.DisplayArtist != Track.DisplayArtist ||
+             (previousTrack.Duration != Track.Duration && previousTrack.DurationText != Track.DurationText)));
+        if (labelChanged) Raise(nameof(AutomationName));
+        if (HasPlaybackError ? errorChanged : previousHasError || labelChanged) Raise(nameof(ToolTipText));
     }
 
     public QueueEntry Entry => _entry;

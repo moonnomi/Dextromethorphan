@@ -660,9 +660,11 @@ public sealed class LibraryScanner(
         IReadOnlyList<Track> entries = [];
         if (File.Exists(path))
         {
+            // Only full scans report how many virtual tracks were added. A watched
+            // sheet is reconciled directly, without indexing every file in the library.
             var cue = await ReadCueTracksAsync(
                 path,
-                await repository.GetFileIndexAsync(token),
+                fileIndex: null,
                 new ConcurrentDictionary<string, ExternalArtworkSelection>(StringComparer.OrdinalIgnoreCase),
                 exclusions, token);
             entries = cue.Tracks;
@@ -880,7 +882,7 @@ public sealed class LibraryScanner(
 
     private async Task<CueTrackBatch> ReadCueTracksAsync(
         string path,
-        IReadOnlyDictionary<string, LibraryFileStamp> fileIndex,
+        IReadOnlyDictionary<string, LibraryFileStamp>? fileIndex,
         ConcurrentDictionary<string, ExternalArtworkSelection> directoryArtwork,
         IReadOnlyList<string> exclusions,
         CancellationToken cancellationToken)
@@ -927,7 +929,7 @@ public sealed class LibraryScanner(
                     $"CUE track {cueTrack.Number:00} has invalid boundaries.");
             if (end > baseTrack.Duration) end = baseTrack.Duration;
             var virtualPath = cueTrack.VirtualPath(cue.Path);
-            if (!fileIndex.ContainsKey(virtualPath)) newCount++;
+            if (fileIndex is not null && !fileIndex.ContainsKey(virtualPath)) newCount++;
             var mediaInfo = new FileInfo(cueTrack.MediaPath);
             var modified = cueInfo.LastWriteTimeUtc > mediaInfo.LastWriteTimeUtc
                 ? cueInfo.LastWriteTimeUtc

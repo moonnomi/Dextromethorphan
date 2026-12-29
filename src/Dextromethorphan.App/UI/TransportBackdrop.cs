@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using System.Windows;
 using System.Windows.Media;
 
@@ -145,10 +146,16 @@ internal sealed class GlassBackdrop
             level.TranslatePrepend(-cx, -cy);
             if (_upright.Matrix != level) _upright.Matrix = level;
         }
+        if (!ReferenceEquals(source, _source))
+        {
+            Detach();
+            _source = source;
+            if (Soft is not null) Surfaces.GetOrCreateValue(source).Users++;
+        }
         if (Soft is not null) ShareSurface(source, pixelsPerDip);
         var shelf = plan.Destination;
         if (leaning) shelf.Offset(-reach, 0);
-        var known = _live is not null && ReferenceEquals(source, _source);
+        var known = _live is not null;
         if (!known)
             _live = Soft is not null
                 ? new BitmapCacheBrush(source) { AutoLayoutContent = false }
@@ -170,7 +177,6 @@ internal sealed class GlassBackdrop
         if (known && ReferenceEquals(profile, _profile) && Near(plan.Destination, _destination)
             && plan.Lens == _lens && source.RenderSize == _shelf && pixelsPerDip == _pixelsPerDip)
             return;
-        _source = source;
         _profile = profile;
         _destination = plan.Destination;
         _lens = plan.Lens;
@@ -222,11 +228,36 @@ internal sealed class GlassBackdrop
         dc.DrawRectangle(_live, null, new Rect(_shelf));
     }
 
+    // The dock and popup can both depend on one shelf. Only the last lens
+    // removes its temporary cache. The shelf's own binding or style stays intact.
+    private sealed class Surface
+    {
+        internal int Users;
+        internal BitmapCache? Installed;
+    }
+
+    private static readonly ConditionalWeakTable<FrameworkElement, Surface> Surfaces = new();
+
+    internal void Detach()
+    {
+        if (_source is not { } source) return;
+        _source = null;
+        if (_live is BitmapCacheBrush bitmap) bitmap.Target = null;
+        if (_live is VisualBrush visual) visual.Visual = null;
+        _live = null;
+        if (Soft is null || !Surfaces.TryGetValue(source, out var surface) || --surface.Users != 0) return;
+        Surfaces.Remove(source);
+        if (surface.Installed is not null && ReferenceEquals(source.CacheMode, surface.Installed))
+            source.InvalidateProperty(UIElement.CacheModeProperty);
+    }
+
     // Opaque and on whole pixels, so the shelf's own text keeps its ClearType.
     private static void ShareSurface(FrameworkElement source, double pixelsPerDip)
     {
         if (source.CacheMode is BitmapCache cache && cache.RenderAtScale == pixelsPerDip) return;
-        source.CacheMode = new BitmapCache(pixelsPerDip) { EnableClearType = true, SnapsToDevicePixels = true };
+        var installed = new BitmapCache(pixelsPerDip) { EnableClearType = true, SnapsToDevicePixels = true };
+        Surfaces.GetOrCreateValue(source).Installed = installed;
+        source.SetCurrentValue(UIElement.CacheModeProperty, installed);
     }
 
     private static bool Near(Rect a, Rect b) => Math.Abs(a.X - b.X) + Math.Abs(a.Y - b.Y)

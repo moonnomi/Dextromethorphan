@@ -380,9 +380,12 @@ public sealed class SqliteLibraryRepository(
 
     public async Task<IReadOnlyDictionary<string, LibraryFileStamp>> GetFileIndexAsync(CancellationToken cancellationToken = default)
     {
-        var index = new Dictionary<string, LibraryFileStamp>(StringComparer.OrdinalIgnoreCase);
         await using var connection = await OpenAsync(cancellationToken);
         await using var command = connection.CreateCommand();
+        command.CommandText = "SELECT COUNT(*) FROM tracks";
+        var count = Convert.ToInt32(await command.ExecuteScalarAsync(cancellationToken));
+        var index = new Dictionary<string, LibraryFileStamp>(count, StringComparer.OrdinalIgnoreCase);
+        var artwork = new TrackStringPool();
         command.CommandText = "SELECT id, path, file_modified_at, file_size, artwork_path, is_missing FROM tracks";
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
@@ -390,7 +393,7 @@ public sealed class SqliteLibraryRepository(
                 reader.GetInt64(0),
                 DateTimeOffset.FromUnixTimeMilliseconds(reader.GetInt64(2)),
                 reader.GetInt64(3),
-                reader.IsDBNull(4) ? null : reader.GetString(4),
+                reader.IsDBNull(4) ? null : artwork.Read(reader, 4),
                 reader.GetInt32(5) != 0);
         return index;
     }
@@ -684,8 +687,16 @@ public sealed class SqliteLibraryRepository(
         await using var connection = await OpenAsync(cancellationToken);
         await using var command = connection.CreateCommand();
         var conditions = new List<string>();
+        var textFilters = new List<SearchClause>();
+        var remaining = new List<SearchClause>();
         foreach (var clause in query.Clauses)
         {
+            if (clause.Field is "artist" or "album" or "title" or "genre" or "comment" or "codec" or "filename" or "source")
+            {
+                textFilters.Add(clause);
+                continue;
+            }
+            remaining.Add(clause);
             var parameter = $"$filter{conditions.Count}";
             string? comparison = null;
             object? value = null;
@@ -715,7 +726,9 @@ public sealed class SqliteLibraryRepository(
         command.CommandText = $"SELECT {BrowseColumnsSql} FROM {BrowseRowsSql}"
             + (conditions.Count == 0 ? "" : $" WHERE {string.Join(" AND ", conditions)}")
             + " ORDER BY album_artist COLLATE NOCASE, album COLLATE NOCASE, disc_number, track_number, title COLLATE NOCASE";
-        return await ReadManyAsync(command, cancellationToken, query.CreateMatcher(), includeLyrics: false);
+        var residual = query with { Clauses = remaining };
+        var predicate = query.FreeTerms.Count == 0 && remaining.Count == 0 ? null : residual.CreateMatcher();
+        return await ReadManyAsync(command, cancellationToken, predicate, includeLyrics: false, textFilters: textFilters.ToArray());
     }
 
     public async Task<IReadOnlyList<Track>> GetRecentlyAddedAsync(int limit = 100, CancellationToken cancellationToken = default)
@@ -855,7 +868,8 @@ public sealed class SqliteLibraryRepository(
         ReadManyAsync(command, cancellationToken, predicate, includeLyrics: true);
 
     internal static async Task<IReadOnlyList<Track>> ReadManyAsync(
-        SqliteCommand command, CancellationToken cancellationToken, Func<Track, bool>? predicate = null, bool includeLyrics = true)
+        SqliteCommand command, CancellationToken cancellationToken, Func<Track, bool>? predicate = null,
+        bool includeLyrics = true, SearchClause[]? textFilters = null)
     {
         var tracks = new List<Track>();
         var strings = new TrackStringPool();
@@ -863,7 +877,9 @@ public sealed class SqliteLibraryRepository(
         while (await reader.ReadAsync(cancellationToken))
         {
             cancellationToken.ThrowIfCancellationRequested();
-            var track = ReadTrack(reader, strings, includeLyrics);
+            SearchColumns columns = default;
+            if (textFilters is { Length: > 0 } && !columns.Matches(reader, strings, textFilters)) continue;
+            var track = ReadTrack(reader, strings, includeLyrics, columns);
             if (predicate is null || predicate(track)) tracks.Add(track);
         }
         return tracks;
@@ -871,13 +887,45 @@ public sealed class SqliteLibraryRepository(
 
     internal static Track ReadTrack(SqliteDataReader r, bool includeLyrics = true) => ReadTrack(r, null, includeLyrics);
 
-    private static Track ReadTrack(SqliteDataReader r, TrackStringPool? strings, bool includeLyrics) => new()
+    // Read only the columns needed to reject a row. Cache them for hydration so
+    // broad searches still read each value at most once, in the original SQL order.
+    private struct SearchColumns
     {
-        Id = r.GetInt64(r.GetOrdinal("id")), Path = r.GetString(r.GetOrdinal("path")), Title = r.GetString(r.GetOrdinal("title")),
+        public string? Artist, AlbumArtist, Title, Album, Genre, Comment, Path, Codec;
+
+        public bool Matches(SqliteDataReader reader, TrackStringPool strings, SearchClause[] filters)
+        {
+            foreach (var clause in filters)
+            {
+                var matches = clause.Field switch
+                {
+                    "artist" => clause.MatchesTextField(Artist ??= Pooled(reader, "artist", strings),
+                        AlbumArtist ??= Pooled(reader, "album_artist", strings)),
+                    "title" => clause.MatchesTextField(Title ??= reader.GetString(reader.GetOrdinal("title"))),
+                    "album" => clause.MatchesTextField(Album ??= Pooled(reader, "album", strings)),
+                    "genre" => clause.MatchesTextField(Genre ??= Pooled(reader, "genre", strings)),
+                    "comment" => clause.MatchesTextField(Comment ??= reader.GetString(reader.GetOrdinal("comment"))),
+                    "source" or "filename" => clause.MatchesTextField(Path ??= reader.GetString(reader.GetOrdinal("path"))),
+                    "codec" => clause.MatchesTextField(Codec ??= Pooled(reader, "codec", strings)),
+                    _ => throw new InvalidOperationException("Unsupported search column.")
+                };
+                if (!matches) return false;
+            }
+            return true;
+        }
+    }
+
+    private static Track ReadTrack(SqliteDataReader r, TrackStringPool? strings, bool includeLyrics, in SearchColumns columns = default) => new()
+    {
+        Id = r.GetInt64(r.GetOrdinal("id")), Path = columns.Path ?? r.GetString(r.GetOrdinal("path")), Title = columns.Title ?? r.GetString(r.GetOrdinal("title")),
         MediaPath = PooledNullable(r, "media_path", strings), CueSheetPath = PooledNullable(r, "cue_sheet_path", strings), SegmentStart = TimeSpan.FromMilliseconds(r.GetInt64(r.GetOrdinal("segment_start_ms"))), SegmentEnd = NullableMilliseconds(r, "segment_end_ms"),
-        Artist = Pooled(r, "artist", strings), ArtistSort = Pooled(r, "artist_sort", strings), AlbumArtist = Pooled(r, "album_artist", strings), AlbumArtistSort = Pooled(r, "album_artist_sort", strings), Album = Pooled(r, "album", strings), AlbumSort = Pooled(r, "album_sort", strings), Genre = Pooled(r, "genre", strings), Comment = r.GetString(r.GetOrdinal("comment")), Grouping = Pooled(r, "grouping", strings), Composer = Pooled(r, "composer", strings), Conductor = Pooled(r, "conductor", strings), ReleaseType = Pooled(r, "release_type", strings), IsCompilation = r.GetInt32(r.GetOrdinal("is_compilation")) != 0,
+        Artist = columns.Artist ?? Pooled(r, "artist", strings), ArtistSort = Pooled(r, "artist_sort", strings),
+        AlbumArtist = columns.AlbumArtist ?? Pooled(r, "album_artist", strings), AlbumArtistSort = Pooled(r, "album_artist_sort", strings),
+        Album = columns.Album ?? Pooled(r, "album", strings), AlbumSort = Pooled(r, "album_sort", strings),
+        Genre = columns.Genre ?? Pooled(r, "genre", strings), Comment = columns.Comment ?? r.GetString(r.GetOrdinal("comment")),
+        Grouping = Pooled(r, "grouping", strings), Composer = Pooled(r, "composer", strings), Conductor = Pooled(r, "conductor", strings), ReleaseType = Pooled(r, "release_type", strings), IsCompilation = r.GetInt32(r.GetOrdinal("is_compilation")) != 0,
         Year = r.GetInt32(r.GetOrdinal("year")), TrackNumber = r.GetInt32(r.GetOrdinal("track_number")), DiscNumber = r.GetInt32(r.GetOrdinal("disc_number")), Duration = TimeSpan.FromMilliseconds(r.GetInt64(r.GetOrdinal("duration_ms"))),
-        Bitrate = r.GetInt32(r.GetOrdinal("bitrate")), SampleRate = r.GetInt32(r.GetOrdinal("sample_rate")), BitsPerSample = r.GetInt32(r.GetOrdinal("bits_per_sample")), Channels = r.GetInt32(r.GetOrdinal("channels")), Codec = Pooled(r, "codec", strings),
+        Bitrate = r.GetInt32(r.GetOrdinal("bitrate")), SampleRate = r.GetInt32(r.GetOrdinal("sample_rate")), BitsPerSample = r.GetInt32(r.GetOrdinal("bits_per_sample")), Channels = r.GetInt32(r.GetOrdinal("channels")), Codec = columns.Codec ?? Pooled(r, "codec", strings),
         ReplayGainTrackDb = NullableDouble(r, "replaygain_track"), ReplayGainAlbumDb = NullableDouble(r, "replaygain_album"), ReplayPeak = NullableDouble(r, "replay_peak"), Rating = r.GetInt32(r.GetOrdinal("rating")), IsLoved = r.GetInt32(r.GetOrdinal("loved")) != 0,
         PlayCount = r.GetInt64(r.GetOrdinal("play_count")), LastPlayedAt = NullableDate(r, "last_played_at"), AddedAt = DateTimeOffset.FromUnixTimeMilliseconds(r.GetInt64(r.GetOrdinal("added_at"))), FileModifiedAt = DateTimeOffset.FromUnixTimeMilliseconds(r.GetInt64(r.GetOrdinal("file_modified_at"))), FileSize = r.GetInt64(r.GetOrdinal("file_size")), ArtworkPath = PooledNullable(r, "artwork_path", strings),
         Lyrics = includeLyrics ? r.GetString(r.GetOrdinal("lyrics")) : "",

@@ -15,7 +15,7 @@ public sealed class PlaylistBackupService(IPlaylistRepository playlists, AppPath
         var payload = new List<BackupPlaylist>();
         foreach (var playlist in await playlists.GetAllAsync(cancellationToken))
         {
-            var tracks = await playlists.GetTracksAsync(playlist.Id, cancellationToken);
+            var tracks = await playlists.GetTrackReferencesAsync(playlist, cancellationToken);
             payload.Add(new BackupPlaylist(playlist.Name, playlist.Kind, playlist.Description, playlist.CoverPath is null ? null : ToPortablePath(playlist.CoverPath), playlist.Rules, tracks.Select(track => ToPortablePath(track.Path)).ToArray()));
         }
         var temporary = BackupPath + ".tmp";

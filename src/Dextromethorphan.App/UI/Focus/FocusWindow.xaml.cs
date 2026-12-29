@@ -593,7 +593,7 @@ internal sealed class CoverArt : Canvas
 
     internal void Show(BitmapSource? picture, Color tint, bool blend)
     {
-        _back.Fill = _front.Fill;
+        _back.Fill = blend ? _front.Fill : null;
         _front.Fill = picture is null ? Blank(tint) : new ImageBrush(picture) { Stretch = Stretch.UniformToFill };
         RenderOptions.SetBitmapScalingMode(_front, BitmapScalingMode.HighQuality);
         _haloLight.Background = new SolidColorBrush(tint);

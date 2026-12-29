@@ -16,10 +16,8 @@ internal sealed class AudioVisualizationTapWaveProvider : IWaveProvider
     private readonly IWaveProvider _source;
     private readonly bool _canAnalyze;
     private readonly bool _isFloat;
-    private readonly float[] _ring;
-    private readonly double[] _real = new double[FftSize];
-    private readonly double[] _imaginary = new double[FftSize];
-    private readonly double[] _smoothed = new double[96];
+    private float[] _ring = [];
+    private double[] _real = [], _imaginary = [], _smoothed = [];
     private readonly object _analysisGate = new();
     private int _writeIndex;
     private int _sampleCount;
@@ -70,14 +68,30 @@ internal sealed class AudioVisualizationTapWaveProvider : IWaveProvider
         WaveFormat = source.WaveFormat;
         _canAnalyze = canAnalyze && Supports(WaveFormat);
         _isFloat = IsFloatFormat(WaveFormat);
-        // Room for the longest analysis window behind a deep output buffer, at any sample rate.
-        _ring = new float[_canAnalyze
-            ? (int)System.Numerics.BitOperations.RoundUpToPowerOf2((uint)Math.Max(8192, WaveFormat.SampleRate * 3 / 5))
-            : 2];
     }
 
     public WaveFormat WaveFormat { get; }
-    public bool Enabled { get => _enabled; set => _enabled = value; }
+    public bool Enabled
+    {
+        get => _enabled;
+        set
+        {
+            // Publish storage before enabling capture. Never allocate or lock on Read,
+            // and keep the same ring across rapid visibility changes.
+            if (value && _canAnalyze && _ring.Length == 0)
+            {
+                lock (_analysisGate)
+                {
+                    if (_ring.Length == 0)
+                    {
+                        var frames = Math.Max(8192, WaveFormat.SampleRate * 3 / 5);
+                        _ring = new float[System.Numerics.BitOperations.RoundUpToPowerOf2((uint)frames)];
+                    }
+                }
+            }
+            _enabled = value;
+        }
+    }
     /// <summary>How far ahead of the speakers samples pass through here, in seconds.</summary>
     public double OutputLatency { get; init; }
 
@@ -192,6 +206,13 @@ internal sealed class AudioVisualizationTapWaveProvider : IWaveProvider
 
         lock (_analysisGate)
         {
+            // Focus reads mono samples directly and never needs this spectrum workspace.
+            if (_real.Length == 0)
+            {
+                _real = new double[FftSize];
+                _imaginary = new double[FftSize];
+                _smoothed = new double[96];
+            }
             CopyLatestSamples();
             double peak = 0;
             for (var i = 0; i < FftSize; i++)

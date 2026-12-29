@@ -200,6 +200,9 @@ internal sealed class DiagnosticPlaylistRepository(IPlaylistRepository inner, De
     public Task<IReadOnlyList<long>> GetTrackIdsAsync(Playlist playlist, CancellationToken cancellationToken = default) =>
         MeasureCountAsync("playlist.get-track-ids", () => inner.GetTrackIdsAsync(playlist, cancellationToken));
 
+    public Task<IReadOnlyList<(long Id, string Path)>> GetTrackReferencesAsync(Playlist playlist, CancellationToken cancellationToken = default) =>
+        MeasureCountAsync("playlist.get-track-references", () => inner.GetTrackReferencesAsync(playlist, cancellationToken));
+
     private async Task<IReadOnlyList<T>> MeasureCountAsync<T>(string operation, Func<Task<IReadOnlyList<T>>> action)
     {
         if (!diagnostics.Enabled) return await action();

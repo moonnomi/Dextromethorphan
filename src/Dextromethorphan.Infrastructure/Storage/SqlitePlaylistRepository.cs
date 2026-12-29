@@ -103,7 +103,7 @@ public sealed class SqlitePlaylistRepository(SqliteLibraryRepository library) : 
             : await CreateManualAsync(duplicateName, cancellationToken);
         await UpdateDetailsAsync(id, source.Description, source.CoverPath, cancellationToken);
         if (source.Kind == PlaylistKind.Manual)
-            await AddTracksAsync(id, (await GetTracksAsync(playlistId, cancellationToken)).Select(track => track.Id).ToArray(), cancellationToken);
+            await AddTracksAsync(id, await GetTrackIdsAsync(source, cancellationToken), cancellationToken);
         return id;
     }
 
@@ -192,13 +192,10 @@ public sealed class SqlitePlaylistRepository(SqliteLibraryRepository library) : 
     {
         var playlist = await GetAsync(playlistId, cancellationToken) ?? throw new KeyNotFoundException("Playlist was not found.");
         if (playlist.Kind != PlaylistKind.Manual) throw new InvalidOperationException("Smart playlists cannot be manually reordered.");
-        var current = (await GetTracksAsync(playlistId, cancellationToken)).ToList();
-        var selected = current.Where(track => trackIds.Contains(track.Id)).ToList();
-        if (selected.Count == 0) return;
-        current.RemoveAll(track => trackIds.Contains(track.Id));
-        destinationIndex = Math.Clamp(destinationIndex, 0, current.Count);
-        current.InsertRange(destinationIndex, selected);
-        await ReplaceTracksAsync(playlistId, current.Select(track => track.Id).ToArray(), cancellationToken);
+        var current = await GetTrackIdsAsync(playlist, cancellationToken);
+        var moved = PlaylistOrder.Move(current, trackIds, destinationIndex);
+        if (!ReferenceEquals(current, moved))
+            await ReplaceTracksAsync(playlistId, moved, cancellationToken);
     }
 
     public async Task<IReadOnlyList<Track>> GetTracksAsync(long playlistId, CancellationToken cancellationToken = default)
@@ -206,7 +203,7 @@ public sealed class SqlitePlaylistRepository(SqliteLibraryRepository library) : 
         var playlist = await GetAsync(playlistId, cancellationToken) ?? throw new KeyNotFoundException("Playlist was not found.");
         await using var connection = await library.OpenAsync(cancellationToken);
         await using var command = connection.CreateCommand();
-        ConfigureTrackQuery(command, playlist, idsOnly: false);
+        ConfigureTrackQuery(command, playlist, TrackProjection.Browse);
         return await SqliteLibraryRepository.ReadManyAsync(command, cancellationToken, includeLyrics: false);
     }
 
@@ -214,7 +211,7 @@ public sealed class SqlitePlaylistRepository(SqliteLibraryRepository library) : 
     {
         await using var connection = await library.OpenAsync(cancellationToken);
         await using var command = connection.CreateCommand();
-        ConfigureTrackQuery(command, playlist, idsOnly: true);
+        ConfigureTrackQuery(command, playlist, TrackProjection.Id);
         var ids = new List<long>();
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
@@ -225,18 +222,41 @@ public sealed class SqlitePlaylistRepository(SqliteLibraryRepository library) : 
         return ids;
     }
 
-    private static void ConfigureTrackQuery(SqliteCommand command, Playlist playlist, bool idsOnly)
+    public async Task<IReadOnlyList<(long Id, string Path)>> GetTrackReferencesAsync(Playlist playlist, CancellationToken cancellationToken = default)
     {
-        if (playlist.Kind == PlaylistKind.Manual)
+        await using var connection = await library.OpenAsync(cancellationToken);
+        await using var command = connection.CreateCommand();
+        ConfigureTrackQuery(command, playlist, TrackProjection.IdAndPath);
+        var tracks = new List<(long, string)>();
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
         {
-            var projection = idsOnly ? "t.id" : SqliteLibraryRepository.BrowseColumnsPrefixedSql;
+            cancellationToken.ThrowIfCancellationRequested();
+            tracks.Add((reader.GetInt64(0), reader.GetString(1)));
+        }
+        return tracks;
+    }
+
+    private enum TrackProjection { Browse, Id, IdAndPath }
+
+    private static void ConfigureTrackQuery(SqliteCommand command, Playlist playlist, TrackProjection columns)
+    {
+        var manual = playlist.Kind == PlaylistKind.Manual;
+        var projection = columns switch
+        {
+            TrackProjection.Id => manual ? "t.id" : "id",
+            TrackProjection.IdAndPath => manual ? "t.id,t.path" : "id,path",
+            _ => manual ? SqliteLibraryRepository.BrowseColumnsPrefixedSql : SqliteLibraryRepository.BrowseColumnsSql
+        };
+        if (manual)
+        {
             command.CommandText = $"SELECT {projection} FROM playlist_tracks p JOIN tracks t ON t.id=p.track_id WHERE p.playlist_id=$id ORDER BY p.position";
             command.Parameters.AddWithValue("$id", playlist.Id);
         }
         else
         {
             var compiled = SmartPlaylistSqlCompiler.Compile(playlist.Rules ?? new SmartPlaylistDefinition(), DateTimeOffset.UtcNow);
-            command.CommandText = $"SELECT {(idsOnly ? "id" : SqliteLibraryRepository.BrowseColumnsSql)} FROM {SqliteLibraryRepository.BrowseRowsSql} WHERE {compiled.Where} ORDER BY {compiled.OrderBy}" + (compiled.Limit is null ? "" : " LIMIT $limit");
+            command.CommandText = $"SELECT {projection} FROM {SqliteLibraryRepository.BrowseRowsSql} WHERE {compiled.Where} ORDER BY {compiled.OrderBy}" + (compiled.Limit is null ? "" : " LIMIT $limit");
             foreach (var (name, value) in compiled.Parameters) command.Parameters.AddWithValue(name, value);
             if (compiled.Limit is not null) command.Parameters.AddWithValue("$limit", compiled.Limit.Value);
         }

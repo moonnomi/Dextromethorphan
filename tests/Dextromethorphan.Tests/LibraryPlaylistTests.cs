@@ -170,6 +170,10 @@ public sealed class LibraryPlaylistTests : IDisposable
         var smartSummary = summaries.Single(x => x.Playlist.Id == smartId);
         Assert.Equal([charlie.Id, beta.Id, alpha.Id], await playlists.GetTrackIdsAsync(manualSummary.Playlist, cancellationToken));
         Assert.Equal([charlie.Id, alpha.Id], await playlists.GetTrackIdsAsync(smartSummary.Playlist, cancellationToken));
+        Assert.Equal([(charlie.Id, charlie.Path), (beta.Id, beta.Path), (alpha.Id, alpha.Path)],
+            await playlists.GetTrackReferencesAsync(manualSummary.Playlist, cancellationToken));
+        Assert.Equal([(charlie.Id, charlie.Path), (alpha.Id, alpha.Path)],
+            await playlists.GetTrackReferencesAsync(smartSummary.Playlist, cancellationToken));
         Assert.Equal(3, manualSummary.TrackCount);
         Assert.Equal("Charlie", manualSummary.RepresentativeTrack?.Title);
         Assert.Equal(2, smartSummary.TrackCount);

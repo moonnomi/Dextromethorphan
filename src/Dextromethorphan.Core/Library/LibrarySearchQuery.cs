@@ -93,13 +93,35 @@ public sealed record SearchClause(string Field, string Value, bool IsNegative, i
 
     private static readonly Regex NumberPattern = new("^(?<op>>=|<=|=|>|<)?(?<value>\\d+)$", RegexOptions.CultureInvariant | RegexOptions.Compiled);
 
+    // Field-specific searches can be evaluated before the rest of a track is read.
+    // Keep the same Unicode folding and negation for database and in-memory matches.
+    public bool MatchesTextField(string value, string? albumArtist = null)
+    {
+        var matches = Field switch
+        {
+            "artist" => Contains(value) || Contains(albumArtist),
+            "filename" => Contains(Path.GetFileName(value)),
+            "source" => value.StartsWith(Value, StringComparison.OrdinalIgnoreCase),
+            "codec" => value.Equals(Value, StringComparison.OrdinalIgnoreCase),
+            _ => Contains(value)
+        };
+        return matches != IsNegative;
+    }
+
     public bool Matches(Track track)
     {
+        switch (Field)
+        {
+            case "title": return MatchesTextField(track.Title);
+            case "artist": return MatchesTextField(track.Artist, track.AlbumArtist);
+            case "album": return MatchesTextField(track.Album);
+            case "genre": return MatchesTextField(track.Genre);
+            case "comment": return MatchesTextField(track.Comment);
+            case "source" or "filename": return MatchesTextField(track.Path);
+            case "codec": return MatchesTextField(track.Codec);
+        }
         var result = Field switch
         {
-            "title" => Contains(track.Title), "artist" => Contains(track.Artist) || Contains(track.AlbumArtist), "album" => Contains(track.Album),
-            "genre" => Contains(track.Genre), "filename" => Contains(Path.GetFileName(track.Path)), "comment" => Contains(track.Comment),
-            "source" => track.Path.StartsWith(Value, StringComparison.OrdinalIgnoreCase), "codec" => track.Codec.Equals(Value, StringComparison.OrdinalIgnoreCase),
             "text" => LibrarySearchQuery.ContainsAny(track, _normalizedValue),
             "year" => Compare(track.Year), "rating" => Compare(track.Rating), "loved" => track.IsLoved == (Value is "true" or "1" or "yes"),
             // Keep legacy compilation-only behavior unless the value explicitly requests its complement.

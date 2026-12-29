@@ -21,7 +21,7 @@ public sealed class ArtworkImageService : IDisposable
     private readonly LinkedList<string> _lru = [];
     // Latest cached bitmap per path and size, for showing it without touching the disk first.
     private readonly Dictionary<string, string> _cachedAliases = new(StringComparer.OrdinalIgnoreCase);
-    private readonly Dictionary<string, long> _invalidatedPaths = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ArtworkRequestVersions _versions = new();
     // Only failed requests need history. Successful artwork already has its own
     // bounded bitmap cache; don't retain a second path index for every cover browsed.
     private readonly Dictionary<string, ArtworkFailureEntry> _failures = new(StringComparer.OrdinalIgnoreCase);
@@ -31,7 +31,6 @@ public sealed class ArtworkImageService : IDisposable
     private readonly ArtworkPropertyUpdateBatcher _artworkUpdates;
     private readonly PersistentArtworkThumbnailStore _persistentThumbnails;
     private long _cacheBytes;
-    private long _cacheGeneration;
     private long _sourceProbes;
     private long _requests;
     private long _cacheHits;
@@ -66,14 +65,21 @@ public sealed class ArtworkImageService : IDisposable
         var size = ArtworkThumbnailVariant.ForRequestedWidth(requestedSize).PixelWidth;
         var fullPath = Path.GetFullPath(path);
         var requestAlias = $"{fullPath}|{size}";
-        RequestVersion version;
-        lock (_cacheGate) version = GetVersion(fullPath);
-        var result = await _scheduler.RunAsync(
-            $"{requestAlias}|{version.Cache}|{version.Path}",
-            priority,
-            ct => Task.FromResult(Resolve(fullPath, requestAlias, version, requestedSize, size, ct)),
-            cancellationToken).ConfigureAwait(false);
-        lock (_cacheGate) return GetVersion(fullPath) == version ? result : null;
+        long version;
+        lock (_cacheGate) version = _versions.Begin(fullPath);
+        try
+        {
+            var result = await _scheduler.RunAsync(
+                $"{requestAlias}|{version}",
+                priority,
+                ct => Task.FromResult(Resolve(fullPath, requestAlias, version, requestedSize, size, ct)),
+                cancellationToken).ConfigureAwait(false);
+            lock (_cacheGate) return _versions.IsCurrent(fullPath, version) ? result : null;
+        }
+        finally
+        {
+            lock (_cacheGate) _versions.End(fullPath, version);
+        }
     }
 
     /// <summary>
@@ -91,7 +97,7 @@ public sealed class ArtworkImageService : IDisposable
     }
 
     private BitmapSource? Resolve(
-        string fullPath, string requestAlias, RequestVersion version,
+        string fullPath, string requestAlias, long version,
         int requestedSize, int size, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
@@ -102,7 +108,7 @@ public sealed class ArtworkImageService : IDisposable
         var key = $"{fullPath}|{identity ?? "missing"}|{size}";
         lock (_cacheGate)
         {
-            if (GetVersion(fullPath) != version) return null;
+            if (!_versions.IsCurrent(fullPath, version)) return null;
             if (_failures.TryGetValue(requestAlias, out var failure))
             {
                 if (!string.Equals(failure.SourceKey, key, StringComparison.OrdinalIgnoreCase))
@@ -158,7 +164,7 @@ public sealed class ArtworkImageService : IDisposable
         string alias,
         string key,
         PersistentArtworkThumbnailStore.ArtworkSource source,
-        RequestVersion version,
+        long version,
         int requestedSize,
         int variantSize,
         CancellationToken cancellationToken)
@@ -192,7 +198,7 @@ public sealed class ArtworkImageService : IDisposable
             image.Freeze();
             lock (_cacheGate)
             {
-                if (GetVersion(path) != version) return null;
+                if (!_versions.IsCurrent(path, version)) return null;
                 Add(alias, key, image);
                 RemoveFailure(alias);
             }
@@ -257,8 +263,7 @@ public sealed class ArtworkImageService : IDisposable
             _cachedAliases.Clear();
             _lru.Clear();
             _cacheBytes = 0;
-            _cacheGeneration++;
-            _invalidatedPaths.Clear();
+            _versions.Clear();
             _failures.Clear();
             _failureLru.Clear();
         }
@@ -299,7 +304,7 @@ public sealed class ArtworkImageService : IDisposable
         var prefix = fullPath + "|";
         lock (_cacheGate)
         {
-            _invalidatedPaths[fullPath] = _invalidatedPaths.GetValueOrDefault(fullPath) + 1;
+            _versions.Invalidate(fullPath);
             foreach (var key in _cache.Keys.Where(key => key.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)).ToArray())
             {
                 if (!_cache.Remove(key, out var removed)) continue;
@@ -390,13 +395,11 @@ public sealed class ArtworkImageService : IDisposable
             _failureLru.Remove(entry.Node);
     }
 
-    private RequestVersion GetVersion(string path) => new(_cacheGeneration, _invalidatedPaths.GetValueOrDefault(path));
-
-    private void RecordCurrentFailure(string alias, string key, string path, RequestVersion version, ArtworkFailureKind kind, string reason)
+    private void RecordCurrentFailure(string alias, string key, string path, long version, ArtworkFailureKind kind, string reason)
     {
         lock (_cacheGate)
         {
-            if (GetVersion(path) == version) RecordFailure(alias, key, kind, reason);
+            if (_versions.IsCurrent(path, version)) RecordFailure(alias, key, kind, reason);
         }
     }
 
@@ -407,7 +410,6 @@ public sealed class ArtworkImageService : IDisposable
     };
 
     private sealed record CacheEntry(string Alias, BitmapSource Value, long Bytes, LinkedListNode<string> Node);
-    private readonly record struct RequestVersion(long Cache, long Path);
     private sealed record ArtworkFailureEntry(
         string SourceKey,
         ArtworkFailureKind Kind,
@@ -432,6 +434,35 @@ public sealed class ArtworkImageService : IDisposable
                     : DateTimeOffset.UtcNow + ArtworkFailurePolicy.RetryDelay(attempts),
                 node);
     }
+}
+
+// Called under the image cache lock. Only in-flight requests need a version. A cancelled
+// worker can outlive its last waiter, so even after clearing the cache never reuse its ID.
+internal sealed class ArtworkRequestVersions
+{
+    private readonly Dictionary<string, (long Version, int Waiters)> _active = new(StringComparer.OrdinalIgnoreCase);
+    private long _sequence;
+
+    internal int Count => _active.Count;
+    internal long Begin(string path)
+    {
+        if (!_active.TryGetValue(path, out var entry)) entry = (++_sequence, 0);
+        _active[path] = (entry.Version, entry.Waiters + 1);
+        return entry.Version;
+    }
+
+    internal void End(string path, long version)
+    {
+        if (!_active.TryGetValue(path, out var entry) || entry.Version != version) return;
+        if (entry.Waiters == 1) _active.Remove(path);
+        else _active[path] = (version, entry.Waiters - 1);
+    }
+
+    internal bool IsCurrent(string path, long version) =>
+        _active.TryGetValue(path, out var entry) && entry.Version == version;
+
+    internal void Invalidate(string path) => _active.Remove(path);
+    internal void Clear() => _active.Clear();
 }
 
 internal enum ArtworkFailureKind

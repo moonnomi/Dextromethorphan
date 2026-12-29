@@ -52,6 +52,23 @@ public sealed record Playlist
 
 public sealed record PlaylistSummary(Playlist Playlist, int TrackCount, Track? RepresentativeTrack);
 
+public static class PlaylistOrder
+{
+    // Destination is relative to the list after removing the selection.
+    // Preserve playlist order even when the drag supplied IDs in a different order.
+    public static IReadOnlyList<long> Move(IReadOnlyList<long> order, IReadOnlyList<long> ids, int destination)
+    {
+        var requested = ids.ToHashSet();
+        var selected = new List<long>(ids.Count);
+        var remaining = new List<long>(order.Count);
+        foreach (var id in order)
+            (requested.Contains(id) ? selected : remaining).Add(id);
+        if (selected.Count == 0) return order;
+        remaining.InsertRange(Math.Clamp(destination, 0, remaining.Count), selected);
+        return remaining;
+    }
+}
+
 public sealed record ImportedPlaylist
 {
     public required string Name { get; init; }

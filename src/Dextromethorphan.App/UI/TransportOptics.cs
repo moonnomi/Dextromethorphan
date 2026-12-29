@@ -268,6 +268,7 @@ public sealed class TransportOptics : FrameworkElement
     }
     private void ClearRegistration()
     {
+        _backdrop?.Detach();
         _registration = null;
         _registeredProfile = null;
         _registeredSource = null;

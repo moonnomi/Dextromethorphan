@@ -2329,21 +2329,20 @@ public sealed partial class MainViewModel : ObservableObject
     {
         if (existing is null)
         {
-            var id = request.Kind == PlaylistKind.Smart
-                ? await _playlists.CreateSmartAsync(request.Name, request.Rules ?? new SmartPlaylistDefinition(), _lifetime.Token)
-                : await _playlists.CreateManualAsync(request.Name, _lifetime.Token);
-            await _playlists.UpdateDetailsAsync(id, request.Description, request.CoverPath, _lifetime.Token);
-            if (initialTracks is { Count: > 0 }) await _playlists.AddTracksAsync(id, initialTracks.Select(track => track.Id).ToArray(), _lifetime.Token);
-            PushPlaylistHistory(
-                async () => await _playlists.DeleteAsync(id, _lifetime.Token),
-                async () =>
-                {
-                    var recreated = request.Kind == PlaylistKind.Smart
-                        ? await _playlists.CreateSmartAsync(request.Name, request.Rules ?? new SmartPlaylistDefinition(), _lifetime.Token)
-                        : await _playlists.CreateManualAsync(request.Name, _lifetime.Token);
-                    await _playlists.UpdateDetailsAsync(recreated, request.Description, request.CoverPath, _lifetime.Token);
-                    if (initialTracks is { Count: > 0 }) await _playlists.AddTracksAsync(recreated, initialTracks.Select(track => track.Id).ToArray(), _lifetime.Token);
-                });
+            var initialIds = initialTracks?.Select(track => track.Id).ToArray() ?? [];
+            async Task<long> CreateAsync()
+            {
+                var createdId = request.Kind == PlaylistKind.Smart
+                    ? await _playlists.CreateSmartAsync(request.Name, request.Rules ?? new SmartPlaylistDefinition(), _lifetime.Token)
+                    : await _playlists.CreateManualAsync(request.Name, _lifetime.Token);
+                await _playlists.UpdateDetailsAsync(createdId, request.Description, request.CoverPath, _lifetime.Token);
+                if (initialIds.Length > 0) await _playlists.AddTracksAsync(createdId, initialIds, _lifetime.Token);
+                return createdId;
+            }
+
+            var id = await CreateAsync();
+            PushPlaylistHistory(() => _playlists.DeleteAsync(id, _lifetime.Token),
+                async () => id = await CreateAsync());
             StatusText = $"Playlist '{request.Name}' created";
             ShowNotice(StatusText, ToastSeverity.Success);
         }
@@ -2378,7 +2377,8 @@ public sealed partial class MainViewModel : ObservableObject
     {
         if (card?.PlaylistId is not { } id) return;
         var duplicate = await _playlists.DuplicateAsync(id, null, _lifetime.Token);
-        PushPlaylistHistory(async () => await _playlists.DeleteAsync(duplicate, _lifetime.Token), async () => await _playlists.DuplicateAsync(id, null, _lifetime.Token));
+        PushPlaylistHistory(() => _playlists.DeleteAsync(duplicate, _lifetime.Token),
+            async () => duplicate = await _playlists.DuplicateAsync(id, null, _lifetime.Token));
         await RefreshLibraryAsync(SearchText, _lifetime.Token);
         SchedulePlaylistBackup();
         StatusText = "Playlist duplicated";
@@ -2390,7 +2390,8 @@ public sealed partial class MainViewModel : ObservableObject
         if (card?.PlaylistId is not { } id) return;
         var playlist = await _playlists.GetAsync(id, _lifetime.Token);
         if (playlist is null) return;
-        var tracks = playlist.Kind == PlaylistKind.Manual ? await _playlists.GetTracksAsync(id, _lifetime.Token) : [];
+        var trackIds = playlist.Kind == PlaylistKind.Manual
+            ? (await _playlists.GetTrackIdsAsync(playlist, _lifetime.Token)).ToArray() : [];
         await _playlists.DeleteAsync(id, _lifetime.Token);
         long? restoredId = null;
         PushPlaylistHistory(
@@ -2400,7 +2401,7 @@ public sealed partial class MainViewModel : ObservableObject
                     ? await _playlists.CreateSmartAsync(playlist.Name, playlist.Rules ?? new SmartPlaylistDefinition(), _lifetime.Token)
                     : await _playlists.CreateManualAsync(playlist.Name, _lifetime.Token);
                 await _playlists.UpdateDetailsAsync(restoredId.Value, playlist.Description, playlist.CoverPath, _lifetime.Token);
-                if (tracks.Count > 0) await _playlists.AddTracksAsync(restoredId.Value, tracks.Select(track => track.Id).ToArray(), _lifetime.Token);
+                if (trackIds.Length > 0) await _playlists.AddTracksAsync(restoredId.Value, trackIds, _lifetime.Token);
             },
             async () => { if (restoredId is { } idToDelete) await _playlists.DeleteAsync(idToDelete, _lifetime.Token); });
         await RefreshLibraryAsync(SearchText, _lifetime.Token);
@@ -2409,36 +2410,33 @@ public sealed partial class MainViewModel : ObservableObject
         ShowNotice(StatusText, ToastSeverity.Success);
     }
 
-    private async Task AddSelectedToPlaylistAsync(LibraryCardViewModel? card)
+    private Task AddSelectedToPlaylistAsync(LibraryCardViewModel? card) =>
+        card?.PlaylistId is { } id && SelectedTracks.Count > 0
+            ? AppendToPlaylistAsync(id, SelectedTracks.Select(track => track.Id).ToArray())
+            : Task.CompletedTask;
+
+    private async Task AppendToPlaylistAsync(long id, long[] additions)
     {
-        if (card?.PlaylistId is not { } id || SelectedTracks.Count == 0) return;
-        var before = await _playlists.GetTracksAsync(id, _lifetime.Token);
-        var selected = SelectedTracks.ToArray();
-        await _playlists.AddTracksAsync(id, selected.Select(track => track.Id).ToArray(), _lifetime.Token);
+        var playlist = await _playlists.GetAsync(id, _lifetime.Token) ?? throw new KeyNotFoundException("Playlist was not found.");
+        if (playlist.Kind != PlaylistKind.Manual) throw new InvalidOperationException("Tracks cannot be directly edited in a smart playlist.");
+        // History only needs the order, never an entire library generation or a list's spare capacity.
+        var before = (await _playlists.GetTrackIdsAsync(playlist, _lifetime.Token)).ToArray();
+        await _playlists.AddTracksAsync(id, additions, _lifetime.Token);
         PushPlaylistHistory(
-            async () => await _playlists.ReplaceTracksAsync(id, before.Select(track => track.Id).ToArray(), _lifetime.Token),
-            async () => await _playlists.AddTracksAsync(id, selected.Select(track => track.Id).ToArray(), _lifetime.Token));
+            () => _playlists.ReplaceTracksAsync(id, before, _lifetime.Token),
+            () => _playlists.AddTracksAsync(id, additions, _lifetime.Token));
         await RefreshLibraryAsync(SearchText, _lifetime.Token);
         SchedulePlaylistBackup();
-        StatusText = $"Added {SelectedTracks.Count:N0} tracks to playlist";
+        StatusText = $"Added {additions.Length:N0} tracks to playlist";
         ShowNotice(StatusText, ToastSeverity.Success);
     }
 
-    public async Task AddPathsToPlaylistAsync(LibraryCardViewModel? card, IEnumerable<string> paths)
+    public Task AddPathsToPlaylistAsync(LibraryCardViewModel? card, IEnumerable<string> paths)
     {
-        if (card?.PlaylistId is not { } id) return;
+        if (card?.PlaylistId is not { } id) return Task.CompletedTask;
         var pathSet = paths.ToHashSet(StringComparer.OrdinalIgnoreCase);
-        var tracks = _allTracks.Where(track => pathSet.Contains(track.Path)).ToArray();
-        if (tracks.Length == 0) return;
-        var before = await _playlists.GetTracksAsync(id, _lifetime.Token);
-        await _playlists.AddTracksAsync(id, tracks.Select(track => track.Id).ToArray(), _lifetime.Token);
-        PushPlaylistHistory(
-            async () => await _playlists.ReplaceTracksAsync(id, before.Select(track => track.Id).ToArray(), _lifetime.Token),
-            async () => await _playlists.AddTracksAsync(id, tracks.Select(track => track.Id).ToArray(), _lifetime.Token));
-        SchedulePlaylistBackup();
-        await RefreshLibraryAsync(SearchText, _lifetime.Token);
-        StatusText = $"Added {tracks.Length:N0} tracks to playlist";
-        ShowNotice(StatusText, ToastSeverity.Success);
+        var additions = _allTracks.Where(track => pathSet.Contains(track.Path)).Select(track => track.Id).ToArray();
+        return additions.Length == 0 ? Task.CompletedTask : AppendToPlaylistAsync(id, additions);
     }
 
     public async Task MoveTracksInPlaylistAsync(LibraryCardViewModel? card, IEnumerable<string> paths, int destinationIndex)
@@ -2446,20 +2444,25 @@ public sealed partial class MainViewModel : ObservableObject
         if (card?.PlaylistId is not { } id) return;
         var playlist = await _playlists.GetAsync(id, _lifetime.Token);
         if (playlist?.Kind != PlaylistKind.Manual) return;
-        var pathSet = paths.ToHashSet(StringComparer.OrdinalIgnoreCase);
-        var before = await _playlists.GetTracksAsync(id, _lifetime.Token);
-        var selectedIds = before.Where(track => pathSet.Contains(track.Path)).Select(track => track.Id).ToArray();
+        var tracks = await _playlists.GetTrackReferencesAsync(playlist, _lifetime.Token);
+        var selectedIds = SelectedIds(tracks, paths);
         if (selectedIds.Length == 0) return;
-        var after = before.Where(track => !selectedIds.Contains(track.Id)).ToList();
-        destinationIndex = Math.Clamp(destinationIndex, 0, after.Count);
-        after.InsertRange(destinationIndex, before.Where(track => selectedIds.Contains(track.Id)));
-        await _playlists.MoveTracksAsync(id, selectedIds, destinationIndex, _lifetime.Token);
+        var before = tracks.Select(track => track.Id).ToArray();
+        Task ApplyMove() => _playlists.ReplaceTracksAsync(id,
+            PlaylistOrder.Move(before, selectedIds, destinationIndex), _lifetime.Token);
+        await ApplyMove();
         PushPlaylistHistory(
-            async () => await _playlists.ReplaceTracksAsync(id, before.Select(track => track.Id).ToArray(), _lifetime.Token),
-            async () => await _playlists.ReplaceTracksAsync(id, after.Select(track => track.Id).ToArray(), _lifetime.Token));
+            () => _playlists.ReplaceTracksAsync(id, before, _lifetime.Token), ApplyMove);
         await RefreshLibraryAsync(SearchText, _lifetime.Token);
         SchedulePlaylistBackup();
         StatusText = $"Moved {selectedIds.Length:N0} playlist track{(selectedIds.Length == 1 ? "" : "s")}";
+
+        // Keep the path set outside the closure retained by the history entry.
+        static long[] SelectedIds(IReadOnlyList<(long Id, string Path)> tracks, IEnumerable<string> paths)
+        {
+            var pathSet = paths.ToHashSet(StringComparer.OrdinalIgnoreCase);
+            return tracks.Where(track => pathSet.Contains(track.Path)).Select(track => track.Id).ToArray();
+        }
     }
 
     public void AddPathsToQueue(
@@ -2623,7 +2626,7 @@ public sealed partial class MainViewModel : ObservableObject
         }
     }
 
-    private async Task UndoPlaylistAsync()
+    internal async Task UndoPlaylistAsync()
     {
         if (_playlistUndo.Count == 0) return;
         var entry = _playlistUndo.Pop();
@@ -2635,7 +2638,7 @@ public sealed partial class MainViewModel : ObservableObject
         RefreshPlaylistHistoryCommands();
     }
 
-    private async Task RedoPlaylistAsync()
+    internal async Task RedoPlaylistAsync()
     {
         if (_playlistRedo.Count == 0) return;
         var entry = _playlistRedo.Pop();

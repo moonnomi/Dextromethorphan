@@ -96,6 +96,8 @@ public interface IPlaylistRepository
     Task MoveTracksAsync(long playlistId, IReadOnlyList<long> trackIds, int destinationIndex, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<Track>> GetTracksAsync(long playlistId, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<long>> GetTrackIdsAsync(Playlist playlist, CancellationToken cancellationToken = default);
+    async Task<IReadOnlyList<(long Id, string Path)>> GetTrackReferencesAsync(Playlist playlist, CancellationToken cancellationToken = default) =>
+        (await GetTracksAsync(playlist.Id, cancellationToken)).Select(track => (track.Id, track.Path)).ToArray();
 }
 
 public interface IPlaylistInterchangeService

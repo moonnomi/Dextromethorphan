@@ -20,6 +20,62 @@ namespace Dextromethorphan.Tests;
 public sealed partial class PlaybackLifecycleAndCoordinatorTests
 {
     [Fact]
+    public async Task PlaylistHistoryRestoresOrderAcrossMovesAndAppends()
+    {
+        var token = TestContext.Current.CancellationToken;
+        var root = Directory.CreateTempSubdirectory("dxm-playlist-");
+        var library = new SqliteLibraryRepository(new AppPaths(root.FullName));
+        var playlists = new SqlitePlaylistRepository(library);
+        try
+        {
+            await library.InitializeAsync(token);
+            await library.UpsertBatchAsync(Enumerable.Range(1, 4).Select(i =>
+                CreateTrack(i, Path.Combine(root.FullName, $"{i}.flac"), $"{i}", "Artist", "Album", 60)).ToArray(), token);
+            var tracks = (await library.GetAllAsync(token)).OrderBy(t => t.Title).ToArray();
+            var id = await playlists.CreateManualAsync("History", token);
+            var playlist = (await playlists.GetAsync(id, token))!;
+            var original = tracks.Take(3).Select(t => t.Id).ToArray();
+            await playlists.AddTracksAsync(id, original, token);
+            await using var harness = new MainViewModelHarness(libraryOverride: library, playlistOverride: playlists);
+            var vm = harness.ViewModel;
+            await vm.InitializeAsync();
+            var card = vm.Playlists.Single(p => p.PlaylistId == id);
+            await vm.MoveTracksInPlaylistAsync(card, [tracks[2].Path, tracks[0].Path], 1);
+            long[] moved = [original[1], original[0], original[2]];
+            Assert.Equal(moved, await playlists.GetTrackIdsAsync(playlist, token));
+            await vm.AddPathsToPlaylistAsync(card, [tracks[3].Path, tracks[0].Path]);
+            long[] appended = [.. moved, tracks[3].Id];
+            Assert.Equal(appended, await playlists.GetTrackIdsAsync(playlist, token));
+            await vm.UndoPlaylistAsync();
+            Assert.Equal(moved, await playlists.GetTrackIdsAsync(playlist, token));
+            await vm.UndoPlaylistAsync();
+            Assert.Equal(original, await playlists.GetTrackIdsAsync(playlist, token));
+            await vm.RedoPlaylistAsync();
+            Assert.Equal(moved, await playlists.GetTrackIdsAsync(playlist, token));
+            await vm.RedoPlaylistAsync();
+            Assert.Equal(appended, await playlists.GetTrackIdsAsync(playlist, token));
+
+            // Redo creates a new playlist ID. Subsequent undo must use that ID
+            // and the initial order must survive changes to the caller's selection.
+            var selection = new[] { tracks[2], tracks[0] };
+            await vm.SavePlaylistAsync(null, new("From selection", "", null, PlaylistKind.Manual, null), selection);
+            selection[0] = tracks[1];
+            await vm.UndoPlaylistAsync();
+            await vm.RedoPlaylistAsync();
+            var recreated = (await playlists.GetAllAsync(token)).Single(p => p.Name == "From selection");
+            Assert.Equal([tracks[2].Id, tracks[0].Id], await playlists.GetTrackIdsAsync(recreated, token));
+            await vm.UndoPlaylistAsync();
+            Assert.Null(await playlists.GetAsync(recreated.Id, token));
+        }
+        finally
+        {
+            using var connection = new Microsoft.Data.Sqlite.SqliteConnection(library.ConnectionString);
+            Microsoft.Data.Sqlite.SqliteConnection.ClearPool(connection);
+            root.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
     public async Task WatcherBatchArrivingDuringReadDoesNotDiscardEarlierChanges()
     {
         await using var harness = new MainViewModelHarness();
@@ -630,7 +686,7 @@ public sealed partial class PlaybackLifecycleAndCoordinatorTests
         private readonly ArtworkImageService _artworkImages;
 
         public MainViewModelHarness(IUiDispatcher? uiDispatcher = null, ILibraryRepository? libraryOverride = null,
-            IMetadataEditService? metadataEditor = null)
+            IMetadataEditService? metadataEditor = null, IPlaylistRepository? playlistOverride = null)
         {
             _rootPath = Path.Combine(Path.GetTempPath(), "dxm-vm-test-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(_rootPath);
@@ -660,7 +716,7 @@ public sealed partial class PlaybackLifecycleAndCoordinatorTests
             ViewModel = new MainViewModel(
                 Settings,
                 library,
-                Playlists,
+                playlistOverride ?? Playlists,
                 Scanner,
                 Artwork,
                 MetadataReader,
