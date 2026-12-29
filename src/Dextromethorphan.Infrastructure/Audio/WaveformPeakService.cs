@@ -108,6 +108,9 @@ public sealed class WaveformPeakService : IWaveformService
 
     public void InvalidateCache() => _cache.Clear();
 
+    internal static long BucketEnd(int bucket, long frames, int bars) =>
+        bucket >= bars - 1 ? long.MaxValue : (long)(((Int128)(bucket + 1) * frames + bars - 1) / bars);
+
     public static bool IsDsdTrack(Track track)
     {
         if (AudioDecoderFactory.IsDsdPath(track.EffectiveMediaPath))
@@ -131,24 +134,40 @@ public sealed class WaveformPeakService : IWaveformService
         if (totalFrames <= 0)
             return new float[barCount];
 
-        var peaks = new float[barCount];
-        for (var frame = 0; frame < totalFrames; frame++)
+        var accumulator = new PeakAccumulator(barCount, totalFrames);
+        accumulator.Add(interleavedSamples, channels);
+        return accumulator.Peaks;
+    }
+
+    private struct PeakAccumulator(int barCount, long expectedFrames)
+    {
+        public float[] Peaks { get; } = new float[barCount];
+        private long _frameIndex;
+        private int _bucket;
+        private long _nextFrame = BucketEnd(0, expectedFrames, barCount);
+
+        public void Add(ReadOnlySpan<float> buffer, int channels)
         {
-            var bucket = (int)Math.Min(barCount - 1, ((long)frame * barCount) / totalFrames);
-            var baseOffset = frame * channels;
-            var framePeak = 0f;
-            for (var ch = 0; ch < channels; ch++)
+            // First frame of the next bar is ceil((bucket+1) * frames / bars).
+            // Allow empty bars on short clips and place extra frames in the last one.
+            var readFrames = buffer.Length / channels;
+            for (var f = 0; f < readFrames;)
             {
-                var sample = MathF.Abs(interleavedSamples[baseOffset + ch]);
-                if (float.IsFinite(sample) && sample > framePeak)
-                    framePeak = Math.Clamp(sample, 0f, 1f);
+                while (_frameIndex >= _nextFrame)
+                    _nextFrame = BucketEnd(++_bucket, expectedFrames, Peaks.Length);
+                var frames = (int)Math.Min(readFrames - f, _nextFrame - _frameIndex);
+                var peak = Peaks[_bucket];
+                var end = (f + frames) * channels;
+                for (var sample = f * channels; sample < end; sample++)
+                {
+                    var value = MathF.Abs(buffer[sample]);
+                    if (float.IsFinite(value) && value > peak) peak = value;
+                }
+                Peaks[_bucket] = Math.Min(peak, 1f);
+                _frameIndex += frames;
+                f += frames;
             }
-
-            if (framePeak > peaks[bucket])
-                peaks[bucket] = framePeak;
         }
-
-        return peaks;
     }
 
     private static float[]? DecodeTrackPeaks(
@@ -174,35 +193,15 @@ public sealed class WaveformPeakService : IWaveformService
 
         if (expectedFrames > 0)
         {
-            var peaks = new float[barCount];
-            long frameIndex = 0;
+            var accumulator = new PeakAccumulator(barCount, expectedFrames);
             while (true)
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 var readSamples = provider.Read(buffer, 0, buffer.Length);
                 if (readSamples <= 0) break;
-
-                var readFrames = readSamples / channels;
-                for (var f = 0; f < readFrames; f++)
-                {
-                    var bucket = (int)Math.Min(barCount - 1, (frameIndex * barCount) / expectedFrames);
-                    var frameOffset = f * channels;
-                    var framePeak = 0f;
-                    for (var ch = 0; ch < channels; ch++)
-                    {
-                        var sample = MathF.Abs(buffer[frameOffset + ch]);
-                        if (float.IsFinite(sample) && sample > framePeak)
-                            framePeak = Math.Clamp(sample, 0f, 1f);
-                    }
-
-                    if (framePeak > peaks[bucket])
-                        peaks[bucket] = framePeak;
-
-                    frameIndex++;
-                }
+                accumulator.Add(buffer.AsSpan(0, readSamples), channels);
             }
-
-            return frameIndex > 0 ? peaks : new float[barCount];
+            return accumulator.Peaks;
         }
 
         // Unknown-duration fallback: summarize each 4096-frame chunk and fold into barCount.

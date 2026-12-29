@@ -40,7 +40,8 @@ public sealed class OpusWaveStream : WaveStream
                 throw Invalid("The Ogg Opus stream has no audio granules.");
             var audibleFrames = Math.Max(0, granules - _preSkipFrames);
             Length = checked(audibleFrames * WaveFormat.BlockAlign);
-            SeekToFrame(0);
+            // The fresh decoder is already at the first packet.
+            if (audibleFrames > 0) SkipFromStart(_preSkipFrames);
         }
         catch
         {
@@ -121,8 +122,11 @@ public sealed class OpusWaveStream : WaveStream
 
         var rawTarget = checked(audibleFrame + _preSkipFrames);
         RestartDecoder();
-        if (rawTarget > _preSkipFrames && TrySeekByGranule(rawTarget)) return;
-        RestartDecoder();
+        if (rawTarget > _preSkipFrames)
+        {
+            if (TrySeekByGranule(rawTarget)) return;
+            RestartDecoder();
+        }
         SkipFromStart(rawTarget);
     }
 
@@ -268,19 +272,35 @@ public sealed class OpusWaveStream : WaveStream
             FileShare.Read | FileShare.Delete,
             16 * 1024,
             FileOptions.SequentialScan);
-        var count = (int)Math.Min(stream.Length, MaximumHeaderSearchBytes);
-        if (count < 19) throw Invalid("The Ogg Opus header is truncated.");
-        var bytes = new byte[count];
-        stream.ReadExactly(bytes);
-        ReadOnlySpan<byte> signature = "OpusHead"u8;
-        var index = bytes.AsSpan().IndexOf(signature);
-        if (index < 0 || index + 19 > bytes.Length)
-            throw Invalid("The Ogg stream does not contain an OpusHead packet.");
-        var channels = bytes[index + 9];
+        const int headerLength = 19;
+        var remaining = (int)Math.Min(stream.Length, MaximumHeaderSearchBytes);
+        if (remaining < headerLength) throw Invalid("The Ogg Opus header is truncated.");
+        Span<byte> buffer = stackalloc byte[4096];
+        var carry = 0;
+        while (remaining > 0)
+        {
+            var count = Math.Min(remaining, buffer.Length - carry);
+            stream.ReadExactly(buffer.Slice(carry, count));
+            remaining -= count;
+            var bytes = buffer[..(carry + count)];
+            var index = bytes.IndexOf("OpusHead"u8);
+            if (index >= 0 && index + headerLength <= bytes.Length)
+                return ParseHeader(bytes.Slice(index, headerLength));
+
+            // A signature or its fields may straddle two reads.
+            carry = Math.Min(headerLength - 1, bytes.Length);
+            bytes[^carry..].CopyTo(buffer);
+        }
+        throw Invalid("The Ogg stream does not contain an OpusHead packet.");
+    }
+
+    private static OpusHeader ParseHeader(ReadOnlySpan<byte> bytes)
+    {
+        var channels = bytes[9];
         if (channels is < 1 or > 2)
             throw new NotSupportedException(
                 $"Managed Ogg Opus playback supports mono or stereo; this file declares {channels} channels.");
-        var preSkip = bytes[index + 10] | (bytes[index + 11] << 8);
+        var preSkip = bytes[10] | (bytes[11] << 8);
         return new OpusHeader(channels, preSkip);
     }
 

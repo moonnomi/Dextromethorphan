@@ -385,9 +385,10 @@ internal partial class FocusWindow : Window
 
     private static void PlaceText(TextBlock text, double column, double left, double top, double side)
     {
-        text.MaxWidth = column;
-        Canvas.SetLeft(text, left + (column - text.ActualWidth) / 2 * (1 - side));
-        Canvas.SetTop(text, top);
+        if (text.MaxWidth != column) text.MaxWidth = column;
+        var x = left + (column - text.ActualWidth) / 2 * (1 - side);
+        if (Canvas.GetLeft(text) != x) Canvas.SetLeft(text, x);
+        if (Canvas.GetTop(text) != top) Canvas.SetTop(text, top);
     }
 
     private void StepControls(double seconds, double centre, double top, double text)
@@ -396,11 +397,17 @@ internal partial class FocusWindow : Window
         var show = !_closing && (_idle < IdleSeconds || _seeking || Controls.IsMouseOver || LeaveButton.IsMouseOver || StyleButton.IsMouseOver || Styles.IsMouseOver
             || _tabbing && (Controls.IsKeyboardFocusWithin || LeaveButton.IsKeyboardFocused || StyleButton.IsKeyboardFocused || Styles.IsKeyboardFocusWithin));
         _chrome += ((show ? 1 : 0) - _chrome) * (1 - Math.Exp(-seconds / (show ? .08 : .22)));
-        Controls.Opacity = LeaveButton.Opacity = StyleButton.Opacity = Styles.Opacity = _chrome < .01 ? 0 : _chrome * text;
-        Controls.IsHitTestVisible = LeaveButton.IsHitTestVisible = StyleButton.IsHitTestVisible = Styles.IsHitTestVisible = _chrome > .3;
-        if (_chrome < .01) Styles.Visibility = Visibility.Collapsed;
-        Canvas.SetLeft(Controls, centre - Controls.Width / 2);
-        Canvas.SetTop(Controls, top + 10 * (1 - _chrome));
+        var opacity = _chrome < .01 ? 0 : _chrome * text;
+        if (Controls.Opacity != opacity)
+            Controls.Opacity = LeaveButton.Opacity = StyleButton.Opacity = Styles.Opacity = opacity;
+        var hit = _chrome > .3;
+        if (Controls.IsHitTestVisible != hit)
+            Controls.IsHitTestVisible = LeaveButton.IsHitTestVisible = StyleButton.IsHitTestVisible = Styles.IsHitTestVisible = hit;
+        if (_chrome < .01 && Styles.Visibility != Visibility.Collapsed) Styles.Visibility = Visibility.Collapsed;
+        var x = centre - Controls.Width / 2;
+        var y = top + 10 * (1 - _chrome);
+        if (Canvas.GetLeft(Controls) != x) Canvas.SetLeft(Controls, x);
+        if (Canvas.GetTop(Controls) != y) Canvas.SetTop(Controls, y);
         var cursor = show || _closing ? null : Cursors.None;
         if (!ReferenceEquals(Cursor, cursor)) { Cursor = cursor; ForceCursor = cursor is not null; }
     }

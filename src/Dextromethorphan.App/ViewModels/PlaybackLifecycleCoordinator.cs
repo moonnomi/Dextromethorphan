@@ -47,7 +47,7 @@ internal interface IPlaybackLifecycleHost
     string GetDiagnosticSource(AudioDiagnostics? diagnostics);
     string GetDiagnosticOutput(AudioDiagnostics? diagnostics);
     string GetDiagnosticDecoder(AudioDiagnostics? diagnostics);
-    string GetDiagnosticBuffer();
+    int DiagnosticBufferMilliseconds { get; }
     string GetDiagnosticEndpoint(AudioDiagnostics? diagnostics);
     string GetDiagnosticTiming(AudioDiagnostics? diagnostics);
     string GetDiagnosticReason(AudioDiagnostics? diagnostics);
@@ -1040,43 +1040,63 @@ internal sealed class PlaybackLifecycleCoordinator : IDisposable
 
     private void SyncDiagnosticsOnUi(AudioDiagnostics? diagnostics)
     {
+        var previous = _lastDiagnosticsKey;
+        var old = previous?.Probe;
+        // Compare the source fields before doing string interpolation. The timing label
+        // can round two distinct callback times to the same text.
+        var sameMode = previous is not null && old?.EffectiveMode == diagnostics?.EffectiveMode
+            && old?.PipelineMode == diagnostics?.PipelineMode;
+        var sameEndpoint = previous is not null && old?.FallbackActive == diagnostics?.FallbackActive
+            && old?.RequestedDevice == diagnostics?.RequestedDevice && old?.EffectiveDevice == diagnostics?.EffectiveDevice;
+        var sameTiming = previous is not null && old?.LastCallbackMilliseconds == diagnostics?.LastCallbackMilliseconds
+            && old?.MaximumCallbackMilliseconds == diagnostics?.MaximumCallbackMilliseconds
+            && old?.Underruns == diagnostics?.Underruns && old?.RecoveryAttempts == diagnostics?.RecoveryAttempts
+            && old?.ProcessingLatencyMilliseconds == diagnostics?.ProcessingLatencyMilliseconds
+            && old?.Processor == diagnostics?.Processor && old?.TimelineClock == diagnostics?.TimelineClock;
         var current = new DiagnosticPresentationKey(
             diagnostics is not null,
             _host.GetDiagnosticHeadline(diagnostics),
-            _host.GetDiagnosticMode(diagnostics),
-            _host.GetDiagnosticSource(diagnostics),
-            _host.GetDiagnosticOutput(diagnostics),
+            sameMode ? previous!.Value.Mode : _host.GetDiagnosticMode(diagnostics),
+            previous is { } p && Equals(old?.SourceFormat, diagnostics?.SourceFormat) ? p.Source : _host.GetDiagnosticSource(diagnostics),
+            previous is { } q && Equals(old?.OutputFormat, diagnostics?.OutputFormat) ? q.Output : _host.GetDiagnosticOutput(diagnostics),
             _host.GetDiagnosticDecoder(diagnostics),
-            _host.GetDiagnosticBuffer(),
-            _host.GetDiagnosticEndpoint(diagnostics),
-            _host.GetDiagnosticTiming(diagnostics),
+            _host.DiagnosticBufferMilliseconds,
+            sameEndpoint ? previous!.Value.Endpoint : _host.GetDiagnosticEndpoint(diagnostics),
+            sameTiming ? previous!.Value.Timing : _host.GetDiagnosticTiming(diagnostics),
             _host.GetDiagnosticReason(diagnostics),
             diagnostics);
 
-        var previous = _lastDiagnosticsKey;
-        if (previous is null)
+        _lastDiagnosticsKey = current;
+        if (previous is not { } last)
         {
-            _lastDiagnosticsKey = current;
             _host.RaiseDiagnosticProperties(AllDiagnosticPropertyNames);
             return;
         }
 
-        var changed = new List<string>(11);
-        if (!Equals(previous.Probe, current.Probe)) changed.Add("OutputProbe");
-        if (previous.HasDiagnostics != current.HasDiagnostics) changed.Add("HasAudioDiagnostics");
-        if (!string.Equals(previous.Headline, current.Headline, StringComparison.Ordinal)) changed.Add("DiagnosticHeadline");
-        if (!string.Equals(previous.Mode, current.Mode, StringComparison.Ordinal)) changed.Add("DiagnosticMode");
-        if (!string.Equals(previous.Source, current.Source, StringComparison.Ordinal)) changed.Add("DiagnosticSource");
-        if (!string.Equals(previous.Output, current.Output, StringComparison.Ordinal)) changed.Add("DiagnosticOutput");
-        if (!string.Equals(previous.Decoder, current.Decoder, StringComparison.Ordinal)) changed.Add("DiagnosticDecoder");
-        if (!string.Equals(previous.Buffer, current.Buffer, StringComparison.Ordinal)) changed.Add("DiagnosticBuffer");
-        if (!string.Equals(previous.Endpoint, current.Endpoint, StringComparison.Ordinal)) changed.Add("DiagnosticEndpoint");
-        if (!string.Equals(previous.Timing, current.Timing, StringComparison.Ordinal)) changed.Add("DiagnosticTiming");
-        if (!string.Equals(previous.Reason, current.Reason, StringComparison.Ordinal)) changed.Add("DiagnosticReason");
+        // Most ticks change only the live measurements and timing.
+        if (last.HasDiagnostics == current.HasDiagnostics && last.Headline == current.Headline &&
+            last.Mode == current.Mode && last.Source == current.Source && last.Output == current.Output &&
+            last.Decoder == current.Decoder && last.Buffer == current.Buffer && last.Endpoint == current.Endpoint &&
+            last.Reason == current.Reason)
+        {
+            if (last.Timing != current.Timing) _host.RaiseDiagnosticProperties(TimingAndProbe);
+            else if (!Equals(last.Probe, current.Probe)) _host.RaiseDiagnosticProperties(ProbeOnly);
+            return;
+        }
 
-        _lastDiagnosticsKey = current;
-        if (changed.Count > 0)
-            _host.RaiseDiagnosticProperties(changed);
+        var changed = new List<string>(11);
+        if (!Equals(last.Probe, current.Probe)) changed.Add("OutputProbe");
+        if (last.HasDiagnostics != current.HasDiagnostics) changed.Add("HasAudioDiagnostics");
+        if (last.Headline != current.Headline) changed.Add("DiagnosticHeadline");
+        if (last.Mode != current.Mode) changed.Add("DiagnosticMode");
+        if (last.Source != current.Source) changed.Add("DiagnosticSource");
+        if (last.Output != current.Output) changed.Add("DiagnosticOutput");
+        if (last.Decoder != current.Decoder) changed.Add("DiagnosticDecoder");
+        if (last.Buffer != current.Buffer) changed.Add("DiagnosticBuffer");
+        if (last.Endpoint != current.Endpoint) changed.Add("DiagnosticEndpoint");
+        if (last.Timing != current.Timing) changed.Add("DiagnosticTiming");
+        if (last.Reason != current.Reason) changed.Add("DiagnosticReason");
+        _host.RaiseDiagnosticProperties(changed);
     }
 
     private void SyncSystemMediaOnUi(
@@ -1272,14 +1292,17 @@ internal sealed class PlaybackLifecycleCoordinator : IDisposable
         "DiagnosticReason"
     ];
 
-    private sealed record DiagnosticPresentationKey(
+    private static readonly string[] ProbeOnly = ["OutputProbe"];
+    private static readonly string[] TimingAndProbe = ["OutputProbe", "DiagnosticTiming"];
+
+    private readonly record struct DiagnosticPresentationKey(
         bool HasDiagnostics,
         string Headline,
         string Mode,
         string Source,
         string Output,
         string Decoder,
-        string Buffer,
+        int Buffer,
         string Endpoint,
         string Timing,
         string Reason,

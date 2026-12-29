@@ -15,6 +15,10 @@ public sealed class OutputProbeGraph : FrameworkElement
     public AudioDiagnostics? Diagnostics { get => (AudioDiagnostics?)GetValue(DiagnosticsProperty); set => SetValue(DiagnosticsProperty, value); }
     private readonly Queue<(double Time, double Outgoing, double Incoming, double Output)> _history = new();
     private long _lastFrames;
+    private double _lastTime;
+
+    private static double Level(double rms) =>
+        Math.Clamp((20 * Math.Log10(Math.Max(1e-6, rms)) + 60) / 60, 0, 1);
 
     public OutputProbeGraph() => IsVisibleChanged += (_, e) => { if (e.NewValue is true) InvalidateVisual(); };
 
@@ -38,9 +42,12 @@ public sealed class OutputProbeGraph : FrameworkElement
         if (output.Frames == graph._lastFrames) return;
         graph._lastFrames = output.Frames;
         var time = output.Frames / (double)Math.Max(1, diagnostics.OutputFormat?.SampleRate ?? 1);
-        graph._history.Enqueue((time, diagnostics.CrossfadeMeasurement?.OutgoingRms ?? 0,
-            diagnostics.CrossfadeMeasurement?.IncomingRms ?? 0, output.Rms));
-        while (graph._history.Count > 300 || graph._history.TryPeek(out var first) && time - first.Time > 30) graph._history.Dequeue();
+        // Queue<T> is a circular buffer. Evict first to avoid growing past the limit.
+        while (graph._history.Count >= 300 || graph._history.TryPeek(out var first) && time - first.Time > 30)
+            graph._history.Dequeue();
+        graph._lastTime = time;
+        graph._history.Enqueue((time, Level(diagnostics.CrossfadeMeasurement?.OutgoingRms ?? 0),
+            Level(diagnostics.CrossfadeMeasurement?.IncomingRms ?? 0), Level(output.Rms)));
     }
 
     protected override void OnRender(DrawingContext dc)
@@ -61,8 +68,7 @@ public sealed class OutputProbeGraph : FrameworkElement
         }
         var mix = Diagnostics.CrossfadeMeasurement;
         Label(mix?.Overlapping == true ? "Mixing both tracks" : $"Mixed frames: {mix?.MixedFrames ?? 0:N0}", 0, 24, accent);
-        var history = _history.ToArray();
-        var end = history.Length > 0 ? history[^1].Time : 0;
+        var end = _lastTime;
         for (var lane = 0; lane < 3; lane++)
         {
             var top = 52 + lane * 66;
@@ -75,10 +81,9 @@ public sealed class OutputProbeGraph : FrameworkElement
             using (var context = geometry.Open())
             {
                 var started = false;
-                foreach (var point in history)
+                foreach (var point in _history)
                 {
-                    var rms = lane == 0 ? point.Outgoing : lane == 1 ? point.Incoming : point.Output;
-                    var level = Math.Clamp((20 * Math.Log10(Math.Max(1e-6, rms)) + 60) / 60, 0, 1);
+                    var level = lane == 0 ? point.Outgoing : lane == 1 ? point.Incoming : point.Output;
                     var position = new Point(Math.Clamp(1 - (end - point.Time) / 30, 0, 1) * ActualWidth, top + 54 - level * 32);
                     if (!started) { context.BeginFigure(position, false, false); started = true; }
                     else context.LineTo(position, true, false);

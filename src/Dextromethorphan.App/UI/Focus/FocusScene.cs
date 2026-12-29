@@ -104,6 +104,7 @@ internal sealed class FocusBackdrop : FrameworkElement
     private (Vector3D First, Vector3D Second, Vector3D Third) _from, _to;
     private double _seconds = 40, _sinceRow, _mix = 1, _strength = 1, _flown;
     private Brush? _still;
+    private bool _paletteChanged = true;
 
     internal FocusBackdrop(FocusVisualizer style = FocusVisualizer.Ribbons)
     {
@@ -140,6 +141,7 @@ internal sealed class FocusBackdrop : FrameworkElement
         _to = Lights(palette);
         _palette = palette;
         _mix = blend ? 0 : 1;
+        _paletteChanged = true;
         _effect?.SetWashes(palette.Wash, previous.Wash);
         UpdateStill();
     }
@@ -178,9 +180,13 @@ internal sealed class FocusBackdrop : FrameworkElement
         _effect.Set(1, mix, pulse.Beat, brightness, words);
         _effect.Set(2, (cover.X + cover.Width / 2 - width / 2) / height, (cover.Y + cover.Height / 2) / height - .5,
             cover.Height / 2 / height, .40 - .04 * words);
-        _effect.Set(3, lights.First.X, lights.First.Y, lights.First.Z, 0);
-        _effect.Set(4, lights.Second.X, lights.Second.Y, lights.Second.Z, 0);
-        _effect.Set(5, lights.Third.X, lights.Third.Y, lights.Third.Z, 0);
+        if (_paletteChanged)
+        {
+            _effect.Set(3, lights.First.X, lights.First.Y, lights.First.Z, 0);
+            _effect.Set(4, lights.Second.X, lights.Second.Y, lights.Second.Z, 0);
+            _effect.Set(5, lights.Third.X, lights.Third.Y, lights.Third.Z, 0);
+            _paletteChanged = _mix < 1;
+        }
         _effect.Set(6, strength, _flown, 0, 0);
     }
 

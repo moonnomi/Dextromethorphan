@@ -56,6 +56,24 @@ public sealed class TransitionSampleProvider : ISampleProvider, IDisposable
     private float[] _currentBuffer = [];
     private float[] _nextBuffer = [];
     private double _outgoingEnergy, _incomingEnergy;
+
+    private void ApplySourceGain(Span<float> samples, double gain)
+    {
+        var energy = _outgoingEnergy;
+        if (gain == 1)
+        {
+            foreach (var sample in samples) energy += (double)sample * sample;
+        }
+        else
+        {
+            foreach (ref var sample in samples)
+            {
+                sample = (float)(sample * gain);
+                energy += (double)sample * sample;
+            }
+        }
+        _outgoingEnergy = energy;
+    }
     private long _mixedFrames;
     private bool _readOverlapped;
     private long _measurementSequence;
@@ -355,12 +373,7 @@ public sealed class TransitionSampleProvider : ISampleProvider, IDisposable
                 if (beforeFade > 0)
                 {
                     var read = _current.Provider.Read(buffer, offset + written, beforeFade);
-                    for (var i = 0; i < read; i++)
-                    {
-                        var index = offset + written + i;
-                        buffer[index] = (float)(buffer[index] * _current.Gain);
-                        _outgoingEnergy += (double)buffer[index] * buffer[index];
-                    }
+                    ApplySourceGain(buffer.AsSpan(offset + written, read), _current.Gain);
                     _current.SamplesRead += read;
                     written += read;
                     if (read > 0) continue;
@@ -373,12 +386,7 @@ public sealed class TransitionSampleProvider : ISampleProvider, IDisposable
                 }
 
                 var tail = _current.EndSamples < _current.TotalSamples ? 0 : _current.Provider.Read(buffer, offset + written, count - written);
-                for (var i = 0; i < tail; i++)
-                {
-                    var index = offset + written + i;
-                    buffer[index] = (float)(buffer[index] * _current.Gain);
-                    _outgoingEnergy += (double)buffer[index] * buffer[index];
-                }
+                ApplySourceGain(buffer.AsSpan(offset + written, tail), _current.Gain);
                 _current.SamplesRead += tail;
                 written += tail;
                 if (tail == 0) RaiseCompleted();

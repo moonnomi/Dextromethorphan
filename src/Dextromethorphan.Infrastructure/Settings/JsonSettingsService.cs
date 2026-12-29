@@ -38,6 +38,7 @@ public sealed class JsonSettingsService(AppPaths paths) : ISettingsService
             if (File.Exists(paths.SettingsFile))
                 Current = await ReadAsync(paths.SettingsFile, cancellationToken);
             Normalize(Current);
+            await RestoreProgressAsync(Current.PlaybackSession, cancellationToken);
         }
         catch (JsonException)
         {
@@ -63,6 +64,80 @@ public sealed class JsonSettingsService(AppPaths paths) : ISettingsService
         }
         finally { _gate.Release(); }
         Changed?.Invoke(this, Current);
+    }
+
+    private string ProgressFile => paths.SettingsFile + ".playback";
+    private sealed record Checkpoint(Guid SnapshotId, PlaybackProgress Progress);
+
+    // The full settings document remains self-contained for exports and shutdown.
+    // Between full saves the only shuffle edit allowed here is consuming a prefix.
+    public async Task<bool> TrySavePlaybackProgressAsync(PlaybackProgress progress, CancellationToken cancellationToken = default)
+    {
+        await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            var session = Current.PlaybackSession;
+            if (session.SnapshotId == Guid.Empty || session.OrderId == Guid.Empty ||
+                progress.OrderId != session.OrderId || !CanApplyProgress(session, progress)) return false;
+
+            var checkpoint = new Checkpoint(session.SnapshotId, progress);
+            await WriteSettingsFileAsync(ProgressFile, checkpoint, cancellationToken).ConfigureAwait(false);
+            ApplyProgress(session, progress);
+        }
+        finally { _gate.Release(); }
+        Changed?.Invoke(this, Current);
+        return true;
+    }
+
+    private async Task RestoreProgressAsync(PlaybackSessionSettings session, CancellationToken token)
+    {
+        if (session.SnapshotId == Guid.Empty) return;
+        try
+        {
+            if (!File.Exists(ProgressFile)) return;
+            await using var stream = File.OpenRead(ProgressFile);
+            if (stream.Length > 1024 * 1024) return;
+            var saved = await JsonSerializer.DeserializeAsync<Checkpoint>(stream, _json, token);
+            if (saved?.SnapshotId == session.SnapshotId && saved.Progress is { } progress &&
+                CanApplyProgress(session, progress))
+                ApplyProgress(session, progress);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+        {
+            // An unreadable checkpoint never prevents recovery of the last full queue.
+        }
+    }
+
+    private static bool CanApplyProgress(PlaybackSessionSettings session, PlaybackProgress progress)
+    {
+        if ((uint)progress.CurrentIndex >= (uint)session.QueuePaths.Count ||
+            progress.Shuffle != session.Shuffle || !double.IsFinite(progress.PositionSeconds) ||
+            progress.PositionSeconds < 0 || progress.PositionSeconds > TimeSpan.MaxValue.TotalSeconds ||
+            !Enum.IsDefined(progress.RepeatMode) || progress.QueueHistoryPaths is not { Count: <= 100 } ||
+            !SupportedViews.Contains(progress.LastView, StringComparer.OrdinalIgnoreCase)) return false;
+
+        if (!progress.Shuffle) return true;
+        var indices = session.ShuffleUpcomingIndices;
+        return indices is not null && session.ShuffleUpcomingPaths?.Count == indices.Count &&
+            (uint)progress.UpcomingCount <= (uint)indices.Count &&
+            (progress.UpcomingCount == indices.Count ? session.CurrentIndex == progress.CurrentIndex :
+                indices[indices.Count - progress.UpcomingCount - 1] == progress.CurrentIndex);
+    }
+
+    private static void ApplyProgress(PlaybackSessionSettings session, PlaybackProgress progress)
+    {
+        if (progress.Shuffle)
+        {
+            var consumed = session.ShuffleUpcomingIndices!.Count - progress.UpcomingCount;
+            session.ShuffleUpcomingIndices.RemoveRange(0, consumed);
+            session.ShuffleUpcomingPaths!.RemoveRange(0, consumed);
+        }
+        session.CurrentIndex = progress.CurrentIndex;
+        session.PositionSeconds = progress.PositionSeconds;
+        session.WasPlaying = progress.WasPlaying;
+        session.RepeatMode = progress.RepeatMode;
+        session.QueueHistoryPaths = NormalizePaths(progress.QueueHistoryPaths, distinct: false);
+        session.LastView = progress.LastView;
     }
 
     public async Task UpdateTuningAsync(TuningUpdate update, CancellationToken cancellationToken = default)
@@ -169,10 +244,28 @@ public sealed class JsonSettingsService(AppPaths paths) : ISettingsService
     private async Task SaveCoreAsync(CancellationToken cancellationToken, AppSettings? candidate = null)
     {
         paths.EnsureCreated();
+        var session = (candidate ?? Current).PlaybackSession;
+        // Give each complete save a new identity, even if a previous checkpoint
+        // survives a crash between replacing the settings file and cleanup.
+        session.SnapshotId = session.OrderId != Guid.Empty && session.QueuePaths.Count >= 256
+            ? Guid.NewGuid() : Guid.Empty;
+        try { await ReplaceSettingsFileAsync(candidate ?? Current, cancellationToken); }
+        catch
+        {
+            // A canceled full save must not authorize checkpoints against an unwritten order.
+            session.SnapshotId = Guid.Empty;
+            throw;
+        }
+        try { File.Delete(ProgressFile); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+    }
+
+    private async Task ReplaceSettingsFileAsync(AppSettings settings, CancellationToken cancellationToken)
+    {
         var temporary = paths.SettingsFile + ".tmp";
         await using (var stream = new FileStream(temporary, FileMode.Create, FileAccess.Write, FileShare.None, 16 * 1024, true))
         {
-            await JsonSerializer.SerializeAsync(stream, candidate ?? Current, _json, cancellationToken);
+            await JsonSerializer.SerializeAsync(stream, settings, _json, cancellationToken);
             await stream.FlushAsync(cancellationToken);
             stream.Flush(flushToDisk: true);
         }
@@ -186,9 +279,9 @@ public sealed class JsonSettingsService(AppPaths paths) : ISettingsService
             File.Move(temporary, paths.SettingsFile);
     }
 
-    private async Task WriteSettingsFileAsync(
+    private async Task WriteSettingsFileAsync<T>(
         string destination,
-        AppSettings settings,
+        T settings,
         CancellationToken cancellationToken)
     {
         var temporary = destination + ".tmp";

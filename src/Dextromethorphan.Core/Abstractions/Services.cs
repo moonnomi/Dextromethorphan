@@ -30,6 +30,8 @@ public interface ISettingsService
     Task InitializeAsync(CancellationToken cancellationToken = default);
     Task SaveAsync(CancellationToken cancellationToken = default);
     Task UpdateAsync(Action<AppSettings> update, CancellationToken cancellationToken = default);
+    Task<bool> TrySavePlaybackProgressAsync(PlaybackProgress progress, CancellationToken cancellationToken = default) =>
+        Task.FromResult(false);
     Task UpdateTuningAsync(TuningUpdate update, CancellationToken cancellationToken = default) =>
         UpdateAsync(update.Apply, cancellationToken);
     Task ExportAsync(string path, CancellationToken cancellationToken = default);
@@ -149,6 +151,7 @@ public interface IArtworkCache
     Task<ArtworkCacheStats> GetStatsAsync(CancellationToken cancellationToken = default);
     Task ClearAsync(CancellationToken cancellationToken = default);
     Task PruneAsync(CancellationToken cancellationToken = default);
+    Task PruneIfNeededAsync(CancellationToken cancellationToken = default) => PruneAsync(cancellationToken);
 }
 
 public sealed record ArtworkCacheStats(
@@ -281,7 +284,11 @@ public interface IPlaybackQueue
     Track? Advance(bool manual = false);
     Track? Previous();
     void RestoreShuffleUpcoming(IEnumerable<string> paths);
+    // Stable while only the cursor moves or the head of the shuffle deck is consumed.
+    // Empty opts out of incremental session saves.
+    Guid SessionOrderId => Guid.Empty;
     IReadOnlyList<int> ShuffleUpcomingIndices { get; }
+    List<int> CaptureShuffleIndices() => ShuffleUpcomingIndices.ToList();
     void RestoreShuffleUpcomingIndices(IEnumerable<int> indices);
     bool Undo();
     bool Redo();

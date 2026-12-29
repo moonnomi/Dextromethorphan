@@ -1,4 +1,4 @@
-using System.Buffers.Binary;
+using System.Runtime.InteropServices;
 using NAudio.Wave;
 
 namespace Dextromethorphan.Infrastructure.Audio;
@@ -67,36 +67,26 @@ internal sealed class PcmWaveToSampleProvider : ISampleProvider
 
         var samplesRead = bytesRead / _bytesPerSample;
         samplesRead -= samplesRead % WaveFormat.Channels;
-        for (var sample = 0; sample < samplesRead; sample++)
+        var output = buffer.AsSpan(offset, samplesRead);
+        switch (_encoding)
         {
-            var input = sample * _bytesPerSample;
-            buffer[offset + sample] = ReadSample(
-                _sourceBuffer.AsSpan(input, _bytesPerSample));
+            case SampleEncoding.Pcm8: ConvertBlock<Pcm8>(output); break;
+            case SampleEncoding.Pcm16: ConvertBlock<Pcm16>(output); break;
+            case SampleEncoding.Pcm24: ConvertBlock<Pcm24>(output); break;
+            case SampleEncoding.Pcm32: ConvertBlock<Pcm32>(output); break;
+            case SampleEncoding.Float32:
+                _sourceBuffer.AsSpan(0, samplesRead * sizeof(float)).CopyTo(MemoryMarshal.AsBytes(output));
+                break;
+            case SampleEncoding.Float64: ConvertBlock<Float64>(output); break;
+            default: throw new InvalidOperationException();
         }
         return samplesRead;
     }
 
-    private float ReadSample(ReadOnlySpan<byte> bytes) => _encoding switch
+    private void ConvertBlock<T>(Span<float> output) where T : struct, IPcmSample
     {
-        SampleEncoding.Pcm8 => (bytes[0] - 128) / 128f,
-        SampleEncoding.Pcm16 =>
-            BinaryPrimitives.ReadInt16LittleEndian(bytes) / 32768f,
-        SampleEncoding.Pcm24 => ReadInt24(bytes) / 8_388_608f,
-        SampleEncoding.Pcm32 =>
-            BinaryPrimitives.ReadInt32LittleEndian(bytes) / 2_147_483_648f,
-        SampleEncoding.Float32 => BitConverter.Int32BitsToSingle(
-            BinaryPrimitives.ReadInt32LittleEndian(bytes)),
-        SampleEncoding.Float64 => (float)BitConverter.Int64BitsToDouble(
-            BinaryPrimitives.ReadInt64LittleEndian(bytes)),
-        _ => throw new InvalidOperationException()
-    };
-
-    private static int ReadInt24(ReadOnlySpan<byte> bytes)
-    {
-        var value = bytes[0] | (bytes[1] << 8) | (bytes[2] << 16);
-        return (value & 0x0080_0000) == 0
-            ? value
-            : value | unchecked((int)0xff00_0000);
+        for (int i = 0, index = 0; i < output.Length; i++, index += _bytesPerSample)
+            output[i] = (float)T.Read(_sourceBuffer, index);
     }
 
     private static SampleEncoding ResolveEncoding(

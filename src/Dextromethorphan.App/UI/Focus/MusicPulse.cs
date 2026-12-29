@@ -37,6 +37,8 @@ internal sealed class MusicPulse
 
     internal delegate int SampleSource(Span<float> destination);
     private int _step = 1;
+    private readonly double[] _targets = new double[BandCount];
+    private double _targetBass, _targetVoice, _targetLevel;
 
     internal void Update(SampleSource? source, double seconds)
     {
@@ -49,6 +51,7 @@ internal sealed class MusicPulse
             _phase = _started ? Math.Clamp(_phase - AnalysisInterval, 0, AnalysisInterval) : 0;
             _started = true;
             if (source is null || !ReadWindow(source, _elapsed)) Array.Clear(_held);
+            UpdateTargets();
             _elapsed = 0;
         }
         Respond(seconds);
@@ -130,16 +133,28 @@ internal sealed class MusicPulse
             _held[band] = Math.Pow(Math.Clamp((_decibels[band] - _reference + Range) / Range, 0, 1), 1.7);
     }
 
+    private void UpdateTargets()
+    {
+        for (var band = 0; band < BandCount; band++)
+        {
+            double target = 0;
+            for (var k = -3; k <= 3; k++) target += Cloth[Math.Abs(k)] * _held[Math.Clamp(band + k, 0, BandCount - 1)];
+            _targets[band] = target;
+        }
+        _targetBass = Mean(_held, 0, 14);
+        _targetVoice = Mean(_held, 22, 44);
+        _targetLevel = Mean(_held, 0, BandCount);
+    }
+
     private void Respond(double seconds)
     {
         double attack = 1 - Math.Exp(-seconds / .022), release = 1 - Math.Exp(-seconds / .17);
         for (var band = 0; band < BandCount; band++)
         {
-            double target = 0;
-            for (var k = -3; k <= 3; k++) target += Cloth[Math.Abs(k)] * _held[Math.Clamp(band + k, 0, BandCount - 1)];
+            var target = _targets[band];
             Bands[band] += (target - Bands[band]) * (target > Bands[band] ? attack : release);
         }
-        double bass = Mean(_held, 0, 14), voice = Mean(_held, 22, 44), level = Mean(_held, 0, BandCount);
+        double bass = _targetBass, voice = _targetVoice, level = _targetLevel;
         var rise = bass - _bassAverage;
         _bassAverage += rise * (1 - Math.Exp(-seconds / .35));
         Beat = Math.Max(Beat * Math.Exp(-seconds / .22), Math.Clamp((rise - .06) * 3.2, 0, 1));

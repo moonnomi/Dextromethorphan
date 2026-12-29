@@ -37,6 +37,40 @@ public sealed class WaveformSeekBarTests : IDisposable
     }
 
     [Fact]
+    public void PlayedBarsChangeOnlyAtTheOriginalMidpoints()
+    {
+        foreach (var count in new[] { 8, 71, 160, 319 })
+        for (var i = 0; i < count; i++)
+        {
+            var midpoint = (i + .5) / count;
+            Assert.Equal(i, WaveformSeekBar.PlayedCount(count, Math.BitDecrement(midpoint), 1));
+            Assert.Equal(i + 1, WaveformSeekBar.PlayedCount(count, midpoint, 1));
+        }
+        Assert.Equal(0, WaveformSeekBar.PlayedCount(100, 2, 0));
+        Assert.Equal(100, WaveformSeekBar.PlayedCount(100, 3, 2));
+    }
+
+    [Theory]
+    [InlineData(3, 160, 2)]
+    [InlineData(4139, 17, 1)]
+    [InlineData(9703, 160, 6)]
+    public void PeakBucketsMatchOriginalPerFrameCalculation(int frames, int bars, int channels)
+    {
+        var random = new Random(975);
+        var data = Enumerable.Range(0, frames * channels).Select(_ => random.NextSingle() * 2 - 1).ToArray();
+        data[0] = float.NegativeInfinity;
+        data[1] = float.NaN;
+        data[^1] = 1.5f;
+        var expected = new float[bars];
+        for (int i = 0; i < data.Length; i++)
+        {
+            var index = i / channels * bars / frames;
+            if (float.IsFinite(data[i])) expected[index] = Math.Max(expected[index], Math.Min(1, Math.Abs(data[i])));
+        }
+        Assert.Equal(expected, WaveformPeakService.ComputePeaksFromSamples(data, channels, bars));
+    }
+
+    [Fact]
     public void ComputePeaksHandlesSilenceImpulseAndFullScaleExtremes()
     {
         var silence = new float[800];
@@ -245,6 +279,10 @@ public sealed class WaveformSeekBarTests : IDisposable
                 waveform.BlockCalls = true;
                 vm.WaveformSeekBarEnabled = true;
                 await WaitUntilAsync(dispatcher, () => waveform.CallCount >= 1, ct);
+                audio.RaiseStateChanged(trackA with { Rating = 4, IsLoved = true });
+                await PumpDispatcherAsync(dispatcher);
+                Assert.Equal(1, waveform.CallCount);
+                Assert.False(waveform.FirstCallCanceled);
 
                 audio.RaiseStateChanged(trackB);
                 await WaitUntilAsync(dispatcher, () => waveform.CallCount >= 2 && waveform.FirstCallCanceled, ct);

@@ -136,6 +136,9 @@ public sealed partial class MainViewModel : ObservableObject
     private bool _waveformSeekBarEnabled;
     private float[]? _currentWaveformPeaks;
     private long _waveformRequestVersion;
+    private readonly record struct WaveformSource(string Path, string Media, long Size, DateTimeOffset Modified,
+        TimeSpan Start, TimeSpan? End, int Bars);
+    private WaveformSource? _waveformSource;
     private PlaybackState _playbackState = PlaybackState.Stopped;
     private bool _shellAllowsSpectrum = true;
     private readonly Func<bool>? _spectrumWindowsAnimationsEnabled;
@@ -1423,7 +1426,6 @@ public sealed partial class MainViewModel : ObservableObject
     private void RefreshWaveformSeekBar()
     {
         const int defaultWaveformBars = 160;
-        var version = ++_waveformRequestVersion;
 
         if (_isShuttingDown
             || !WaveformSeekBarEnabled
@@ -1432,11 +1434,19 @@ public sealed partial class MainViewModel : ObservableObject
             || CurrentTrack is not { } track
             || IsDsdTrack(track))
         {
+            _waveformRequestVersion++;
+            _waveformSource = null;
             _tasks.CancelSlot("waveform");
             CurrentWaveformPeaks = null;
             return;
         }
 
+        // Artwork, ratings and other labels can change while the same audio is being decoded.
+        var source = new WaveformSource(track.Path, track.EffectiveMediaPath, track.FileSize,
+            track.FileModifiedAt, track.SegmentStart, track.SegmentEnd, defaultWaveformBars);
+        if (_waveformSource == source) return;
+        var version = ++_waveformRequestVersion;
+        _waveformSource = source;
         CurrentWaveformPeaks = null;
         var requestedPath = track.Path;
         _ = _tasks.RunLatest(
@@ -1460,6 +1470,7 @@ public sealed partial class MainViewModel : ObservableObject
                         return;
                     }
 
+                    if (result is null) _waveformSource = null;
                     CurrentWaveformPeaks = result?.Peaks;
                 });
             },
@@ -1611,7 +1622,9 @@ public sealed partial class MainViewModel : ObservableObject
     public string DiagnosticSource => FormatDiagnosticSource(CurrentDiagnostics);
     public string DiagnosticOutput => FormatDiagnosticOutput(CurrentDiagnostics);
     public string DiagnosticDecoder => FormatDiagnosticDecoder(CurrentDiagnostics);
-    public string DiagnosticBuffer => $"{(_settings.Current.OutputProfiles.FirstOrDefault(x => x.DeviceId == _settings.Current.ActiveOutputDeviceId)?.BufferMilliseconds ?? 100)} ms · event-driven";
+    private int DiagnosticBufferMilliseconds =>
+        _settings.Current.OutputProfiles.FirstOrDefault(x => x.DeviceId == _settings.Current.ActiveOutputDeviceId)?.BufferMilliseconds ?? 100;
+    public string DiagnosticBuffer => $"{DiagnosticBufferMilliseconds} ms · event-driven";
     public string DiagnosticEndpoint => FormatDiagnosticEndpoint(CurrentDiagnostics);
     public string DiagnosticTiming => FormatDiagnosticTiming(CurrentDiagnostics);
     public string DiagnosticReason => FormatDiagnosticReason(CurrentDiagnostics);
@@ -5366,25 +5379,23 @@ public sealed partial class MainViewModel : ObservableObject
                 _playlistTrackLoads.TryRemove(pair.Key, out _);
         }
 
-        var retainedArtworkPaths = new HashSet<string>(
-            StringComparer.OrdinalIgnoreCase);
-        if (CurrentTrack is not null)
-            retainedArtworkPaths.Add(CurrentTrack.Path);
-        foreach (var entry in Queue)
-            retainedArtworkPaths.Add(entry.Track.Path);
+        // The set of resolved covers can be far smaller than the playback queue.
+        var unused = _resolvedArtwork.Keys.ToHashSet(StringComparer.OrdinalIgnoreCase);
+        if (CurrentTrack is not null) unused.Remove(CurrentTrack.Path);
         foreach (var card in ActiveArtworkCards())
         {
-            if (card.RepresentativeTrack is not null)
-                retainedArtworkPaths.Add(card.RepresentativeTrack.Path);
+            if (unused.Count == 0) break;
+            if (card.RepresentativeTrack is { } track) unused.Remove(track.Path);
         }
-        foreach (var key in _resolvedArtwork.Keys)
+        foreach (var entry in Queue)
         {
-            if (!retainedArtworkPaths.Contains(key))
-                _resolvedArtwork.Remove(key);
+            if (unused.Count == 0) break;
+            unused.Remove(entry.Track.Path);
         }
+        foreach (var path in unused) _resolvedArtwork.Remove(path);
 
         _artworkImages.TrimMemoryCache(4L * 1024 * 1024);
-        await _artwork.PruneAsync(_lifetime.Token);
+        await _artwork.PruneIfNeededAsync(_lifetime.Token);
         _applicationLog.Write(
             ApplicationLogLevel.Information,
             "performance",
@@ -6160,50 +6171,61 @@ public sealed partial class MainViewModel : ObservableObject
     {
         // A recovery launch deliberately skips the saved session. Closing it (or closing
         // during library startup) must not replace that session with an empty queue.
-        var session = await _ui.InvokeAsync(() =>
-            IsSafeMode || (!IsLibraryReady && _queue.Items.Count == 0)
-                ? null : CaptureSessionSnapshot(), cancellationToken);
-        if (session is null) return;
-        await _settings.UpdateAsync(settings =>
+        var (progress, session) = await _ui.InvokeAsync(CapturePendingSession, cancellationToken);
+        if (progress is not null)
         {
-            settings.PlaybackSession.QueuePaths = session.QueuePaths;
-            settings.PlaybackSession.CurrentIndex = session.CurrentIndex;
-            settings.PlaybackSession.PositionSeconds = session.PositionSeconds;
-            settings.PlaybackSession.WasPlaying = session.WasPlaying;
-            settings.PlaybackSession.Shuffle = session.Shuffle;
-            settings.PlaybackSession.RepeatMode = session.RepeatMode;
-            settings.PlaybackSession.ShuffleUpcomingPaths = session.ShuffleUpcomingPaths;
-            settings.PlaybackSession.ShuffleUpcomingIndices = session.ShuffleUpcomingIndices;
-            settings.PlaybackSession.QueueHistoryPaths = session.QueueHistoryPaths;
-            settings.PlaybackSession.LastView = session.LastView;
-        }, cancellationToken);
+            if (await _settings.TrySavePlaybackProgressAsync(progress, cancellationToken)) return;
+
+            // The order may have changed during the settings write. Recapture both
+            // the cursor and the full deck together on the dispatcher.
+            session = await _ui.InvokeAsync(() => CanSaveSession() ? CaptureSessionSnapshot() : null, cancellationToken);
+        }
+        if (session is not null)
+            await _settings.UpdateAsync(settings => settings.PlaybackSession = session, cancellationToken);
     }
 
-    private SessionSnapshot CaptureSessionSnapshot()
+    private (PlaybackProgress? Progress, PlaybackSessionSettings? Session) CapturePendingSession()
     {
-        var paths = _queue.Items.Select(x => x.Track.Path).ToList();
-        var index = Math.Max(0, _queue.CurrentIndex);
+        if (!CanSaveSession()) return default;
+        // Small queues, edited orders and shutdown need a full save. Avoid copying
+        // history twice or dispatching a second time in these common cases.
+        var saved = _settings.Current.PlaybackSession;
+        if (!_isShuttingDown && saved.SnapshotId != Guid.Empty && saved.OrderId == _queue.SessionOrderId)
+            return (CaptureProgress(), null);
+        return (null, CaptureSessionSnapshot());
+    }
+
+    private bool CanSaveSession() => !IsSafeMode && (IsLibraryReady || _queue.Items.Count > 0);
+
+    private PlaybackProgress CaptureProgress()
+    {
         var snapshot = _audio.Snapshot;
         var position = _playback.IsAudibleOccurrence(_queue.CurrentEntry, snapshot.Track)
             ? CurrentSessionPositionSeconds(_queue.Current?.Path, snapshot.Track?.Path, snapshot.Position) : 0;
-        var playing = snapshot.State == PlaybackState.Playing;
-        var shuffle = _queue.Shuffle;
-        var repeat = _queue.RepeatMode;
-        var shuffleIndices = shuffle ? _queue.ShuffleUpcomingIndices.ToList() : null;
-        var shuffleUpcoming = shuffleIndices?.Select(i => paths[i]).ToList() ?? []; // path-only legacy readers
-        var historyPaths = QueueHistory.Select(item => item.Track.Path).Take(50).ToList();
-        var view = CurrentView;
-        return new SessionSnapshot(
-            paths,
-            index,
-            position,
-            playing,
-            shuffle,
-            repeat,
-            shuffleUpcoming,
-            shuffleIndices,
-            historyPaths,
-            view);
+        return new PlaybackProgress(_queue.SessionOrderId, Math.Max(0, _queue.CurrentIndex),
+            position, snapshot.State == PlaybackState.Playing, _queue.Shuffle, _queue.UpcomingCount,
+            _queue.RepeatMode, QueueHistory.Select(item => item.Track.Path).Take(50).ToList(), CurrentView);
+    }
+
+    private PlaybackSessionSettings CaptureSessionSnapshot()
+    {
+        var cursor = CaptureProgress();
+        var paths = _queue.Items.Select(x => x.Track.Path).ToList();
+        var indices = cursor.Shuffle ? _queue.CaptureShuffleIndices() : null;
+        return new PlaybackSessionSettings
+        {
+            OrderId = cursor.OrderId,
+            QueuePaths = paths,
+            CurrentIndex = cursor.CurrentIndex,
+            PositionSeconds = cursor.PositionSeconds,
+            WasPlaying = cursor.WasPlaying,
+            Shuffle = cursor.Shuffle,
+            RepeatMode = cursor.RepeatMode,
+            ShuffleUpcomingIndices = indices,
+            ShuffleUpcomingPaths = indices?.Select(i => paths[i]).ToList() ?? [],
+            QueueHistoryPaths = cursor.QueueHistoryPaths,
+            LastView = cursor.LastView
+        };
     }
 
     internal static double CurrentSessionPositionSeconds(
@@ -6647,23 +6669,12 @@ public sealed partial class MainViewModel : ObservableObject
         public string GetDiagnosticSource(AudioDiagnostics? diagnostics) => FormatDiagnosticSource(diagnostics);
         public string GetDiagnosticOutput(AudioDiagnostics? diagnostics) => FormatDiagnosticOutput(diagnostics);
         public string GetDiagnosticDecoder(AudioDiagnostics? diagnostics) => FormatDiagnosticDecoder(diagnostics);
-        public string GetDiagnosticBuffer() => owner.DiagnosticBuffer;
+        public int DiagnosticBufferMilliseconds => owner.DiagnosticBufferMilliseconds;
         public string GetDiagnosticEndpoint(AudioDiagnostics? diagnostics) => FormatDiagnosticEndpoint(diagnostics);
         public string GetDiagnosticTiming(AudioDiagnostics? diagnostics) => FormatDiagnosticTiming(diagnostics);
         public string GetDiagnosticReason(AudioDiagnostics? diagnostics) => FormatDiagnosticReason(diagnostics);
     }
 
-    private sealed record SessionSnapshot(
-        List<string> QueuePaths,
-        int CurrentIndex,
-        double PositionSeconds,
-        bool WasPlaying,
-        bool Shuffle,
-        RepeatMode RepeatMode,
-        List<string> ShuffleUpcomingPaths,
-        List<int>? ShuffleUpcomingIndices,
-        List<string> QueueHistoryPaths,
-        string LastView);
 
     internal sealed record NavigationEntry(string View, string? CardKind, string? CardKey, bool IsCollectionDetail);
     internal sealed record CardSelection(string Kind, string Key);

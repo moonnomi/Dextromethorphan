@@ -24,9 +24,7 @@ public sealed class WaveformSeekBar : FrameworkElement
             nameof(PositionSeconds),
             typeof(double),
             typeof(WaveformSeekBar),
-            new FrameworkPropertyMetadata(
-                0d,
-                FrameworkPropertyMetadataOptions.AffectsRender));
+            new FrameworkPropertyMetadata(0d, OnPositionChanged));
 
     public static readonly DependencyProperty DurationSecondsProperty =
         DependencyProperty.Register(
@@ -37,11 +35,51 @@ public sealed class WaveformSeekBar : FrameworkElement
                 0d,
                 FrameworkPropertyMetadataOptions.AffectsRender));
 
+    private static readonly DependencyProperty PlayedBrushProperty = DependencyProperty.Register(
+        "PlayedBrush", typeof(Brush), typeof(WaveformSeekBar),
+        new FrameworkPropertyMetadata(Brushes.MediumPurple, FrameworkPropertyMetadataOptions.AffectsRender));
+    private static readonly DependencyProperty UnplayedBrushProperty = DependencyProperty.Register(
+        "UnplayedBrush", typeof(Brush), typeof(WaveformSeekBar),
+        new FrameworkPropertyMetadata(Brushes.Gray, FrameworkPropertyMetadataOptions.AffectsRender));
+
+    private float[]? _source;
+    private Rect[] _bars = [];
+    private Size _size;
+    private int _played;
+
+    private static void OnPositionChanged(DependencyObject owner, DependencyPropertyChangedEventArgs args)
+    {
+        var bar = (WaveformSeekBar)owner;
+        if (bar.IsVisible && bar.Peaks is { Length: > 0 } &&
+            PlayedCount(bar._bars.Length, (double)args.NewValue, bar.DurationSeconds) != bar._played)
+            bar.InvalidateVisual();
+    }
+
+    // Match the original midpoint comparison exactly, including at fractional widths.
+    internal static int PlayedCount(int count, double position, double duration)
+    {
+        var progress = duration > 0 ? Math.Clamp(position / duration, 0d, 1d) : 0;
+        var low = 0;
+        var high = count;
+        while (low < high)
+        {
+            var mid = low + (high - low) / 2;
+            if ((mid + .5) / count <= progress) low = mid + 1;
+            else high = mid;
+        }
+        return low;
+    }
+
     public WaveformSeekBar()
     {
         IsHitTestVisible = false;
         Focusable = false;
         SnapsToDevicePixels = true;
+        SetResourceReference(PlayedBrushProperty, "AccentBrush");
+        SetResourceReference(UnplayedBrushProperty, "TextMutedBrush");
+        IsVisibleChanged += (_, args) => { if (args.NewValue is true) InvalidateVisual(); };
+        Loaded += (_, _) => SystemParameters.StaticPropertyChanged += SystemSettingChanged;
+        Unloaded += (_, _) => SystemParameters.StaticPropertyChanged -= SystemSettingChanged;
     }
 
     public float[]? Peaks
@@ -64,62 +102,50 @@ public sealed class WaveformSeekBar : FrameworkElement
 
     protected override HitTestResult? HitTestCore(PointHitTestParameters hitTestParameters) => null;
 
+    private void SystemSettingChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs args)
+    {
+        if (args.PropertyName == nameof(SystemParameters.HighContrast)) InvalidateVisual();
+    }
+
     protected override void OnRender(DrawingContext drawingContext)
     {
         base.OnRender(drawingContext);
         if (Peaks is not { Length: > 0 } peaks || ActualWidth <= 4 || ActualHeight <= 4)
-            return;
-
-        var width = ActualWidth;
-        var height = ActualHeight;
-        var centerY = height / 2.0;
-        var progress = DurationSeconds > 0
-            ? Math.Clamp(PositionSeconds / DurationSeconds, 0d, 1d)
-            : 0d;
-
-        const double barStep = 4.0;
-        const double barWidth = 2.0;
-        var visibleBars = Math.Max(8, (int)Math.Floor(width / barStep));
-        var pitch = width / visibleBars;
-
-        var playedBrush = TryFindResource("AccentBrush") as Brush ?? Brushes.MediumPurple;
-        var unplayedBrush = TryFindResource("TextMutedBrush") as Brush ?? Brushes.Gray;
-        var highContrast = SystemParameters.HighContrast;
-
-        drawingContext.PushOpacity(highContrast ? 0.6 : 0.24);
-        var unplayedCutoffIndex = -1;
-        for (var i = 0; i < visibleBars; i++)
         {
-            var fraction = (i + 0.5) / visibleBars;
-            if (fraction <= progress)
-            {
-                unplayedCutoffIndex = i;
-                continue;
-            }
-            DrawBar(drawingContext, unplayedBrush, peaks, i, visibleBars, pitch, barWidth, height, centerY);
+            _source = null;
+            _bars = [];
+            return;
         }
+
+        if (!ReferenceEquals(peaks, _source) || RenderSize != _size)
+        {
+            _source = peaks;
+            _size = RenderSize;
+            var count = Math.Max(8, (int)Math.Floor(ActualWidth / 4));
+            if (_bars.Length != count) _bars = new Rect[count];
+            for (var i = 0; i < count; i++)
+                _bars[i] = BarBounds(peaks, i, count, ActualWidth / count, ActualHeight);
+        }
+        _played = PlayedCount(_bars.Length, PositionSeconds, DurationSeconds);
+        var highContrast = SystemParameters.HighContrast;
+        var unplayed = (Brush)GetValue(UnplayedBrushProperty);
+        var played = (Brush)GetValue(PlayedBrushProperty);
+        drawingContext.PushOpacity(highContrast ? .6 : .24);
+        for (var i = _played; i < _bars.Length; i++)
+            drawingContext.DrawRoundedRectangle(unplayed, null, _bars[i], 1, 1);
         drawingContext.Pop();
 
-        if (unplayedCutoffIndex >= 0)
-        {
-            drawingContext.PushOpacity(highContrast ? 1.0 : 0.58);
-            for (var i = 0; i <= unplayedCutoffIndex; i++)
-                DrawBar(drawingContext, playedBrush, peaks, i, visibleBars, pitch, barWidth, height, centerY);
-            drawingContext.Pop();
-        }
+        if (_played == 0) return;
+        drawingContext.PushOpacity(highContrast ? 1 : .58);
+        for (var i = 0; i < _played; i++)
+            drawingContext.DrawRoundedRectangle(played, null, _bars[i], 1, 1);
+        drawingContext.Pop();
     }
 
-    private static void DrawBar(
-        DrawingContext drawingContext,
-        Brush brush,
-        float[] peaks,
-        int barIndex,
-        int visibleBars,
-        double pitch,
-        double barWidth,
-        double height,
-        double centerY)
+    private static Rect BarBounds(float[] peaks, int barIndex, int visibleBars, double pitch, double height)
     {
+        const double barWidth = 2;
+        var centerY = height / 2;
         var startSample = (int)((long)barIndex * peaks.Length / visibleBars);
         var endSample = Math.Max(startSample + 1, (int)((long)(barIndex + 1) * peaks.Length / visibleBars));
         var maxPeak = 0f;
@@ -132,6 +158,6 @@ public sealed class WaveformSeekBar : FrameworkElement
         var barHeight = Math.Clamp(maxPeak * (height - 4), 2.0, height - 2);
         var x = Math.Round(barIndex * pitch + (pitch - barWidth) / 2.0);
         var y = Math.Round(centerY - barHeight / 2.0);
-        drawingContext.DrawRoundedRectangle(brush, null, new Rect(x, y, barWidth, barHeight), 1.0, 1.0);
+        return new Rect(x, y, barWidth, barHeight);
     }
 }

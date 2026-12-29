@@ -27,6 +27,31 @@ public sealed class WasapiAudioEngine : IAudioEngine
     private CancellationTokenSource? _boundaryCancellation;
     private CancellationToken _boundaryToken;
     private string _dynamicStatus = "Dynamic crossfade: off";
+    private sealed record TransitionDescription(
+        string Reason, TransitionMode Mode, double Configured, double Effective,
+        bool Queued, double Overlap, string? Status, string Text);
+
+    private volatile TransitionDescription? _description;
+
+    private string DescribeTransition(string reason, TransitionSampleProvider? transition)
+    {
+        var options = _options;
+        var shape = options.CrossfadeShape;
+        var status = shape.DynamicEnabled || shape.SmartFadeEnabled || shape.SkipTrailingSilence ? _dynamicStatus : null;
+        var effective = transition?.CrossfadeSeconds ?? 0;
+        var overlap = transition?.LastTransitionOverlapSeconds ?? 0;
+        var queued = ActiveNextTrack is not null;
+        var cached = _description;
+        if (cached is not null && cached.Reason == reason && cached.Mode == options.TransitionMode
+            && cached.Configured == options.CrossfadeSeconds && cached.Effective == effective
+            && cached.Queued == queued && cached.Overlap == overlap && cached.Status == status)
+            return cached.Text;
+
+        var text = reason + $" · Transition: {options.TransitionMode}, configured {options.CrossfadeSeconds:0.##}s, effective {effective:0.##}s, next {(queued ? "queued" : "not queued")}, last actual overlap {overlap:0.##}s"
+            + (status is null ? "" : " · " + status);
+        _description = new(reason, options.TransitionMode, options.CrossfadeSeconds, effective, queued, overlap, status, text);
+        return text;
+    }
     private IWavePlayer? _output;
     private readonly Func<IWavePlayer>? _headlessOutput;
     private readonly Func<TimeSpan, CancellationToken, Task> _recoveryDelay;
@@ -131,7 +156,7 @@ public sealed class WasapiAudioEngine : IAudioEngine
             var source = _activeSource;
             return diagnostics with
             {
-                Reason = diagnostics.Reason + $" · Transition: {_options.TransitionMode}, configured {_options.CrossfadeSeconds:0.##}s, effective {transition?.CrossfadeSeconds ?? 0:0.##}s, next {(ActiveNextTrack is null ? "not queued" : "queued")}, last actual overlap {transition?.LastTransitionOverlapSeconds ?? 0:0.##}s" + (_options.CrossfadeShape.DynamicEnabled || _options.CrossfadeShape.SmartFadeEnabled || _options.CrossfadeShape.SkipTrailingSilence ? " · " + _dynamicStatus : ""),
+                Reason = DescribeTransition(diagnostics.Reason, transition),
                 SourceFormat = source?.Format ?? diagnostics.SourceFormat,
                 Decoder = source?.Decoder ?? diagnostics.Decoder,
                 RecoveryAttempts = _recoveryAttempts,

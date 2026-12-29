@@ -98,43 +98,60 @@ internal sealed class AudioVisualizationTapWaveProvider : IWaveProvider
     public int Read(byte[] buffer, int offset, int count)
     {
         var read = _source.Read(buffer, offset, count);
-        if (_canAnalyze && read > 0)
+        if (!_canAnalyze || read <= 0) return read;
+        if (_isFloat)
         {
-            double energy = 0, peak = 0;
-            var bytes = WaveFormat.BitsPerSample / 8;
-            var samples = read / bytes;
-            var channels = Math.Max(1, WaveFormat.Channels);
-            var captured = _enabled ? samples / channels : 0;
-            var i = 0;
-            if (captured > 0)
+            if (WaveFormat.BitsPerSample == 64) MeasureBlock<Float64>(buffer, offset, read);
+            else MeasureBlock<Float32>(buffer, offset, read);
+        }
+        else
+        {
+            switch (WaveFormat.BitsPerSample)
             {
-                // Meter each channel before downmixing so opposite channels never cancel in the probe.
-                var write = Volatile.Read(ref _writeIndex);
-                for (var frame = 0; frame < captured; frame++)
-                {
-                    double mixed = 0;
-                    for (var channel = 0; channel < channels; channel++, i++)
-                        mixed += MeasureSample(buffer, offset + i * bytes, ref energy, ref peak);
-                    _ring[write] = (float)(mixed / channels);
-                    write = (write + 1) & (_ring.Length - 1);
-                }
-                Volatile.Write(ref _writeIndex, write);
-                Volatile.Write(ref _capturedAt, System.Diagnostics.Stopwatch.GetTimestamp());
-                Volatile.Write(ref _capturedFrames, _capturedFrames + captured);
-                Volatile.Write(ref _sampleCount, Math.Min(_ring.Length, Volatile.Read(ref _sampleCount) + captured));
+                case 8: MeasureBlock<Pcm8>(buffer, offset, read); break;
+                case 16: MeasureBlock<Pcm16>(buffer, offset, read); break;
+                case 24: MeasureBlock<Pcm24>(buffer, offset, read); break;
+                case 32: MeasureBlock<Pcm32>(buffer, offset, read); break;
             }
-
-            // All samples when visualization is off, or just a trailing incomplete frame.
-            for (; i < samples; i++)
-                MeasureSample(buffer, offset + i * bytes, ref energy, ref peak);
-            _outputFrames += read / WaveFormat.BlockAlign;
-            PublishMeasurement(
-                _outputFrames,
-                Math.Sqrt(energy / Math.Max(1, samples)),
-                peak,
-                _nonFiniteSamples);
         }
         return read;
+    }
+
+    private void MeasureBlock<T>(byte[] buffer, int offset, int read) where T : struct, IPcmSample
+    {
+        double energy = 0, peak = 0;
+        var bytes = WaveFormat.BitsPerSample / 8;
+        var samples = read / bytes;
+        var channels = Math.Max(1, WaveFormat.Channels);
+        var captured = _enabled ? samples / channels : 0;
+        var i = 0;
+        if (captured > 0)
+        {
+            // Meter each channel before downmixing so opposite channels never cancel in the probe.
+            var write = Volatile.Read(ref _writeIndex);
+            for (var frame = 0; frame < captured; frame++)
+            {
+                double mixed = 0;
+                for (var channel = 0; channel < channels; channel++, i++)
+                    mixed += MeasureSample<T>(buffer, offset + i * bytes, ref energy, ref peak);
+                _ring[write] = (float)(mixed / channels);
+                write = (write + 1) & (_ring.Length - 1);
+            }
+            Volatile.Write(ref _writeIndex, write);
+            Volatile.Write(ref _capturedAt, System.Diagnostics.Stopwatch.GetTimestamp());
+            Volatile.Write(ref _capturedFrames, _capturedFrames + captured);
+            Volatile.Write(ref _sampleCount, Math.Min(_ring.Length, Volatile.Read(ref _sampleCount) + captured));
+        }
+
+        // All samples when visualization is off, or just a trailing incomplete frame.
+        for (; i < samples; i++)
+            MeasureSample<T>(buffer, offset + i * bytes, ref energy, ref peak);
+        _outputFrames += read / WaveFormat.BlockAlign;
+        PublishMeasurement(
+            _outputFrames,
+            Math.Sqrt(energy / Math.Max(1, samples)),
+            peak,
+            _nonFiniteSamples);
     }
 
     private void PublishMeasurement(long frames, double rms, double peak, long nonFiniteSamples)
@@ -265,9 +282,10 @@ internal sealed class AudioVisualizationTapWaveProvider : IWaveProvider
         }
     }
 
-    private double MeasureSample(byte[] buffer, int offset, ref double energy, ref double peak)
+    private double MeasureSample<T>(byte[] buffer, int offset, ref double energy, ref double peak)
+        where T : struct, IPcmSample
     {
-        var sample = ReadSample(buffer, offset);
+        var sample = T.Read(buffer, offset);
         if (!double.IsFinite(sample)) _nonFiniteSamples++;
         else
         {
@@ -275,30 +293,6 @@ internal sealed class AudioVisualizationTapWaveProvider : IWaveProvider
             peak = Math.Max(peak, Math.Abs(sample));
         }
         return sample;
-    }
-
-    private double ReadSample(byte[] buffer, int offset)
-    {
-        if (_isFloat)
-            return WaveFormat.BitsPerSample == 64
-                ? BitConverter.ToDouble(buffer, offset)
-                : BitConverter.ToSingle(buffer, offset);
-        return WaveFormat.BitsPerSample switch
-        {
-            8 => (buffer[offset] - 128) / 128d,
-            16 => BitConverter.ToInt16(buffer, offset) / 32768d,
-            24 => ReadInt24(buffer, offset) / 8388608d,
-            32 => BitConverter.ToInt32(buffer, offset) / 2147483648d,
-            _ => 0
-        };
-    }
-
-    private static int ReadInt24(byte[] buffer, int offset)
-    {
-        var value = buffer[offset]
-                    | buffer[offset + 1] << 8
-                    | buffer[offset + 2] << 16;
-        return (value & 0x800000) == 0 ? value : value | unchecked((int)0xFF000000);
     }
 
     private void CopyLatestSamples()

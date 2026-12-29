@@ -26,6 +26,7 @@ internal sealed class LivingLyrics : FrameworkElement
     private ContainerVisual? _leaving;
     private double _leavingFor, _arrivingFor;
     private Row[] _rows = [];
+    private int _first, _end;
     private bool _synced;
     private double _fontSize = 44, _laidOutWidth, _laidOutHeight, _total;
     private int _anchor = -1;
@@ -52,7 +53,7 @@ internal sealed class LivingLyrics : FrameworkElement
             if (Math.Abs(c.R - _tintColor.R) + Math.Abs(c.G - _tintColor.G) + Math.Abs(c.B - _tintColor.B) < 12) return;
             _tintColor = c;
             _tint = Freeze(new SolidColorBrush(c));
-            foreach (var row in _rows) row.DropGlow();
+            for (var i = _first; i < _end; i++) _rows[i].DropGlow();
         }
     }
 
@@ -80,6 +81,7 @@ internal sealed class LivingLyrics : FrameworkElement
             rows.Add(new Row(null, 0, lines[0].Line.Start.TotalSeconds));
         rows.AddRange(lines.Select(line => new Row(line, line.Line.Start.TotalSeconds, line.Line.End?.TotalSeconds ?? double.PositiveInfinity)));
         _rows = [.. rows];
+        _first = _end = 0;
     }
 
     protected override void OnMouseWheel(MouseWheelEventArgs e)
@@ -109,7 +111,7 @@ internal sealed class LivingLyrics : FrameworkElement
 
     private Row? RowAt(Point point)
     {
-        foreach (var row in _rows)
+        foreach (var row in _rows.AsSpan(_first, _end - _first))
             if (row.IsBuilt && !row.IsBreak && Math.Abs(point.Y - row.Y.Value - row.Height / 2) <= row.Height * row.Scale.Value / 2 + _fontSize * .10
                 && point.X <= row.Width * row.Scale.Value + _fontSize)
                 return row;
@@ -150,7 +152,29 @@ internal sealed class LivingLyrics : FrameworkElement
         }
         var open = _anchor >= 0 && _rows[_anchor].IsBreak ? _fontSize * 1.2 : 0;
 
-        for (var i = 0; i < _rows.Length; i++)
+        // Use conservative bounds for overlapping secondary lines and breathing gaps.
+        // Keep the exact per-row test below, including its asymmetric gap offsets.
+        var first = 0;
+        var end = _rows.Length;
+        while (first < end)
+        {
+            var mid = (first + end) / 2;
+            if (origin - _browse + _rows[mid].BottomThrough + open / 2 < -height * .35 - 1) first = mid + 1;
+            else end = mid;
+        }
+        end = first;
+        while (end < _rows.Length && origin - _browse + _rows[end].TopFrom - open / 2 < height * 1.35 + 1) end++;
+
+        for (var i = _first; i < _end; i++)
+        {
+            if (i >= first && i < end) continue;
+            var leaving = _rows[i];
+            leaving.Y.Velocity = 0;
+            if (leaving.IsBuilt) leaving.Release(_stage);
+        }
+        _first = first;
+        _end = end;
+        for (var i = first; i < end; i++)
         {
             var row = _rows[i];
             var active = _synced && i >= _anchor && _anchor >= 0 && row.Start == _rows[_anchor].Start && position >= row.Start && position < row.End;
@@ -232,6 +256,11 @@ internal sealed class LivingLyrics : FrameworkElement
             row.Top = top;
             top += row.Height + (row.IsBreak ? 0 : _fontSize * (_synced ? .46 : .42));
         }
+        double bottom = 0, nextTop = double.PositiveInfinity;
+        foreach (var row in _rows)
+            row.BottomThrough = bottom = Math.Max(bottom, row.Top + row.Height);
+        for (var i = _rows.Length - 1; i >= 0; i--)
+            _rows[i].TopFrom = nextTop = Math.Min(nextTop, _rows[i].Top);
         _total = top;
     }
 
@@ -301,7 +330,7 @@ internal sealed class LivingLyrics : FrameworkElement
         internal bool IsQuiet => IsBreak && !(End - Start >= BreakSeconds && double.IsFinite(End));
         internal bool IsBuilt => _root is not null;
         internal int Group;
-        internal double Top, Height, Width, Near;
+        internal double Top, Height, Width, Near, BottomThrough, TopFrom;
         internal Spring Y, Scale, Focus;
 
         internal double RestScale(bool synced) => synced ? LivingLyrics.RestScale : 1;
@@ -442,6 +471,8 @@ internal sealed class LivingLyrics : FrameworkElement
             {
                 _root?.Children.Remove(word.Host);
                 word.Host = word.GlowHost = word.Base = word.Bright = word.Wiped = null;
+                word.Move = null;
+                word.Grow = null;
                 word.Wipe = null;
             }
             _apart = false;

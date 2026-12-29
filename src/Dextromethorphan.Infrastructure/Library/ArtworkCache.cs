@@ -11,6 +11,8 @@ public sealed class ArtworkCache(AppPaths paths, ISettingsService settings) : IA
         [".jpg", ".png", ".gif", ".bmp", ".tiff", ".webp", ".art"];
     private readonly SemaphoreSlim _gate = new(1, 1);
     private DateTimeOffset _nextPrune = DateTimeOffset.MinValue;
+    private long _lastCheck;
+    private (DateTime Root, DateTime Thumbnails, long Limit) _checkedCache;
 
     public bool IsManagedPath(string? path)
     {
@@ -60,6 +62,7 @@ public sealed class ArtworkCache(AppPaths paths, ISettingsService settings) : IA
                     stream.Flush(flushToDisk: true);
                 }
                 File.Move(temporary, target, true);
+                _lastCheck = 0;
             }
             File.SetLastWriteTimeUtc(target, DateTime.UtcNow);
         }
@@ -99,30 +102,71 @@ public sealed class ArtworkCache(AppPaths paths, ISettingsService settings) : IA
         }, cancellationToken);
     }
 
-    public async Task PruneAsync(CancellationToken cancellationToken = default)
+    public Task PruneAsync(CancellationToken cancellationToken = default) =>
+        PruneAsync(force: true, cancellationToken);
+
+    public Task PruneIfNeededAsync(CancellationToken cancellationToken = default) =>
+        PruneAsync(force: false, cancellationToken);
+
+    private async Task PruneAsync(bool force, CancellationToken cancellationToken)
     {
-        paths.EnsureCreated();
-        await _gate.WaitAsync(cancellationToken);
+        await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            DeleteExpiredTemporaryFiles(cancellationToken);
-            var files = new DirectoryInfo(paths.ArtworkCache)
-                .EnumerateFiles("*", SearchOption.AllDirectories)
-                .Where(x => !x.Extension.Equals(".tmp", StringComparison.OrdinalIgnoreCase))
-                .OrderByDescending(x => x.LastWriteTimeUtc)
-                .ThenBy(x => x.FullName, StringComparer.OrdinalIgnoreCase)
-                .ToArray();
-            var limit = settings.Current.ArtworkCacheMegabytes * 1024L * 1024L;
-            long retained = 0;
-            foreach (var file in files)
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                retained += file.Length;
-                if (retained <= limit) continue;
-                try { file.Delete(); } catch (IOException) { } catch (UnauthorizedAccessException) { }
-            }
+            // WaitAsync can complete synchronously on the WPF dispatcher.
+            await Task.Run(() => PruneFiles(force, cancellationToken), cancellationToken).ConfigureAwait(false);
         }
         finally { _gate.Release(); }
+    }
+
+    private void PruneFiles(bool force, CancellationToken cancellationToken)
+    {
+        var limit = settings.Current.ArtworkCacheMegabytes * 1024L * 1024L;
+        var stamp = (Directory.GetLastWriteTimeUtc(paths.ArtworkCache),
+            Directory.GetLastWriteTimeUtc(Path.Combine(paths.ArtworkCache, "thumbnails")), limit);
+        // Reconcile periodically even when a nested directory changed without
+        // touching its parent. Explicit prune requests always run immediately.
+        if (!force && _lastCheck != 0 && stamp == _checkedCache &&
+            Environment.TickCount64 - _lastCheck < 600_000) return;
+
+        paths.EnsureCreated();
+        _lastCheck = 0;
+        var files = new List<FileInfo>();
+        long total = 0;
+        var expired = DateTime.UtcNow.AddHours(-1);
+        foreach (var file in new DirectoryInfo(paths.ArtworkCache).EnumerateFiles("*", SearchOption.AllDirectories))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (file.Extension.Equals(".tmp", StringComparison.OrdinalIgnoreCase))
+            {
+                if (file.LastWriteTimeUtc < expired)
+                    try { file.Delete(); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+                continue;
+            }
+            total += file.Length;
+            files.Add(file);
+        }
+
+        if (total <= limit)
+        {
+            _checkedCache = stamp;
+            _lastCheck = Environment.TickCount64;
+            return;
+        }
+
+        files.Sort(static (a, b) =>
+        {
+            var order = b.LastWriteTimeUtc.CompareTo(a.LastWriteTimeUtc);
+            return order != 0 ? order : StringComparer.OrdinalIgnoreCase.Compare(a.FullName, b.FullName);
+        });
+        long retained = 0;
+        foreach (var file in files)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            retained += file.Length;
+            if (retained <= limit) continue;
+            try { file.Delete(); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+        }
     }
 
     public async Task<ArtworkCacheStats> GetStatsAsync(CancellationToken cancellationToken = default)
@@ -167,19 +211,10 @@ public sealed class ArtworkCache(AppPaths paths, ISettingsService settings) : IA
                 catch (IOException) { }
                 catch (UnauthorizedAccessException) { }
             }
+            _lastCheck = 0;
             _nextPrune = DateTimeOffset.MinValue;
         }
         finally { _gate.Release(); }
-    }
-
-    private void DeleteExpiredTemporaryFiles(CancellationToken cancellationToken)
-    {
-        foreach (var temporary in new DirectoryInfo(paths.ArtworkCache).EnumerateFiles("*.tmp", SearchOption.AllDirectories))
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            if (temporary.LastWriteTimeUtc >= DateTime.UtcNow.AddHours(-1)) continue;
-            try { temporary.Delete(); } catch (IOException) { } catch (UnauthorizedAccessException) { }
-        }
     }
 
     private string? FindExistingCachePath(string mediaPath, DateTimeOffset modifiedAt)

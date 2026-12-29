@@ -34,6 +34,11 @@ public sealed class FadeEnvelopeSampleProvider(ISampleProvider source, Func<(Tim
         // track's final fade to their sum would silence the incoming track too.
         if (read == 0 || blockAlreadyCrossfaded?.Invoke() == true) return read;
         var after = clock();
+        // Between fades the entire monotonic block has gain one.
+        if (before.Duration == after.Duration && before.Position <= after.Position &&
+            (!fadeInEnabled || before.Position.TotalSeconds >= fadeIn) &&
+            (!fadeOutEnabled || before.Duration <= TimeSpan.Zero || (before.Duration - after.Position).TotalSeconds >= fadeOut))
+            return read;
         var channels = WaveFormat.Channels;
         var frames = read / channels;
         for (var frame = 0; frame < frames; frame++)

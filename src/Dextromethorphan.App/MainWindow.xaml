@@ -631,7 +631,18 @@
                     <views:PerformanceDiagnosticsView/>
                 </Border>
                 <Border Grid.ColumnSpan="3" Width="390" HorizontalAlignment="Right" VerticalAlignment="Stretch" Margin="0,14,14,14" Padding="20" CornerRadius="14" Background="{DynamicResource SurfaceRaisedBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" Panel.ZIndex="80" Effect="{StaticResource SoftShadow}" Visibility="{Binding DiagnosticsVisible, Converter={StaticResource BoolToVisibility}}">
-                    <views:AudioDiagnosticsView/>
+                    <views:AudioDiagnosticsView>
+                        <!-- The parent owns visibility. A collapsed panel needs no live probe bindings. -->
+                        <views:AudioDiagnosticsView.Style>
+                            <Style TargetType="views:AudioDiagnosticsView">
+                                <Style.Triggers>
+                                    <Trigger Property="IsVisible" Value="False">
+                                        <Setter Property="DataContext" Value="{x:Null}"/>
+                                    </Trigger>
+                                </Style.Triggers>
+                            </Style>
+                        </views:AudioDiagnosticsView.Style>
+                    </views:AudioDiagnosticsView>
                 </Border>
             </Grid>
 

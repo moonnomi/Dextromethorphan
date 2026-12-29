@@ -19,6 +19,7 @@ public sealed class PlaybackQueue : IPlaybackQueue
     private bool _shuffle;
     private RepeatMode _repeatMode;
 
+    public Guid SessionOrderId { get; private set; } = Guid.NewGuid();
     public IReadOnlyList<QueueEntry> Items => _items;
     public IReadOnlyList<QueueEntry> PlaybackOrder
     {
@@ -134,6 +135,13 @@ public sealed class PlaybackQueue : IPlaybackQueue
 
     public IReadOnlyList<int> ShuffleUpcomingIndices =>
         _shuffleDeck.Select(id => _indexById[id]).ToArray();
+
+    public List<int> CaptureShuffleIndices()
+    {
+        var result = new List<int>(_shuffleDeck.Count);
+        foreach (var id in _shuffleDeck) result.Add(_indexById[id]);
+        return result;
+    }
 
     public Track? Current => _currentIndex >= 0 && _currentIndex < _items.Count ? _items[_currentIndex].Track : null;
     public event EventHandler? Changed;
@@ -510,9 +518,11 @@ public sealed class PlaybackQueue : IPlaybackQueue
         }
 
         List<Guid>? updatedIds = null;
+        var pathsChanged = false;
         for (var index = 0; index < _items.Count; index++)
         {
             if (Updated(_items[index]) is not { } replacement) continue;
+            pathsChanged |= _items[index].Track.Path != replacement.Track.Path;
             _items[index] = replacement;
             updatedIds ??= [];
             updatedIds.Add(_items[index].Id);
@@ -532,6 +542,7 @@ public sealed class PlaybackQueue : IPlaybackQueue
         }
         if (updatedIds is not null)
         {
+            if (pathsChanged) SessionOrderId = Guid.NewGuid();
             var currentId = CurrentId();
             OnChanged(QueueChangeKind.TrackUpdated, normalizeShuffle: false, currentId, currentId, updatedIds);
         }
@@ -548,7 +559,11 @@ public sealed class PlaybackQueue : IPlaybackQueue
         {
             // At wrap, the staged occurrence is the *first* of the new cycle.
             // Exclude it, not the last entry of the previous cycle.
-            if (_shuffleDeck.Count == 0) RebuildShuffleDeck(excludedId: next.Id);
+            if (_shuffleDeck.Count == 0)
+            {
+                SessionOrderId = Guid.NewGuid();
+                RebuildShuffleDeck(excludedId: next.Id);
+            }
             else _shuffleDeck.RemoveAt(0);
         }
         _currentIndex = _indexById[next.Id];
@@ -868,6 +883,9 @@ public sealed class PlaybackQueue : IPlaybackQueue
         if (previousCurrentId != currentId || kind is QueueChangeKind.ShuffleChanged or QueueChangeKind.Restore ||
             _shuffleDeck.Count != 0)
             _shuffleWrapFirst = null;
+        if (kind is not (QueueChangeKind.Advance or QueueChangeKind.RepeatChanged or QueueChangeKind.TrackUpdated)
+            && (Shuffle || kind is not (QueueChangeKind.Select or QueueChangeKind.Previous)))
+            SessionOrderId = Guid.NewGuid();
         if (normalizeShuffle) NormalizeShuffleDeck();
         // Removing the current row can promote the last history row back to current.
         // Do not advertise a Previous that can only navigate to itself.

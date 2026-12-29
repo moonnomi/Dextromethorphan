@@ -244,6 +244,9 @@ internal sealed class DiagnosticArtworkCache(IArtworkCache inner, DeveloperDiagn
     public Task ClearAsync(CancellationToken cancellationToken = default) =>
         diagnostics.MeasureAsync("artwork", "cache.clear", () => inner.ClearAsync(cancellationToken));
 
+    public Task PruneIfNeededAsync(CancellationToken cancellationToken = default) =>
+        diagnostics.MeasureAsync("artwork", "cache.prune", () => inner.PruneIfNeededAsync(cancellationToken));
+
     public Task PruneAsync(CancellationToken cancellationToken = default) =>
         diagnostics.MeasureAsync("artwork", "cache.prune", () => inner.PruneAsync(cancellationToken));
 }

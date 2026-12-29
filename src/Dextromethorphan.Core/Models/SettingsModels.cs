@@ -198,8 +198,18 @@ public enum LyricsTextAlignment
     Right
 }
 
+public sealed record PlaybackProgress(
+    Guid OrderId, int CurrentIndex, double PositionSeconds, bool WasPlaying,
+    bool Shuffle, int UpcomingCount, RepeatMode RepeatMode, List<string> QueueHistoryPaths, string LastView);
+
 public sealed class PlaybackSessionSettings
 {
+    // The runtime order identifies a queue instance. The snapshot identifies one
+    // durable copy, so an interrupted save cannot apply an old cursor to a new deck.
+    [System.Text.Json.Serialization.JsonIgnore]
+    public Guid OrderId { get; set; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public Guid SnapshotId { get; set; }
     public List<string> QueuePaths { get; set; } = [];
     public List<string> QueueHistoryPaths { get; set; } = [];
     // Paths support older sessions. Indices identify exact occurrences, including duplicate files.
