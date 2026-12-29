@@ -320,8 +320,8 @@ public sealed class JsonSettingsService(AppPaths paths) : ISettingsService
         settings.CrossfadeShape = (settings.CrossfadeShape ?? new()).Normalize();
         settings.FadeInSeconds = FiniteClamp(settings.FadeInSeconds, 0, 10, 0);
         settings.FadeOutSeconds = FiniteClamp(settings.FadeOutSeconds, 0, 10, 0);
-        settings.PlaybackSpeed = FiniteClamp(settings.PlaybackSpeed, 0.5, 1.5, 1);
-        settings.PitchSemitones = FiniteClamp(settings.PitchSemitones, -12, 12, 0);
+        settings.PlaybackSpeed = TuningRange.Speed(settings.PlaybackSpeed);
+        settings.PitchSemitones = TuningRange.Pitch(settings.PitchSemitones);
         if (settings.StopAfterCurrent && settings.StopAfterQueue)
             settings.StopAfterQueue = false;
         settings.TrackPlaybackOverrides = (settings.TrackPlaybackOverrides
@@ -332,8 +332,8 @@ public sealed class JsonSettingsService(AppPaths paths) : ISettingsService
                 pair.Key.Trim(),
                 new TrackPlaybackOverrideSettings
                 {
-                    Speed = FiniteClamp(pair.Value.Speed, 0.5, 1.5, 1),
-                    PitchSemitones = FiniteClamp(pair.Value.PitchSemitones, -12, 12, 0),
+                    Speed = TuningRange.Speed(pair.Value.Speed),
+                    PitchSemitones = TuningRange.Pitch(pair.Value.PitchSemitones),
                     PreservePitch = pair.Value.PreservePitch
                 }))
             .GroupBy(pair => pair.Key, StringComparer.OrdinalIgnoreCase)
@@ -374,6 +374,7 @@ public sealed class JsonSettingsService(AppPaths paths) : ISettingsService
             settings.DefaultMetadataWriteMode = MetadataWriteMode.DatabaseOnly;
         settings.DiscogsUserToken = NormalizeText(settings.DiscogsUserToken, "", 512);
         settings.MetadataCacheDays = Math.Clamp(settings.MetadataCacheDays, 1, 3650);
+        if (!Enum.IsDefined(settings.FocusVisualizer)) settings.FocusVisualizer = FocusVisualizer.Ribbons;
         if (!Enum.IsDefined(settings.LyricsDisplayMode)) settings.LyricsDisplayMode = LyricsDisplayMode.Automatic;
         if (!Enum.IsDefined(settings.LyricsAlignment)) settings.LyricsAlignment = LyricsTextAlignment.Left;
         settings.LyricsFontSize = FiniteClamp(settings.LyricsFontSize, 14, 52, 24);
@@ -474,6 +475,7 @@ public sealed class JsonSettingsService(AppPaths paths) : ISettingsService
                 target.GlassTint = defaults.GlassTint;
                 target.AnimationsEnabled = defaults.AnimationsEnabled;
                 target.VisualizerEnabled = defaults.VisualizerEnabled;
+                target.FocusVisualizer = defaults.FocusVisualizer;
                 target.WaveformSeekBarEnabled = defaults.WaveformSeekBarEnabled;
                 target.AmbienceEnabled = defaults.AmbienceEnabled;
                 target.PlayerArtworkGlow = defaults.PlayerArtworkGlow;

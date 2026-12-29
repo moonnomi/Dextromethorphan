@@ -19,7 +19,7 @@ public partial class MainWindow
             open.Leave();
             return;
         }
-        CloseVolume(false);
+        ClosePopup(false);
         _focusWindow = new FocusWindow(this, ViewModel);
         _focusWindow.Closed += (_, _) =>
         {

@@ -23,8 +23,9 @@ if ([string]::IsNullOrWhiteSpace($Fxc)) {
 }
 $repo = Split-Path -Parent $PSScriptRoot
 $ui = Join-Path $repo 'src\Dextromethorphan.App\UI'
-# One lens serves the player and the navigation rail; the other paints the full-screen player.
-foreach ($shader in @(@('LiquidGlass', 'ps_2_0'), @('Focus\FocusScene', 'ps_3_0'))) {
+# One lens serves the player and the navigation rail; the others paint the full-screen player.
+foreach ($shader in @(@('LiquidGlass', 'ps_2_0'), @('Focus\FocusRibbons', 'ps_3_0'),
+        @('Focus\FocusHalo', 'ps_3_0'), @('Focus\FocusParticles', 'ps_3_0'), @('Focus\FocusCalm', 'ps_3_0'))) {
     $name, $model = $shader
     $source = Join-Path $ui "$name.hlsl"
     $binary = Join-Path $ui "$name.ps"

@@ -1,6 +1,5 @@
-// The full-screen visualizer: the cover itself, melted and slowly stirred, with ribbons of its
-// own colours that carry the spectrum. Bass sits nearest the cover; treble runs out to the edges.
-// Each ribbon hears the music a moment later than the one before, so a hit travels through them.
+// What every full-screen visualizer shares: the cover itself, melted and slowly stirred, lit by the
+// floating cover. Each style file adds its own lights() on top.
 sampler2D Spectrum : register(s0); // x: band, y: age. 16 bits split over red (high) and green (low)
 sampler2D Wash : register(s1);
 sampler2D OldWash : register(s2);
@@ -10,8 +9,10 @@ float4 Cover : register(c2);   // centre in screen heights from the middle, half
 float4 First : register(c3);
 float4 Second : register(c4);
 float4 Third : register(c5);
+float4 Style : register(c6);   // strength of the style's own lights, distance flown
 
-static const int Ribbons = 6;
+/// q: screen heights from the middle, y down. words: 1 while lyrics fill the right half.
+float3 lights(float2 q, float words);
 
 float heard(float x, float age)
 {
@@ -25,6 +26,16 @@ float heard(float x, float age)
     a = lerp(b, a, w0 + w1);
     return a.r + a.g / 255;
 }
+
+/// The cover's three colours as one ring, 0..1.
+float3 dyed(float hue)
+{
+    hue = frac(hue) * 3;
+    return hue < 1 ? lerp(First.rgb, Second.rgb, hue) : hue < 2 ? lerp(Second.rgb, Third.rgb, hue - 1) : lerp(Third.rgb, First.rgb, hue - 2);
+}
+
+/// How far into the lyrics' half a point lies.
+float beside(float2 q, float words) { return words * smoothstep(-.34, .02, q.x); }
 
 float3 melt(float2 p)
 {
@@ -51,32 +62,11 @@ float4 main(float2 uv : TEXCOORD) : COLOR
     c *= (.66 + .30 * Frame.w) * (1 - .62 * saturate(dot(q, q)));
 
     // The cover lights the room, and breathes with the low end.
-    float2 r = q - Cover.xy;
-    float2 box = abs(r) - Cover.z * .8;
+    float2 box = abs(q - Cover.xy) - Cover.z * .8;
     float away = length(max(box, 0));
     c += First.rgb * (.10 + .30 * Frame.z + .16 * Blend.y) * exp(-away * 5.5);
 
-    float3 light = 0;
-    float anchor = lerp(0, Cover.x * .55, words);
-    float reach = (sqrt((q.x - anchor) * (q.x - anchor) + .012) - .1) / (Frame.x * .5 + abs(anchor)); // rounded where the halves meet
-    for (int i = 0; i < Ribbons; i++)
-    {
-        float k = i / (Ribbons - 1.0);
-        float s = heard(saturate(reach * (.80 + .16 * k) + .03 * i), i * 3.2);
-        float y = lerp(.15, .30, words) + .040 * k
-            + (.045 + .02 * k) * sin(q.x * (1.25 + .45 * k) + t * (.31 + .06 * k) + i * 1.35)
-            + .018 * sin(q.x * (2.9 - .3 * k) - t * .43 + i * 2.2);
-        float d = q.y - y + s * Cover.w * (1 - .09 * i);
-        // Keep the thread equally thin where it climbs.
-        float slope = ddx(d) / max(1e-5, ddx(q.x));
-        d *= rsqrt(1 + min(slope * slope, 60));
-        float thread = .0030 / (abs(d) + .0030);
-        float veil = d > 0 ? exp(-d * (5 + 2.5 * k)) : exp(d * 42);
-        float hue = frac(k * .75 + .10 * sin(q.x * 1.6 + t * .17 + i) + .5);
-        float3 dye = hue < .5 ? lerp(First.rgb, Second.rgb, hue * 2) : lerp(Second.rgb, Third.rgb, hue * 2 - 1);
-        light += dye * (thread * thread * (.45 + .85 * s) + thread * (.12 + .40 * s) + veil * (.05 + .34 * s));
-    }
-    c += light * (.55 + .65 * Frame.w) * lerp(1, .74, words);
+    c += lights(q, words) * (.55 + .65 * Frame.w) * Style.x;
 
     // White words must stay easy to read whatever the cover: hold back the light behind them.
     c *= 1 - words * .42 * smoothstep(-.12, .22, q.x) * smoothstep(.52, .16, q.y);

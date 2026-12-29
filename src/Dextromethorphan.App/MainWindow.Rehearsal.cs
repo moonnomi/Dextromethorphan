@@ -15,7 +15,7 @@ public partial class MainWindow
 {
     internal void RehearseViews()
     {
-        var views = new Queue<Action>([() => FocusWindow.Rehearse(this, ViewModel), RehearseSettings]);
+        var views = new Queue<Action>([RehearsePopup, () => FocusWindow.Rehearse(this, ViewModel), RehearseSettings]);
         var waited = 0d;
         var quiet = new DispatcherTimer(DispatcherPriority.ApplicationIdle, Dispatcher) { Interval = TimeSpan.FromSeconds(.5) };
         quiet.Tick += (_, _) =>
@@ -28,6 +28,16 @@ public partial class MainWindow
             catch (Exception) { } // Opening the view for real reports what is wrong with it.
         };
         quiet.Start();
+    }
+
+    private void RehearsePopup()
+    {
+        if (_page != PlayerPage.None || PlayerPopup.IsVisible) return;
+        foreach (var page in new FrameworkElement[] { TuningPanel, MorePanel })
+        {
+            page.Arrange(new Rect(PlayerPopup.SizeOf(page)));
+            page.Visibility = Visibility.Collapsed;
+        }
     }
 
     private void RehearseSettings()

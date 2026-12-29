@@ -479,12 +479,6 @@ public sealed partial class MainViewModel : ObservableObject
         JumpToPlayingCommand = new RelayCommand(
             _ => JumpToPlayingRequested?.Invoke(this, EventArgs.Empty),
             _ => CurrentQueueEntryId is not null);
-        SetPlaybackSpeedCommand = new AsyncRelayCommand(p => SetPlaybackSpeedAsync(p));
-        SetPitchCommand = new AsyncRelayCommand(p => SetPitchAsync(p));
-        TogglePreservePitchCommand = new AsyncRelayCommand(_ => TogglePreservePitchAsync());
-        ResetPlaybackProcessingCommand = new AsyncRelayCommand(_ => ResetPlaybackProcessingAsync());
-        SaveTrackPlaybackOverrideCommand = new AsyncRelayCommand(_ => SaveTrackPlaybackOverrideAsync(), _ => CurrentTrack is not null);
-        ClearTrackPlaybackOverrideCommand = new AsyncRelayCommand(_ => ClearTrackPlaybackOverrideAsync(), _ => CurrentTrackHasPlaybackOverride);
         SetCurrentRatingCommand = new AsyncRelayCommand(p => SetCurrentRatingAsync(p), _ => CurrentTrack is not null);
         AddBookmarkCommand = new AsyncRelayCommand(p => AddBookmarkAsync(p?.ToString()), _ => CurrentTrack is not null);
         SeekBookmarkCommand = new AsyncRelayCommand(p => SeekBookmarkAsync(p as PlaybackBookmark), p => p is PlaybackBookmark);
@@ -768,17 +762,17 @@ public sealed partial class MainViewModel : ObservableObject
     public double PlaybackSpeed
     {
         get => _playbackSpeed;
-        set { if (Set(ref _playbackSpeed, Math.Clamp(value, 0.5, 1.5))) Raise(nameof(PlaybackProcessingText)); }
+        set { if (Set(ref _playbackSpeed, TuningRange.Speed(value))) RaiseTuning(); }
     }
     public double PitchSemitones
     {
         get => _pitchSemitones;
-        set { if (Set(ref _pitchSemitones, Math.Clamp(value, -12, 12))) Raise(nameof(PlaybackProcessingText)); }
+        set { if (Set(ref _pitchSemitones, TuningRange.Pitch(value))) RaiseTuning(); }
     }
     public bool PreservePitch
     {
         get => _preservePitch;
-        set => Set(ref _preservePitch, value);
+        set { if (Set(ref _preservePitch, value)) RaiseTuning(); }
     }
     public bool IsReplayGainAnalysisBusy
     {
@@ -833,7 +827,7 @@ public sealed partial class MainViewModel : ObservableObject
             EditMetadataCommand.RaiseCanExecuteChanged();
         }
     }
-    public Track? CurrentTrack { get => _currentTrack; private set { if (!string.Equals(_currentTrack?.Path, value?.Path, StringComparison.OrdinalIgnoreCase)) ResetManualLyricSearch(); if (Set(ref _currentTrack, value)) { Raise(nameof(HasCurrentTrack)); Raise(nameof(CurrentTitle)); Raise(nameof(CurrentArtist)); Raise(nameof(CurrentArtworkPath)); Raise(nameof(LoveGlyph)); Raise(nameof(LoveText)); Raise(nameof(CurrentRating)); Raise(nameof(CanEditLyrics)); Raise(nameof(CurrentTrackHasPlaybackOverride)); Raise(nameof(PlaybackProcessingText)); RaiseLyricsState(); UpdateSeekStatusText(); RefreshWaveformSeekBar(); ReloadLyricsCommand.RaiseCanExecuteChanged(); FetchOnlineLyricsCommand.RaiseCanExecuteChanged(); ToggleLyricsEditorCommand.RaiseCanExecuteChanged(); SaveLyricsCommand.RaiseCanExecuteChanged(); SetCurrentRatingCommand.RaiseCanExecuteChanged(); LoveCommand.RaiseCanExecuteChanged(); SaveTrackPlaybackOverrideCommand.RaiseCanExecuteChanged(); ClearTrackPlaybackOverrideCommand.RaiseCanExecuteChanged(); AddBookmarkCommand.RaiseCanExecuteChanged(); } } }
+    public Track? CurrentTrack { get => _currentTrack; private set { if (!string.Equals(_currentTrack?.Path, value?.Path, StringComparison.OrdinalIgnoreCase)) ResetManualLyricSearch(); if (Set(ref _currentTrack, value)) { Raise(nameof(HasCurrentTrack)); Raise(nameof(CurrentTitle)); Raise(nameof(CurrentArtist)); Raise(nameof(CurrentArtworkPath)); Raise(nameof(LoveGlyph)); Raise(nameof(LoveText)); Raise(nameof(CurrentRating)); Raise(nameof(CanEditLyrics)); Raise(nameof(CurrentTrackHasPlaybackOverride)); RaiseTuning(); RaiseLyricsState(); UpdateSeekStatusText(); RefreshWaveformSeekBar(); ReloadLyricsCommand.RaiseCanExecuteChanged(); FetchOnlineLyricsCommand.RaiseCanExecuteChanged(); ToggleLyricsEditorCommand.RaiseCanExecuteChanged(); SaveLyricsCommand.RaiseCanExecuteChanged(); SetCurrentRatingCommand.RaiseCanExecuteChanged(); LoveCommand.RaiseCanExecuteChanged(); AddBookmarkCommand.RaiseCanExecuteChanged(); } } }
     public IReadOnlyList<QueueEntryViewModel> SelectedQueueEntries
     {
         get => _selectedQueueEntries;
@@ -1010,9 +1004,10 @@ public sealed partial class MainViewModel : ObservableObject
             : "Continuous playback";
     public bool CurrentTrackHasPlaybackOverride => CurrentTrack is not null
         && _settings.Current.TrackPlaybackOverrides.ContainsKey(CurrentTrack.Path);
+    public bool IsPlaybackTuned => Math.Abs(PlaybackSpeed - 1) > .0001 || Math.Abs(PitchSemitones) > .0001;
     public string PlaybackProcessingText =>
-        $"{PlaybackSpeed:0.00}× · {PitchSemitones:+0.#;-0.#;0} st" +
-        (CurrentTrackHasPlaybackOverride ? " · track override" : "");
+        $"{PlaybackSpeed:0.00}× · {PitchSemitones:+0.##;-0.##;0} st" +
+        (CurrentTrackHasPlaybackOverride ? " · this song" : "");
     public bool IsCollectionDetailOpen
     {
         get => _isCollectionDetailOpen;
@@ -1276,6 +1271,14 @@ public sealed partial class MainViewModel : ObservableObject
             PersistSettings(x => x.AnimationsEnabled = value, nameof(AnimationsEnabled));
         }
     }
+    /// <summary>What moves behind the cover in the focus view.</summary>
+    public FocusVisualizer FocusVisualizer
+    {
+        get => _focusVisualizer;
+        set { if (Enum.IsDefined(value) && Set(ref _focusVisualizer, value)) PersistSettings(settings => settings.FocusVisualizer = value, nameof(FocusVisualizer)); }
+    }
+    private FocusVisualizer _focusVisualizer;
+
     public bool VisualizerEnabled
     {
         get => _visualizerEnabled;
@@ -1858,12 +1861,6 @@ public sealed partial class MainViewModel : ObservableObject
     public RelayCommand ToggleStopAfterCurrentCommand { get; }
     public RelayCommand ToggleStopAfterQueueCommand { get; }
     public RelayCommand JumpToPlayingCommand { get; }
-    public AsyncRelayCommand SetPlaybackSpeedCommand { get; }
-    public AsyncRelayCommand SetPitchCommand { get; }
-    public AsyncRelayCommand TogglePreservePitchCommand { get; }
-    public AsyncRelayCommand ResetPlaybackProcessingCommand { get; }
-    public AsyncRelayCommand SaveTrackPlaybackOverrideCommand { get; }
-    public AsyncRelayCommand ClearTrackPlaybackOverrideCommand { get; }
     public AsyncRelayCommand SetCurrentRatingCommand { get; }
     public AsyncRelayCommand AddBookmarkCommand { get; }
     public AsyncRelayCommand SeekBookmarkCommand { get; }
@@ -2050,75 +2047,90 @@ public sealed partial class MainViewModel : ObservableObject
         ShowNotice(StopModeText);
     }
 
-    private async Task SetPlaybackSpeedAsync(object? parameter)
+    private void RaiseTuning()
     {
-        if (!TryDouble(parameter, out var value)) return;
-        PlaybackSpeed = value;
-        await SavePlaybackProcessingAsync();
+        Raise(nameof(PlaybackProcessingText));
+        Raise(nameof(IsPlaybackTuned));
     }
 
-    private async Task SetPitchAsync(object? parameter)
+    private sealed record Tuning(double Speed, double Semitones, bool KeepPitch);
+
+    private readonly SemaphoreSlim _turned = new(0, 1);
+    private bool _followingTuning;
+    private (Track? Song, Tuning Value)? _unsavedTuning; // Song is set when only that one keeps it
+    private Tuning _tuningBeforeSong = new(1, 0, true);
+
+    private Tuning SavedTuning => _unsavedTuning is { Song: null } unsaved ? unsaved.Value
+        : new(_settings.Current.PlaybackSpeed, _settings.Current.PitchSemitones, _settings.Current.PreservePitch);
+
+    /// <summary>
+    /// Takes speed and pitch from a hand on the dials. The sound follows the newest position as
+    /// fast as it can; settings are written once the hand rests.
+    /// </summary>
+    public void Tune(double speed, double semitones, bool keepPitch)
     {
-        if (!TryDouble(parameter, out var value)) return;
-        PitchSemitones = value;
-        await SavePlaybackProcessingAsync();
+        PlaybackSpeed = speed;
+        PitchSemitones = semitones;
+        PreservePitch = keepPitch;
+        _unsavedTuning = (CurrentTrackHasPlaybackOverride ? CurrentTrack : null, new(PlaybackSpeed, PitchSemitones, PreservePitch));
+        if (_turned.CurrentCount == 0) _turned.Release();
+        if (!_followingTuning) _ = FollowTuningAsync();
     }
 
-    private async Task TogglePreservePitchAsync()
+    private async Task FollowTuningAsync()
     {
-        PreservePitch = !PreservePitch;
-        await SavePlaybackProcessingAsync();
-        ShowNotice(PreservePitch ? "Pitch preservation enabled" : "Pitch preservation disabled");
+        _followingTuning = true;
+        try
+        {
+            while (await _turned.WaitAsync(400, _lifetime.Token))
+            {
+                await _audio.SetPlaybackOptionsAsync(CurrentPlaybackOptions(CurrentTrack), _lifetime.Token);
+                await Task.Delay(20, _lifetime.Token);
+            }
+            await SaveTuningAsync();
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception exception) { ShowNotice($"Speed and pitch could not be changed: {exception.Message}", ToastSeverity.Error); }
+        finally { _followingTuning = false; }
+        if (_turned.CurrentCount > 0 && !_lifetime.IsCancellationRequested) _ = FollowTuningAsync(); // turned while saving
     }
 
-    private async Task ResetPlaybackProcessingAsync()
+    private async Task SaveTuningAsync()
     {
-        PlaybackSpeed = 1;
-        PitchSemitones = 0;
-        PreservePitch = true;
-        await SavePlaybackProcessingAsync();
-        ShowNotice("Playback speed and pitch reset");
-    }
-
-    private async Task SavePlaybackProcessingAsync()
-    {
+        if (_unsavedTuning is not { } unsaved) return;
         await _settings.UpdateAsync(settings =>
         {
-            settings.PlaybackSpeed = PlaybackSpeed;
-            settings.PitchSemitones = PitchSemitones;
-            settings.PreservePitch = PreservePitch;
+            var (speed, semitones, keepPitch) = unsaved.Value;
+            if (unsaved.Song is { } song) settings.TrackPlaybackOverrides[song.Path] = OverrideOf(unsaved.Value);
+            else (settings.PlaybackSpeed, settings.PitchSemitones, settings.PreservePitch) = (speed, semitones, keepPitch);
         }, _lifetime.Token);
-        await _audio.SetPlaybackOptionsAsync(CurrentPlaybackOptions(CurrentTrack), _lifetime.Token);
-        Raise(nameof(PlaybackProcessingText));
+        if (_unsavedTuning == unsaved) _unsavedTuning = null;
     }
 
-    private async Task SaveTrackPlaybackOverrideAsync()
+    private static TrackPlaybackOverrideSettings OverrideOf(Tuning tuning) =>
+        new() { Speed = tuning.Speed, PitchSemitones = tuning.Semitones, PreservePitch = tuning.KeepPitch };
+
+    /// <summary>
+    /// Keeps the present speed and pitch for this song alone and gives the other songs back what
+    /// they had before it, or lets this song follow the others again.
+    /// </summary>
+    public async Task TuneOnlyThisSongAsync(bool only)
     {
-        if (CurrentTrack is not { } track) return;
-        await _settings.UpdateAsync(settings => settings.TrackPlaybackOverrides[track.Path] = new TrackPlaybackOverrideSettings
+        if (CurrentTrack is not { } track || only == CurrentTrackHasPlaybackOverride) return;
+        await SaveTuningAsync();
+        await _settings.UpdateAsync(settings =>
         {
-            Speed = PlaybackSpeed,
-            PitchSemitones = PitchSemitones,
-            PreservePitch = PreservePitch
+            if (!only)
+            {
+                settings.TrackPlaybackOverrides.Remove(track.Path);
+                return;
+            }
+            settings.TrackPlaybackOverrides[track.Path] = OverrideOf(new(PlaybackSpeed, PitchSemitones, PreservePitch));
+            (settings.PlaybackSpeed, settings.PitchSemitones, settings.PreservePitch) = _tuningBeforeSong;
         }, _lifetime.Token);
-        Raise(nameof(CurrentTrackHasPlaybackOverride));
-        Raise(nameof(PlaybackProcessingText));
-        ClearTrackPlaybackOverrideCommand.RaiseCanExecuteChanged();
-        ShowNotice("Playback settings saved for this track");
-    }
-
-    private async Task ClearTrackPlaybackOverrideAsync()
-    {
-        if (CurrentTrack is not { } track) return;
-        await _settings.UpdateAsync(settings => settings.TrackPlaybackOverrides.Remove(track.Path), _lifetime.Token);
-        PlaybackSpeed = _settings.Current.PlaybackSpeed;
-        PitchSemitones = _settings.Current.PitchSemitones;
-        PreservePitch = _settings.Current.PreservePitch;
+        if (!ReferenceEquals(CurrentTrack, track)) return;
+        ApplyTrackPlaybackSettings(track);
         await _audio.SetPlaybackOptionsAsync(CurrentPlaybackOptions(track), _lifetime.Token);
-        Raise(nameof(CurrentTrackHasPlaybackOverride));
-        Raise(nameof(PlaybackProcessingText));
-        ClearTrackPlaybackOverrideCommand.RaiseCanExecuteChanged();
-        ShowNotice("Track playback override removed");
     }
 
     private async Task SetCurrentRatingAsync(object? parameter)
@@ -2190,10 +2202,6 @@ public sealed partial class MainViewModel : ObservableObject
             Raise(nameof(HasBookmarks));
         }, token);
     }
-
-    private static bool TryDouble(object? parameter, out double value) =>
-        double.TryParse(parameter?.ToString(), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out value)
-        || double.TryParse(parameter?.ToString(), out value);
 
     private async Task ClearSearchHistoryAsync()
     {
@@ -2932,20 +2940,13 @@ public sealed partial class MainViewModel : ObservableObject
 
     private void ApplyTrackPlaybackSettings(Track track)
     {
-        if (_settings.Current.TrackPlaybackOverrides.TryGetValue(track.Path, out var trackOverride))
-        {
-            PlaybackSpeed = trackOverride.Speed;
-            PitchSemitones = trackOverride.PitchSemitones;
-            PreservePitch = trackOverride.PreservePitch;
-        }
-        else
-        {
-            PlaybackSpeed = _settings.Current.PlaybackSpeed;
-            PitchSemitones = _settings.Current.PitchSemitones;
-            PreservePitch = _settings.Current.PreservePitch;
-        }
+        _tuningBeforeSong = SavedTuning;
+        (PlaybackSpeed, PitchSemitones, PreservePitch) =
+            _settings.Current.TrackPlaybackOverrides.TryGetValue(track.Path, out var own)
+                ? new Tuning(own.Speed, own.PitchSemitones, own.PreservePitch)
+                : _tuningBeforeSong;
         Raise(nameof(CurrentTrackHasPlaybackOverride));
-        Raise(nameof(PlaybackProcessingText));
+        RaiseTuning();
     }
 
     public Task RefreshOutputDevicesAsync() =>
@@ -5248,6 +5249,8 @@ public sealed partial class MainViewModel : ObservableObject
 
     private void ApplyLyricsSettings()
     {
+        _focusVisualizer = _settings.Current.FocusVisualizer;
+        Raise(nameof(FocusVisualizer));
         _lyricsDisplayMode = _settings.Current.LyricsDisplayMode;
         _lyricsFontSize = _settings.Current.LyricsFontSize;
         _lyricsAlignment = _settings.Current.LyricsAlignment;

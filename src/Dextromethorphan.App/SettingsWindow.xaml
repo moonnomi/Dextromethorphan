@@ -3,6 +3,7 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:shell="clr-namespace:System.Windows.Shell;assembly=PresentationFramework"
         xmlns:ui="clr-namespace:Dextromethorphan.App.UI"
+        xmlns:tuning="clr-namespace:Dextromethorphan.App.UI.Tuning"
         Title="Dextromethorphan settings" Width="980" Height="720" MinWidth="820" MinHeight="600"
         WindowStartupLocation="CenterOwner" WindowStyle="None" ResizeMode="CanResize"
         PreviewKeyDown="SettingsWindow_PreviewKeyDown"
@@ -232,27 +233,19 @@
                     <Border Style="{StaticResource Card}" Padding="18" Margin="0,12,0,0">
                         <StackPanel>
                             <TextBlock Text="Tempo and pitch" FontWeight="SemiBold"/>
-                            <TextBlock Text="High-quality SoundTouch processing replaces the old linear/FFT path. Changes rebuild the stream at the current media position." TextWrapping="Wrap" Foreground="{DynamicResource TextMutedBrush}" FontSize="10" Margin="0,5,0,14"/>
+                            <TextBlock Text="Turn or scroll a dial, or click its number to type. Hold Shift for fine steps and double-click to reset." TextWrapping="Wrap" Foreground="{DynamicResource TextMutedBrush}" FontSize="10" Margin="0,5,0,14"/>
                             <Grid>
-                                <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="18"/><ColumnDefinition/></Grid.ColumnDefinitions>
+                                <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition/></Grid.ColumnDefinitions>
                                 <StackPanel>
-                                    <Grid>
-                                        <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-                                        <TextBlock Text="Speed" Foreground="{DynamicResource TextMutedBrush}" FontSize="10"/>
-                                        <TextBlock Grid.Column="1" Text="{Binding SettingsWorkspace.PlaybackSpeed, StringFormat={}{0:0.00}×}" Foreground="{DynamicResource AccentBrush}" FontSize="10"/>
-                                    </Grid>
-                                    <Slider Minimum="0.5" Maximum="1.5" SmallChange="0.05" LargeChange="0.1" TickFrequency="0.05" Value="{Binding SettingsWorkspace.PlaybackSpeed}" Margin="0,5,0,0" AutomationProperties.Name="Playback speed" AutomationProperties.ItemStatus="{Binding SettingsWorkspace.PlaybackSpeed, StringFormat={}{0:0.00} times}"/>
+                                    <tuning:TuningDial x:Name="SpeedDial" Kind="Speed" Width="140" Height="140" Value="{Binding SettingsWorkspace.PlaybackSpeed}" Animated="{Binding AnimationsEnabled}" AutomationProperties.Name="Playback speed"/>
+                                    <TextBlock Text="{Binding Description, ElementName=SpeedDial}" FontSize="11" HorizontalAlignment="Center" Margin="0,6,0,0"/>
                                 </StackPanel>
-                                <StackPanel Grid.Column="2">
-                                    <Grid>
-                                        <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-                                        <TextBlock Text="Pitch" Foreground="{DynamicResource TextMutedBrush}" FontSize="10"/>
-                                        <TextBlock Grid.Column="1" Text="{Binding SettingsWorkspace.PitchSemitones, StringFormat={}{0:+0.0;-0.0;0.0} st}" Foreground="{DynamicResource AccentBrush}" FontSize="10"/>
-                                    </Grid>
-                                    <Slider Minimum="-12" Maximum="12" SmallChange="1" LargeChange="3" TickFrequency="1" IsSnapToTickEnabled="True" Value="{Binding SettingsWorkspace.PitchSemitones}" Margin="0,5,0,0" AutomationProperties.Name="Pitch shift" AutomationProperties.ItemStatus="{Binding SettingsWorkspace.PitchSemitones, StringFormat={}{0:+0.0;-0.0;0.0} semitones}"/>
+                                <StackPanel Grid.Column="1">
+                                    <tuning:TuningDial x:Name="PitchDial" Kind="Pitch" Width="140" Height="140" Value="{Binding SettingsWorkspace.PitchSemitones}" Animated="{Binding AnimationsEnabled}" AutomationProperties.Name="Pitch shift"/>
+                                    <TextBlock Text="{Binding Description, ElementName=PitchDial}" FontSize="11" HorizontalAlignment="Center" Margin="0,6,0,0"/>
                                 </StackPanel>
                             </Grid>
-                            <CheckBox Content="Preserve pitch when changing speed" IsChecked="{Binding SettingsWorkspace.PreservePitch}" Margin="0,14,0,0"/>
+                            <CheckBox Content="Keep pitch when speed changes" IsChecked="{Binding SettingsWorkspace.PreservePitch}" Margin="0,14,0,0"/>
                             <TextBlock Text="SoundTouch is used only when speed or pitch differs from normal. Mono and stereo are supported; DoP remains unprocessed." TextWrapping="Wrap" Foreground="{DynamicResource TextMutedBrush}" FontSize="9" Margin="24,4,0,0"/>
                             <Grid Margin="0,16,0,0"><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="18"/><ColumnDefinition/></Grid.ColumnDefinitions><StackPanel><TextBlock Text="Seek step (seconds)" Foreground="{DynamicResource TextMutedBrush}" FontSize="10"/><Slider Minimum="1" Maximum="60" SmallChange="1" LargeChange="5" TickFrequency="1" Value="{Binding SettingsWorkspace.SeekStepSeconds}" AutomationProperties.Name="Configured seek step" AutomationProperties.ItemStatus="{Binding SettingsWorkspace.SeekStepSeconds, StringFormat={}{0:0} seconds}"/></StackPanel><StackPanel Grid.Column="2"><TextBlock Text="Volume step (percent)" Foreground="{DynamicResource TextMutedBrush}" FontSize="10"/><Slider Minimum="1" Maximum="25" SmallChange="1" LargeChange="5" TickFrequency="1" Value="{Binding SettingsWorkspace.VolumeStepPercent}" AutomationProperties.Name="Configured volume step" AutomationProperties.ItemStatus="{Binding SettingsWorkspace.VolumeStepPercent, StringFormat={}{0:0} percent}"/></StackPanel></Grid>
                             <TextBlock Text="{Binding SettingsWorkspace.PlaybackStatus}" Foreground="{DynamicResource TextMutedBrush}" FontSize="10" Margin="0,12,0,0"/>

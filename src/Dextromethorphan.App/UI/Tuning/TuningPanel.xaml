@@ -1,0 +1,42 @@
+<UserControl x:Class="Dextromethorphan.App.UI.Tuning.TuningPanel"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:tuning="clr-namespace:Dextromethorphan.App.UI.Tuning"
+             Width="392" AutomationProperties.Name="Speed and pitch">
+        <StackPanel Margin="18,18,18,14">
+            <Grid>
+                <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition/></Grid.ColumnDefinitions>
+                <StackPanel>
+                    <tuning:TuningDial x:Name="Speed" Kind="Speed" Width="140" Height="140" Value="{Binding PlaybackSpeed, Mode=OneWay}" Animated="{Binding AnimationsEnabled}"
+                                       Turned="Dial_Turned" AutomationProperties.Name="Playback speed"/>
+                    <Grid Margin="0,8,0,0" Width="164">
+                        <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                        <RepeatButton Style="{StaticResource DialStepButton}" Content="&#xE738;" Tag="-1" Click="SpeedStep_Click" ToolTip="A little slower" AutomationProperties.Name="Slower"/>
+                        <TextBlock Grid.Column="1" Text="{Binding Description, ElementName=Speed}" FontSize="11" Foreground="{DynamicResource TextBrush}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        <RepeatButton Grid.Column="2" Style="{StaticResource DialStepButton}" Content="&#xE710;" Tag="1" Click="SpeedStep_Click" ToolTip="A little faster" AutomationProperties.Name="Faster"/>
+                    </Grid>
+                </StackPanel>
+                <StackPanel Grid.Column="1">
+                    <tuning:TuningDial x:Name="Pitch" Kind="Pitch" Width="140" Height="140" Value="{Binding PitchSemitones, Mode=OneWay}" Animated="{Binding AnimationsEnabled}"
+                                       Turned="Dial_Turned" AutomationProperties.Name="Pitch"/>
+                    <Grid Margin="0,8,0,0" Width="164">
+                        <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                        <RepeatButton Style="{StaticResource DialStepButton}" Content="&#xE738;" Tag="-1" Click="PitchStep_Click" ToolTip="One semitone down" AutomationProperties.Name="Lower"/>
+                        <TextBlock Grid.Column="1" Text="{Binding Description, ElementName=Pitch}" FontSize="11" Foreground="{DynamicResource TextBrush}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        <RepeatButton Grid.Column="2" Style="{StaticResource DialStepButton}" Content="&#xE710;" Tag="1" Click="PitchStep_Click" ToolTip="One semitone up" AutomationProperties.Name="Higher"/>
+                    </Grid>
+                </StackPanel>
+            </Grid>
+            <Border Height="1" Background="{DynamicResource BorderBrush}" Margin="2,14,2,12"/>
+            <Grid Margin="4,0,0,0">
+                <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                <StackPanel>
+                    <CheckBox x:Name="KeepPitch" Content="Keep pitch when speed changes" IsChecked="{Binding PreservePitch, Mode=OneWay}" Click="KeepPitch_Click"
+                              FontSize="12" ToolTip="Turn off for the sound of a record or tape running fast or slow"/>
+                    <CheckBox x:Name="OnlyThisSong" Content="Only for this song" IsChecked="{Binding CurrentTrackHasPlaybackOverride, Mode=OneWay}" IsEnabled="{Binding HasCurrentTrack}" Click="OnlyThisSong_Click"
+                              FontSize="12" Margin="0,8,0,0" ToolTip="Remember this speed and pitch for the current song and leave the others as they were"/>
+                </StackPanel>
+                <Button Grid.Column="1" Content="Reset" Click="Reset_Click" IsEnabled="{Binding IsPlaybackTuned}" VerticalAlignment="Center" Padding="14,6" AutomationProperties.Name="Reset speed and pitch"/>
+            </Grid>
+        </StackPanel>
+</UserControl>

@@ -28,7 +28,7 @@ internal partial class FocusWindow : Window
 
     private readonly MainWindow _shell;
     private readonly MainViewModel _model;
-    private readonly FocusBackdrop _backdrop = new();
+    private readonly FocusBackdrop _backdrop;
     private readonly MusicPulse _pulse = new();
     private readonly CoverArt _cover = new();
     private readonly DispatcherTimer _lyricsSettle = new() { Interval = TimeSpan.FromMilliseconds(420) };
@@ -51,7 +51,9 @@ internal partial class FocusWindow : Window
         (_shell, _model) = (shell, model);
         Owner = shell;
         DataContext = model;
-        BackdropHost.Child = _backdrop;
+        BackdropHost.Child = _backdrop = new FocusBackdrop(model.FocusVisualizer);
+        StyleButton.Visibility = _backdrop.IsLive ? Visibility.Visible : Visibility.Collapsed;
+        MarkStyle();
         CoverHost.Children.Add(_cover);
         Lyrics.TextScale = model.LyricsFontSize / 24d;
         Lyrics.LineChosen += line => _model.SeekLyricCommand.Execute(line);
@@ -199,6 +201,7 @@ internal partial class FocusWindow : Window
     {
         if (e.PropertyName == nameof(MainViewModel.CurrentArtworkPath)) _ = ReadCover(blend: _moving);
         else if (e.PropertyName == nameof(MainViewModel.LyricsFontSize)) Lyrics.TextScale = _model.LyricsFontSize / 24d;
+        else if (e.PropertyName == nameof(MainViewModel.FocusVisualizer)) { _backdrop.Visualizer = _model.FocusVisualizer; MarkStyle(); }
         else if (e.PropertyName is nameof(MainViewModel.IsPlaybackPlaying)) _sinceClock = 1;
     }
 
@@ -340,7 +343,7 @@ internal partial class FocusWindow : Window
         BackdropHost.Width = Scene.Width = width;
         BackdropHost.Height = Scene.Height = height;
         var dpi = VisualTreeHelper.GetDpi(this).DpiScaleX;
-        BackdropHost.CacheMode = new BitmapCache(Math.Min(1, 1100 / Math.Max(1, height)) * (_backdrop.IsLive ? .62 : 1)) { SnapsToDevicePixels = false };
+        BackdropHost.CacheMode = new BitmapCache(_backdrop.Resolution(width, height)) { SnapsToDevicePixels = false };
         RenderOptions.SetBitmapScalingMode(BackdropHost, BitmapScalingMode.Linear);
         Lyrics.Width = width * .485;
         Lyrics.Height = height;
@@ -352,6 +355,10 @@ internal partial class FocusWindow : Window
         Controls.Width = Math.Max(300, Math.Min(height * .45, width * .28));
         Canvas.SetLeft(LeaveButton, width - 40 - height * .035);
         Canvas.SetTop(LeaveButton, height * .035);
+        Canvas.SetLeft(StyleButton, width - 88 - height * .035);
+        Canvas.SetTop(StyleButton, height * .035);
+        Canvas.SetRight(Styles, 96 + height * .035);
+        Canvas.SetTop(Styles, height * .035);
     }
 
     private static void PlaceText(TextBlock text, double column, double left, double top, double side)
@@ -364,10 +371,12 @@ internal partial class FocusWindow : Window
     private void StepControls(double seconds, double centre, double top, double text)
     {
         _idle += seconds;
-        var show = !_closing && (_idle < IdleSeconds || _seeking || Controls.IsMouseOver || LeaveButton.IsMouseOver || _tabbing && (Controls.IsKeyboardFocusWithin || LeaveButton.IsKeyboardFocused));
+        var show = !_closing && (_idle < IdleSeconds || _seeking || Controls.IsMouseOver || LeaveButton.IsMouseOver || StyleButton.IsMouseOver || Styles.IsMouseOver
+            || _tabbing && (Controls.IsKeyboardFocusWithin || LeaveButton.IsKeyboardFocused || StyleButton.IsKeyboardFocused || Styles.IsKeyboardFocusWithin));
         _chrome += ((show ? 1 : 0) - _chrome) * (1 - Math.Exp(-seconds / (show ? .08 : .22)));
-        Controls.Opacity = LeaveButton.Opacity = _chrome < .01 ? 0 : _chrome * text;
-        Controls.IsHitTestVisible = LeaveButton.IsHitTestVisible = _chrome > .3;
+        Controls.Opacity = LeaveButton.Opacity = StyleButton.Opacity = Styles.Opacity = _chrome < .01 ? 0 : _chrome * text;
+        Controls.IsHitTestVisible = LeaveButton.IsHitTestVisible = StyleButton.IsHitTestVisible = Styles.IsHitTestVisible = _chrome > .3;
+        if (_chrome < .01) Styles.Visibility = Visibility.Collapsed;
         Canvas.SetLeft(Controls, centre - Controls.Width / 2);
         Canvas.SetTop(Controls, top + 10 * (1 - _chrome));
         var cursor = show || _closing ? null : Cursors.None;
@@ -418,7 +427,14 @@ internal partial class FocusWindow : Window
             return;
         }
         if (key == Key.Enter && Keyboard.FocusedElement is Button) return;
-        e.Handled = _shell.HandleFocusShortcut(key);
+        if (_shell.HandleFocusShortcut(key)) { e.Handled = true; return; }
+        if (key != Key.V || Keyboard.Modifiers != ModifierKeys.None || !_backdrop.IsLive) return;
+        e.Handled = true;
+        if (e.IsRepeat) return;
+        var next = (int)_model.FocusVisualizer + 1;
+        _model.FocusVisualizer = Enum.IsDefined((FocusVisualizer)next) ? (FocusVisualizer)next : default;
+        Styles.Visibility = Visibility.Visible; // says which one this is
+        _idle = 0;
     }
 
     protected override void OnMouseDoubleClick(MouseButtonEventArgs e)
@@ -428,6 +444,20 @@ internal partial class FocusWindow : Window
     }
 
     private void Leave_Click(object sender, RoutedEventArgs e) => Leave();
+
+    private void Styles_Click(object sender, RoutedEventArgs e) =>
+        Styles.Visibility = Styles.IsVisible ? Visibility.Collapsed : Visibility.Visible;
+
+    private void Style_Click(object sender, RoutedEventArgs e)
+    {
+        _idle = 0;
+        _model.FocusVisualizer = (FocusVisualizer)((FrameworkElement)sender).Tag;
+    }
+
+    private void MarkStyle()
+    {
+        foreach (RadioButton choice in StyleChoices.Children) choice.IsChecked = (FocusVisualizer)choice.Tag == _model.FocusVisualizer;
+    }
 
     private void Seek_Down(object sender, MouseButtonEventArgs e)
     {

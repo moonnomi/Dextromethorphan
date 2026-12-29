@@ -292,14 +292,6 @@ public partial class MainWindow : Window
         e.Handled = true;
     }
 
-    private void OpenPlaybackMenu_Click(object sender, RoutedEventArgs e)
-    {
-        if (SeekSlider.ContextMenu is not { } menu) return;
-        menu.PlacementTarget = sender as UIElement ?? SeekSlider;
-        menu.IsOpen = true;
-        e.Handled = true;
-    }
-
     private async void ImportPlaylist_Click(object sender, RoutedEventArgs e)
     {
         var dialog = new OpenFileDialog { Title = "Import playlist", Filter = "Playlists|*.m3u;*.m3u8;*.pls;*.xspf|All files|*.*", CheckFileExists = true };
@@ -469,16 +461,15 @@ public partial class MainWindow : Window
         seekGrid.Children.Add(markers);
         ViewModel.Bookmarks.CollectionChanged += (_, _) => markers.InvalidateVisual();
         var chapterMenu = new ContextMenu();
-        chapterMenu.Opened += (_, _) => BuildPlaybackContextMenu(chapterMenu);
+        chapterMenu.Opened += (_, _) => BuildSeekContextMenu(chapterMenu);
         SeekSlider.ContextMenu = chapterMenu;
-        SeekSlider.ToolTip = "Seek · right-click to open chapters";
+        SeekSlider.ToolTip = "Seek · right-click for chapters and bookmarks";
     }
 
-    private void BuildPlaybackContextMenu(ContextMenu menu)
+    private void BuildSeekContextMenu(ContextMenu menu)
     {
         menu.Items.Clear();
         menu.DataContext = ViewModel;
-        AppendTransportOptions(menu);
         var addBookmark = new MenuItem { Header = $"Add bookmark at {ViewModel.PositionText}" };
         addBookmark.Click += (_, _) =>
         {
@@ -502,14 +493,6 @@ public partial class MainWindow : Window
             bookmarkMenu.Items.Add(item);
         }
         menu.Items.Add(bookmarkMenu);
-        var historyMenu = new MenuItem { Header = "Recently played", IsEnabled = ViewModel.QueueHistory.Count > 0 };
-        foreach (var history in ViewModel.QueueHistory.Take(20))
-        {
-            var item = new MenuItem { Header = $"{history.PlayedAtText}  {history.Track.Title}" };
-            item.Click += async (_, _) => await ViewModel.PlayHistoryTrackAsync(history.Track);
-            historyMenu.Items.Add(item);
-        }
-        menu.Items.Add(historyMenu);
         menu.Items.Add(new Separator());
         var chaptersMenu = new MenuItem { Header = "Chapters" };
         var chapters = ViewModel.CurrentTrack?.Chapters ?? [];
@@ -518,22 +501,6 @@ public partial class MainWindow : Window
         foreach (var chapter in chapters)
             chaptersMenu.Items.Add(new MenuItem { Header = $"{chapter.StartText}  {chapter.Title}", Command = ViewModel.SeekChapterCommand, CommandParameter = chapter });
         menu.Items.Add(chaptersMenu);
-        menu.Items.Add(new Separator());
-        var speed = new MenuItem { Header = $"Speed · {ViewModel.PlaybackSpeed:0.00}×" };
-        foreach (var value in new[] { 0.5, 0.75, 1.0, 1.25, 1.5 })
-            speed.Items.Add(new MenuItem { Header = $"{value:0.00}×", IsCheckable = true, IsChecked = Math.Abs(ViewModel.PlaybackSpeed - value) < 0.001, Command = ViewModel.SetPlaybackSpeedCommand, CommandParameter = value.ToString(System.Globalization.CultureInfo.InvariantCulture) });
-        menu.Items.Add(speed);
-        var pitch = new MenuItem { Header = $"Pitch · {ViewModel.PitchSemitones:+0.#;-0.#;0} st" };
-        foreach (var value in new[] { -2d, 0d, 2d })
-            pitch.Items.Add(new MenuItem { Header = $"{value:+0;-0;0} semitones", IsCheckable = true, IsChecked = Math.Abs(ViewModel.PitchSemitones - value) < 0.001, Command = ViewModel.SetPitchCommand, CommandParameter = value.ToString(System.Globalization.CultureInfo.InvariantCulture) });
-        menu.Items.Add(pitch);
-        menu.Items.Add(new MenuItem { Header = "Preserve pitch while changing speed", IsCheckable = true, IsChecked = ViewModel.PreservePitch, Command = ViewModel.TogglePreservePitchCommand });
-        menu.Items.Add(new MenuItem { Header = "Reset speed and pitch", Command = ViewModel.ResetPlaybackProcessingCommand });
-        menu.Items.Add(new MenuItem { Header = "Save settings for this track", Command = ViewModel.SaveTrackPlaybackOverrideCommand });
-        menu.Items.Add(new MenuItem { Header = "Remove track override", IsEnabled = ViewModel.CurrentTrackHasPlaybackOverride, Command = ViewModel.ClearTrackPlaybackOverrideCommand });
-        menu.Items.Add(new Separator());
-        menu.Items.Add(new MenuItem { Header = "Stop after current track", IsCheckable = true, IsChecked = ViewModel.StopAfterCurrent, Command = ViewModel.ToggleStopAfterCurrentCommand });
-        menu.Items.Add(new MenuItem { Header = "Stop after queue", IsCheckable = true, IsChecked = ViewModel.StopAfterQueue, Command = ViewModel.ToggleStopAfterQueueCommand });
     }
 
     public MainViewModel ViewModel { get; }
@@ -2490,7 +2457,7 @@ public partial class MainWindow : Window
         UpdateVolumeFromPointer(e);
         _isVolumeDragging = false;
         VolumeSlider.ReleaseMouseCapture();
-        RefreshVolumeReveal();
+        RefreshPopup();
         e.Handled = true;
     }
 
@@ -2689,6 +2656,11 @@ public partial class MainWindow : Window
             e.Handled = true;
             return;
         }
+        if (pressedKey == Key.Escape && EscapePopup())
+        {
+            e.Handled = true;
+            return;
+        }
         if (TryHandleMiniPlayerKey(e) || TryHandleBrowserTabKey(e)) return;
         if (pressedKey == Key.F11
             || pressedKey == Key.Escape && _isFullScreen)
@@ -2762,6 +2734,7 @@ public partial class MainWindow : Window
     private void Window_PreviewMouseDown(object sender, MouseButtonEventArgs e)
     {
         _lastInteraction = DateTimeOffset.UtcNow;
+        PressAroundPopup();
         if (TryOpenBrowserLink(e)) return;
         var handled = e.ChangedButton switch
         {

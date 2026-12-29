@@ -473,6 +473,7 @@ public sealed class SettingsMilestoneTests : IDisposable
             nameof(AppSettings.DiscogsLookupEnabled),
             nameof(AppSettings.DiscogsUserToken),
             nameof(AppSettings.MetadataCacheDays),
+            nameof(AppSettings.FocusVisualizer),
             nameof(AppSettings.LyricsDisplayMode),
             nameof(AppSettings.LyricsFontSize),
             nameof(AppSettings.LyricsAlignment),

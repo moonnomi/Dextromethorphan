@@ -431,8 +431,8 @@ public sealed class SettingsWorkspaceViewModel : ObservableObject
     public ReplayGainMode ReplayGainMode { get => _replayGainMode; set => SetPlayback(ref _replayGainMode, value); }
     public double ReplayGainPreampDb { get => _replayGainPreampDb; set => SetPlayback(ref _replayGainPreampDb, Clamp(value, -20, 20, 0)); }
     public bool PreventClipping { get => _preventClipping; set => SetPlayback(ref _preventClipping, value); }
-    public double PlaybackSpeed { get => _playbackSpeed; set => SetPlayback(ref _playbackSpeed, Clamp(value, .5, 1.5, 1)); }
-    public double PitchSemitones { get => _pitchSemitones; set => SetPlayback(ref _pitchSemitones, Clamp(value, -12, 12, 0)); }
+    public double PlaybackSpeed { get => _playbackSpeed; set => SetPlayback(ref _playbackSpeed, TuningRange.Speed(value)); }
+    public double PitchSemitones { get => _pitchSemitones; set => SetPlayback(ref _pitchSemitones, TuningRange.Pitch(value)); }
     public bool PreservePitch { get => _preservePitch; set => SetPlayback(ref _preservePitch, value); }
     public double SeekStepSeconds { get => _seekStepSeconds; set => SetPlayback(ref _seekStepSeconds, Clamp(value, 1, 60, 5)); }
     public double VolumeStepPercent { get => _volumeStep * 100; set => SetPlayback(ref _volumeStep, Clamp(value / 100, .01, .25, .05)); }

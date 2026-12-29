@@ -35,7 +35,7 @@ public partial class MainWindow
         _isVolumeDragging = false;
         // Volume is live; keep the last applied value and relinquish only our own capture.
         if (VolumeSlider.IsMouseCaptured) VolumeSlider.ReleaseMouseCapture();
-        RefreshVolumeReveal();
+        RefreshPopup();
         return true;
     }
 
@@ -71,10 +71,10 @@ public partial class MainWindow
         Grid.SetColumn(PlayerUtilities, compact ? 1 : 2);
         Grid.SetRow(PlayerUtilities, compact ? 1 : 0);
         Grid.SetRowSpan(PlayerUtilities, compact ? 1 : 2);
-        // Below this the title would have no room left; both modes then move to More.
-        ShuffleButton.Visibility = RepeatButton.Visibility = width < 372 ? Visibility.Collapsed : Visibility.Visible;
+        // Below this the title would have no room left; these then move to More.
+        ShuffleButton.Visibility = RepeatButton.Visibility = SpeedButton.Visibility = width < 372 ? Visibility.Collapsed : Visibility.Visible;
         ShuffleButton.Width = RepeatButton.Width = compact ? 32 : 40;
-        foreach (var button in new[] { VolumeButton, TransportQueueButton, FocusViewButton, PlaybackMenuButton })
+        foreach (var button in new[] { VolumeButton, TransportQueueButton, FocusViewButton, SpeedButton, PlaybackMenuButton })
         {
             button.Width = compact ? 27 : 32;
             button.Height = compact ? 24 : 32;
@@ -87,6 +87,7 @@ public partial class MainWindow
     {
         if (e.Handled || e.Delta == 0 || Mouse.Captured is not null) return;
         if (VolumeButton.IsMouseOver) { WheelVolume(e); return; }
+        if (SpeedButton.IsMouseOver) { WheelSpeed(e); return; }
         var hit = TransportBackdropSource.InputHitTest(e.GetPosition(TransportBackdropSource));
         if (hit is not DependencyObject target) return;
         var element = target as UIElement ?? DependencyObjectTree.FindAncestor<UIElement>(target);
@@ -138,47 +139,5 @@ public partial class MainWindow
             }
             catch (InvalidOperationException) { /* Recycled or navigated away before focus settled. */ }
         }, DispatcherPriority.Loaded);
-    }
-
-    private void AppendTransportOptions(ContextMenu menu)
-    {
-        if (_squareFace)
-        {
-            // The square keeps its face uncluttered. Its menu still reaches the docked
-            // bar's volume and fullscreen controls, as well as its normal playback options.
-            var volume = new MenuItem { Header = $"Volume ({ViewModel.Volume:P0})" };
-            foreach (var level in new[] { 0d, .25, .5, .75, 1d })
-            {
-                var item = new MenuItem { Header = level == 0 ? "Mute" : $"{level:P0}", IsCheckable = true,
-                    IsChecked = Math.Abs(ViewModel.Volume - level) < .001 };
-                item.Click += (_, _) => ViewModel.Volume = level;
-                volume.Items.Add(item);
-            }
-            menu.Items.Add(volume);
-            var focus = new MenuItem { Header = "Focus view" };
-            focus.Click += FocusView_Click;
-            menu.Items.Add(focus);
-            menu.Items.Add(new MenuItem { Header = ViewModel.QueueButtonText, Command = ViewModel.ToggleQueueCommand });
-        }
-        var full = new MenuItem { Header = _isFullScreen ? "Exit full screen" : "Full screen", InputGestureText = "F11" };
-        full.Click += async (_, _) => await ToggleFullScreenAsync();
-        menu.Items.Add(full);
-        menu.Items.Add(new MenuItem { Header = ViewModel.LoveText, Command = ViewModel.LoveCommand });
-        if (ShuffleButton.Visibility != Visibility.Visible)
-        {
-            menu.Items.Add(new MenuItem { Header = "Shuffle", Command = ViewModel.ToggleShuffleCommand,
-                IsCheckable = true, IsChecked = ViewModel.IsShuffleEnabled });
-            menu.Items.Add(new MenuItem { Header = ViewModel.RepeatText, Command = ViewModel.CycleRepeatCommand,
-                IsCheckable = true, IsChecked = ViewModel.IsRepeatEnabled });
-        }
-        var ratings = new MenuItem { Header = "Rate current track" };
-        for (var value = 1; value <= 5; value++)
-        {
-            ratings.Items.Add(new MenuItem { Header = value == 1 ? "1 star" : $"{value} stars",
-                Command = ViewModel.SetCurrentRatingCommand, CommandParameter = value,
-                IsCheckable = true, IsChecked = ViewModel.CurrentRating == value });
-        }
-        menu.Items.Add(ratings);
-        menu.Items.Add(new Separator());
     }
 }

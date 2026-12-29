@@ -1,3 +1,4 @@
+using Dextromethorphan.Core.Models;
 using NAudio.Wave;
 using SoundTouch;
 
@@ -5,13 +6,14 @@ namespace Dextromethorphan.Infrastructure.Audio.Dsp;
 
 /// <summary>
 /// Pull-based NAudio adapter for SoundTouch's high-quality tempo and pitch
-/// processor. One SoundTouch sample is one complete mono/stereo frame.
+/// processor. One SoundTouch sample is one complete mono/stereo frame. Speed and
+/// pitch may be turned while it plays; the caller keeps that apart from Read.
 /// </summary>
 public sealed class SoundTouchSampleProvider : ISampleProvider
 {
     private readonly ISampleProvider _source;
     private readonly SoundTouchProcessor _processor = new();
-    private readonly long _maximumOutputFrames;
+    private long _maximumOutputFrames;
     private float[] _inputBuffer = [];
     private bool _sourceEnded;
     private bool _flushed;
@@ -30,29 +32,31 @@ public sealed class SoundTouchSampleProvider : ISampleProvider
                 "SoundTouch tempo/pitch processing supports mono and stereo audio.");
         _source = source;
         WaveFormat = source.WaveFormat;
-        Speed = Math.Clamp(speed, 0.5, 1.5);
-        PitchSemitones = Math.Clamp(pitchSemitones, -12, 12);
-        PreservePitch = preservePitch;
         _processor.SampleRate = WaveFormat.SampleRate;
         _processor.Channels = WaveFormat.Channels;
         _processor.SetSetting(SettingId.UseQuickSeek, 0);
         _processor.SetSetting(SettingId.UseAntiAliasFilter, 1);
         _processor.SetSetting(SettingId.AntiAliasFilterLength, 64);
-        if (PreservePitch)
-        {
-            _processor.Rate = 1;
-            _processor.Tempo = Speed;
-        }
-        else
-        {
-            _processor.Rate = Speed;
-            _processor.Tempo = 1;
-        }
+        Tune(speed, pitchSemitones, preservePitch);
+        _maximumOutputFrames = (long)Math.Ceiling(totalInputSamples / (double)WaveFormat.Channels / Speed);
+    }
+
+    /// <summary>Continues with new settings from the next frame; what remains is stretched to match.</summary>
+    internal void Retune(double speed, double pitchSemitones, bool preservePitch)
+    {
+        var remaining = (_maximumOutputFrames - _outputFrames) * Speed;
+        Tune(speed, pitchSemitones, preservePitch);
+        _maximumOutputFrames = _outputFrames + (long)Math.Ceiling(remaining / Speed);
+    }
+
+    private void Tune(double speed, double pitchSemitones, bool preservePitch)
+    {
+        Speed = TuningRange.Speed(speed);
+        PitchSemitones = Math.Clamp(pitchSemitones, -12, 12);
+        PreservePitch = preservePitch;
+        _processor.Rate = PreservePitch ? 1 : Speed;
+        _processor.Tempo = PreservePitch ? Speed : 1;
         _processor.PitchSemiTones = PitchSemitones;
-        _maximumOutputFrames = (long)Math.Ceiling(
-            totalInputSamples
-            / (double)WaveFormat.Channels
-            / Speed);
         InitialLatencyFrames = _processor.GetSetting(
             SettingId.InitialLatency);
         var nominalOutput = _processor.GetSetting(
@@ -63,11 +67,11 @@ public sealed class SoundTouchSampleProvider : ISampleProvider
     }
 
     public WaveFormat WaveFormat { get; }
-    public double Speed { get; }
-    public double PitchSemitones { get; }
-    public bool PreservePitch { get; }
-    public int InitialLatencyFrames { get; }
-    public int AverageLatencyFrames { get; }
+    public double Speed { get; private set; }
+    public double PitchSemitones { get; private set; }
+    public bool PreservePitch { get; private set; }
+    public int InitialLatencyFrames { get; private set; }
+    public int AverageLatencyFrames { get; private set; }
     public long MaximumOutputFrames => _maximumOutputFrames;
     public long OutputFrames => _outputFrames;
     public double ProcessingLatencyMilliseconds =>

@@ -120,6 +120,15 @@ public sealed class TransitionSampleProvider : ISampleProvider, IDisposable
     }
     public long PositionSamples { get { lock (_sync) return _current.SamplesRead; } }
     public long TotalSamples { get { lock (_sync) return _current.TotalSamples; } }
+    /// <summary>Position in the song itself, however fast it is being played.</summary>
+    internal double MediaSeconds
+    {
+        get
+        {
+            lock (_sync)
+                return _current.SamplesRead / (double)(WaveFormat.SampleRate * WaveFormat.Channels) * (_current.Tempo?.Speed ?? 1);
+        }
+    }
     internal long QueueRevision { get { lock (_sync) return _queueRevision; } }
     internal Track? CurrentTrack { get { lock (_sync) return _current.Track; } }
     internal Track? NextTrack { get { lock (_sync) return _next?.Track; } }
@@ -256,7 +265,7 @@ public sealed class TransitionSampleProvider : ISampleProvider, IDisposable
                     || !FormatsMatch(cue.Provider.WaveFormat, WaveFormat))
                     return false;
                 _originalNext = _next;
-                _next = new Source(cue.Provider, total, cue.Owner, _originalNext.Gain, _originalNext.Track, _originalNext.Tempo) { SamplesRead = start };
+                _next = new Source(cue.Provider, total, cue.Owner, _originalNext.Gain, _originalNext.Track) { SamplesRead = start };
             }
             _current.EndSamples = end;
             _plannedCrossfadeSamples = smart is null
@@ -284,6 +293,34 @@ public sealed class TransitionSampleProvider : ISampleProvider, IDisposable
                     _originalNext = null;
                 }
             }
+        }
+    }
+
+    /// <summary>
+    /// Turns speed and pitch between two reads, without a gap. The first turn slips the tempo
+    /// stage in front of the running source; it then stays until the next song or seek, because
+    /// it always holds a little audio that has not been heard yet.
+    /// </summary>
+    /// <returns>False when only a rebuilt pipeline can do it.</returns>
+    /// <param name="staleNext">The queued song lacks a tempo stage it needs, or carries one it does not.</param>
+    internal bool TryRetune(double speed, double pitchSemitones, bool preservePitch, out bool staleNext)
+    {
+        lock (_sync)
+        {
+            staleNext = false;
+            var normal = Math.Abs(speed - 1) <= .0001 && Math.Abs(pitchSemitones) <= .0001;
+            if (_disposed || WaveFormat.Channels > 2) return false;
+            // Two songs are sounding: both must be able to follow.
+            if (_activeCrossfadeSamples > 0 && (_current.Tempo is null || _next?.Tempo is null)) return false;
+            if (_activeCrossfadeSamples == 0) RestoreFullEnding(); // a planned ending counts in the old tempo
+            if (_current.Tempo is not null) _current.Retune(speed, pitchSemitones, preservePitch);
+            else if (!normal) _current = _current.WithTempo(speed, pitchSemitones, preservePitch, WaveFormat.Channels);
+            if (_next is not null)
+            {
+                if (_activeCrossfadeSamples > 0 || _next.Tempo is not null && !normal) _next.Retune(speed, pitchSemitones, preservePitch);
+                else staleNext = _next.Tempo is null != normal;
+            }
+            return true;
         }
     }
 
@@ -530,12 +567,34 @@ public sealed class TransitionSampleProvider : ISampleProvider, IDisposable
         SoundTouchSampleProvider? tempo = null)
     {
         public ISampleProvider Provider { get; } = provider;
-        public long TotalSamples { get; } = totalSamples;
+        public long TotalSamples { get; private set; } = totalSamples;
         public long EndSamples { get; set; } = totalSamples;
         public IDisposable? Owner { get; } = owner;
         public long SamplesRead { get; set; }
         public double Gain { get; set; } = gain;
         public Track? Track { get; } = track;
         public SoundTouchSampleProvider? Tempo { get; } = tempo;
+
+        internal void Retune(double speed, double pitchSemitones, bool preservePitch)
+        {
+            var before = Tempo!.Speed;
+            Tempo.Retune(speed, pitchSemitones, preservePitch);
+            Rescale(before / Tempo.Speed, Provider.WaveFormat.Channels);
+        }
+
+        internal Source WithTempo(double speed, double pitchSemitones, bool preservePitch, int channels)
+        {
+            var stage = new SoundTouchSampleProvider(Provider, Math.Max(0, TotalSamples - SamplesRead), speed, pitchSemitones, preservePitch);
+            var source = new Source(stage, TotalSamples, Owner, Gain, Track, stage) { EndSamples = EndSamples, SamplesRead = SamplesRead };
+            source.Rescale(1 / stage.Speed, channels);
+            return source;
+        }
+
+        private void Rescale(double factor, int channels)
+        {
+            SamplesRead = Align((long)Math.Round(SamplesRead * factor), channels);
+            TotalSamples = Align((long)Math.Round(TotalSamples * factor), channels);
+            EndSamples = Align((long)Math.Round(EndSamples * factor), channels);
+        }
     }
 }

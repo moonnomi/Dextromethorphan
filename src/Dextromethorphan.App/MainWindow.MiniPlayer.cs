@@ -56,7 +56,7 @@ public partial class MainWindow
         PlayerBody.RenderTransform = _faceScale;
         FloatingTransport.RenderTransformOrigin = PlayerBody.RenderTransformOrigin = new Point(.5, .5);
         AttachPressSprings();
-        InitializeVolumePill();
+        InitializePopup();
         RefitTransport();
     }
 
@@ -85,7 +85,7 @@ public partial class MainWindow
         StopTransportClock();
         ClearTransportGrab();
         RestGlass();
-        CloseVolume(animate: false); // its icon is about to move
+        ClosePopup(animate: false); // its button is about to move
         ApplyPlayerLayoutChrome();
         SetTransportPose(CommittedTransportPose());
     }
@@ -104,7 +104,7 @@ public partial class MainWindow
             AutomationProperties.SetHelpText(TransportGrip, "Pull up, click, or press Enter to open the mini-player.");
             AutomationProperties.SetName(FloatingTransport, classic ? "Fixed playback controls" : "Floating playback controls");
             TransportGrip.ToolTip = "Pull up or click for mini-player";
-            NoticeToast.Margin = classic ? new Thickness(0, 0, 0, 110) : new Thickness(0, 0, 0, 124);
+            PlaceNotice();
         }
         NowPlayingHost.Margin = classic || _miniDetached ? default : ScrollTail.DockClearance;
     }
@@ -463,7 +463,7 @@ public partial class MainWindow
     {
         _squareFace = mini;
         var star = new GridLength(1, GridUnitType.Star);
-        CloseVolume(animate: false);
+        ClosePopup(animate: false);
         var zero = new GridLength(0);
         PlayerBody.Margin = mini ? new Thickness(18, 31, 18, 12) : new Thickness(14, 16, 14, 6);
         PlayerBody.RowDefinitions[1].Height = new GridLength(mini ? 48 : 24);

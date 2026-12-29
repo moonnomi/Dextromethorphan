@@ -199,7 +199,7 @@ internal static class PressSpring
         scale.BeginAnimation(ScaleTransform.ScaleYProperty, null);
     }
 
-    internal static void Attach(Button button, double hover, double pressed, Func<bool> motion)
+    internal static void Attach(System.Windows.Controls.Primitives.ButtonBase button, double hover, double pressed, Func<bool> motion)
     {
         if ((bool)button.GetValue(AttachedProperty)) return;
         button.SetValue(AttachedProperty, true);

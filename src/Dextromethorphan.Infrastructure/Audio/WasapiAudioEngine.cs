@@ -185,12 +185,7 @@ public sealed class WasapiAudioEngine : IAudioEngine
             if (direct is not null) return direct.Position;
             var transition = _transition;
             if (transition is null) return TimeSpan.Zero;
-            var speed = transition.CurrentTempo?.Speed ?? Volatile.Read(ref _tempo)?.Speed ?? 1;
-            return TimeSpan.FromSeconds(
-                transition.PositionSamples
-                / (double)(transition.WaveFormat.SampleRate
-                           * transition.WaveFormat.Channels)
-                * speed);
+            return TimeSpan.FromSeconds(transition.MediaSeconds);
         }
     }
     private TimeSpan Duration => _parked?.Duration ?? _direct?.Duration ?? _activeSource?.Duration ?? CurrentTrack?.Duration ?? TimeSpan.Zero;
@@ -461,15 +456,17 @@ public sealed class WasapiAudioEngine : IAudioEngine
                 != options.RequiresDsp(effectiveVolume);
             _options = options.Copy();
             CancelBoundaryAnalysis();
-            _options.Speed = Math.Clamp(_options.Speed, 0.5, 1.5);
-            _options.PitchSemitones = Math.Clamp(_options.PitchSemitones, -12, 12);
+            _options.Speed = TuningRange.Speed(_options.Speed);
+            _options.PitchSemitones = TuningRange.Pitch(_options.PitchSemitones);
             _options.CrossfadeSeconds = Math.Clamp(_options.CrossfadeSeconds, 0, 10);
             LogTransition("settings-applied");
+            var needsDsp = _options.RequiresDsp(effectiveVolume);
+            var wrongPipeline = _direct is not null ? needsDsp
+                : requiredModeChanged && (_transition is null || !needsDsp);
             if (CurrentTrack is not null
-                && (requiredModeChanged
-                    || tempoSettingsChanged
-                    || _direct is not null
-                    && _options.RequiresDsp(effectiveVolume)))
+                && (wrongPipeline
+                    || tempoSettingsChanged && _direct is null
+                    && !await TryRetuneAsync(cancellationToken)))
                 await RebuildAtCurrentPositionAsync(cancellationToken);
             else UpdateDspParameters();
             if (ActiveNextTrack is { } queued) StartBoundaryAnalysis(queued);
@@ -488,6 +485,27 @@ public sealed class WasapiAudioEngine : IAudioEngine
             if (CurrentTrack is not null) await RebuildAtCurrentPositionAsync(cancellationToken);
         }
         finally { _gate.Release(); Publish(); }
+    }
+
+    // Turning a dial must be heard at once and without a gap, so the running pipeline is retuned.
+    private async Task<bool> TryRetuneAsync(CancellationToken cancellationToken)
+    {
+        if (_transition is not { } transition
+            || !transition.TryRetune(_options.Speed, _options.PitchSemitones, _options.PreservePitch, out var staleNext))
+            return false;
+        Volatile.Write(ref _tempo, transition.CurrentTempo);
+        if (_diagnostics is { } diagnostics) _diagnostics = WithTempo(diagnostics) with { Reason = DspReason() };
+        if (staleNext && ActiveNextTrack is { } next)
+        {
+            try { await QueueNextCoreAsync(next, cancellationToken); }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                transition.QueueNext(null);
+                LogTransition("predecode-failed", new Dictionary<string, object?>
+                { ["requestedNextTitle"] = next.Title, ["message"] = ex.Message });
+            }
+        }
+        return true;
     }
 
     private void StopOutputForRebuild()
@@ -992,8 +1010,7 @@ public sealed class WasapiAudioEngine : IAudioEngine
                     ? fallbackReason
                     : "Shared WASAPI uses the Windows audio engine."
                 : "Software volume is below unity.";
-        var tempo = Volatile.Read(ref _tempo);
-        return new AudioDiagnostics(
+        return WithTempo(new AudioDiagnostics(
             dsp ? AudioPipelineMode.Dsp : AudioPipelineMode.Direct,
             _profile.Mode,
             effectiveMode,
@@ -1007,15 +1024,23 @@ public sealed class WasapiAudioEngine : IAudioEngine
             endpointName,
             fallback,
             fallbackReason,
-            _recoveryAttempts,
-            Processor: tempo is null
+            _recoveryAttempts));
+    }
+
+    private AudioDiagnostics WithTempo(AudioDiagnostics diagnostics)
+    {
+        var tempo = Volatile.Read(ref _tempo);
+        return diagnostics with
+        {
+            Processor = tempo is null
                 ? "None"
                 : "SoundTouch.Net 2.3.2 (high-quality mode)",
-            ProcessingLatencyMilliseconds:
+            ProcessingLatencyMilliseconds =
                 tempo?.ProcessingLatencyMilliseconds ?? 0,
-            TimelineClock: tempo is null
+            TimelineClock = tempo is null
                 ? "Decoded source frames"
-                : "Presented output frames × media speed");
+                : "Presented output frames × media speed"
+        };
     }
 
     private string DspReason()

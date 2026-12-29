@@ -369,21 +369,29 @@
         <Setter Property="Width" Value="46"/><Setter Property="Height" Value="46"/>
         <Setter Property="Padding" Value="0"/><Setter Property="Cursor" Value="Hand"/>
         <Setter Property="Foreground" Value="{DynamicResource BackgroundBrush}"/>
-        <Setter Property="FontFamily" Value="Segoe UI Symbol"/><Setter Property="FontSize" Value="18"/>
         <Setter Property="ToolTip" Value="Play or pause"/><Setter Property="FocusVisualStyle" Value="{x:Null}"/>
         <Setter Property="Template">
             <Setter.Value>
                 <ControlTemplate TargetType="Button">
                     <Grid Background="Transparent">
                         <Ellipse x:Name="Disc" Margin="2" Fill="{DynamicResource TransportLensBrush}"/>
-                        <TextBlock Text="{TemplateBinding Content}" FontFamily="{TemplateBinding FontFamily}"
-                                   FontSize="{TemplateBinding FontSize}" Foreground="{TemplateBinding Foreground}"
-                                   HorizontalAlignment="Center" VerticalAlignment="Center" Margin="2,0,0,0"/>
+                        <!-- Drawn rather than typed: no font centres these. The triangle balances on its
+                             own centre, a third of the way in from its flat side. -->
+                        <Canvas Width="46" Height="46" IsHitTestVisible="False">
+                            <Path x:Name="Icon" Data="M19.6,16.6 L30.4,23 L19.6,29.4 Z" Fill="{TemplateBinding Foreground}"
+                                  Stroke="{TemplateBinding Foreground}" StrokeThickness="2.4" StrokeLineJoin="Round"/>
+                        </Canvas>
                         <Ellipse x:Name="FocusRing" Stroke="{DynamicResource AccentBrush}" StrokeThickness="2"
                                  Visibility="Hidden" IsHitTestVisible="False"/>
                     </Grid>
                     <ControlTemplate.Triggers>
                         <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Disc" Property="Fill" Value="{DynamicResource TextBrush}"/></Trigger>
+                        <DataTrigger Binding="{Binding IsPlaybackPlaying}" Value="True">
+                            <Setter TargetName="Icon" Property="Data" Value="M18.6,17 V29 M27.4,17 V29"/>
+                            <Setter TargetName="Icon" Property="StrokeThickness" Value="4"/>
+                            <Setter TargetName="Icon" Property="StrokeStartLineCap" Value="Round"/>
+                            <Setter TargetName="Icon" Property="StrokeEndLineCap" Value="Round"/>
+                        </DataTrigger>
                         <Trigger Property="IsPressed" Value="True"><Setter TargetName="Disc" Property="Margin" Value="3.5"/></Trigger>
                         <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="FocusRing" Property="Visibility" Value="Visible"/></Trigger>
                         <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="{StaticResource StateDisabledOpacity}"/></Trigger>
@@ -391,6 +399,32 @@
                 </ControlTemplate>
             </Setter.Value>
         </Setter>
+    </Style>
+    <Style x:Key="DialStepButton" TargetType="RepeatButton">
+        <Setter Property="Width" Value="28"/><Setter Property="Height" Value="28"/>
+        <Setter Property="Delay" Value="320"/><Setter Property="Interval" Value="70"/>
+        <Setter Property="FontFamily" Value="Segoe Fluent Icons, Segoe MDL2 Assets"/><Setter Property="FontSize" Value="10"/>
+        <Setter Property="Foreground" Value="{DynamicResource TextBrush}"/><Setter Property="Background" Value="{DynamicResource SurfaceHoverBrush}"/>
+        <Setter Property="Cursor" Value="Hand"/><Setter Property="FocusVisualStyle" Value="{StaticResource KeyboardFocusVisual}"/>
+        <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="RepeatButton">
+            <Border x:Name="Face" CornerRadius="14" Background="{TemplateBinding Background}" RenderTransformOrigin="0.5,0.5">
+                <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+            </Border>
+            <ControlTemplate.Triggers>
+                <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Face" Property="Background" Value="{DynamicResource AccentSoftBrush}"/></Trigger>
+                <Trigger Property="IsPressed" Value="True"><Setter TargetName="Face" Property="RenderTransform"><Setter.Value><ScaleTransform ScaleX=".9" ScaleY=".9"/></Setter.Value></Setter></Trigger>
+            </ControlTemplate.Triggers>
+        </ControlTemplate></Setter.Value></Setter>
+    </Style>
+    <Style x:Key="DialNumberBox" TargetType="TextBox">
+        <Setter Property="Foreground" Value="{DynamicResource TextBrush}"/><Setter Property="CaretBrush" Value="{DynamicResource AccentBrush}"/>
+        <Setter Property="SelectionBrush" Value="{DynamicResource AccentBrush}"/><Setter Property="FontWeight" Value="SemiBold"/>
+        <Setter Property="HorizontalAlignment" Value="Center"/><Setter Property="VerticalAlignment" Value="Center"/>
+        <Setter Property="TextAlignment" Value="Center"/><Setter Property="MaxLength" Value="8"/><Setter Property="Cursor" Value="IBeam"/>
+        <Setter Property="ToolTip" Value="Type a number and press Enter"/>
+        <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="TextBox">
+            <Border Background="Transparent"><ScrollViewer x:Name="PART_ContentHost" HorizontalScrollBarVisibility="Hidden" VerticalScrollBarVisibility="Hidden"/></Border>
+        </ControlTemplate></Setter.Value></Setter>
     </Style>
     <Style x:Key="ThemedRadioButtonStyle" TargetType="RadioButton">
         <Setter Property="Foreground" Value="{DynamicResource TextBrush}"/>

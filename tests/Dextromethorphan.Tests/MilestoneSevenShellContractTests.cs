@@ -52,7 +52,7 @@ public sealed class MilestoneSevenShellContractTests
         [
             "TransportArtworkButton", "TransportTitleButton", "ShuffleButton",
             "{Binding PreviousCommand}", "{Binding TogglePlaybackCommand}", "{Binding NextCommand}", "RepeatButton", "SeekSlider",
-            "VolumeButton", "TransportQueueButton", "FocusViewButton", "PlaybackMenuButton"
+            "VolumeButton", "TransportQueueButton", "FocusViewButton", "SpeedButton", "PlaybackMenuButton"
         ], controls);
 
         var volume = NamedElement(main, "VolumeSlider");

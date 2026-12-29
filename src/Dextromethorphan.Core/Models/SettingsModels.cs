@@ -76,6 +76,7 @@ public sealed class AppSettings
     public bool DiscogsLookupEnabled { get; set; }
     public string DiscogsUserToken { get; set; } = "";
     public int MetadataCacheDays { get; set; } = 30;
+    public FocusVisualizer FocusVisualizer { get; set; } = FocusVisualizer.Ribbons;
     public LyricsDisplayMode LyricsDisplayMode { get; set; } = LyricsDisplayMode.Automatic;
     public double LyricsFontSize { get; set; } = 24;
     public LyricsTextAlignment LyricsAlignment { get; set; } = LyricsTextAlignment.Left;
@@ -172,6 +173,15 @@ public enum SettingsResetScope
     Session,
     Lyrics,
     All
+}
+
+/// <summary>What moves behind the cover in the focus view.</summary>
+public enum FocusVisualizer
+{
+    Ribbons,
+    Halo,
+    Particles,
+    Calm
 }
 
 public enum LyricsDisplayMode

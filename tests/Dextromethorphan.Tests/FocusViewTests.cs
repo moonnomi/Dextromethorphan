@@ -1,6 +1,9 @@
 using System.IO;
 using System.Windows.Media;
 using Dextromethorphan.App.UI.Focus;
+using Dextromethorphan.Core.Models;
+using Dextromethorphan.Infrastructure.Settings;
+using Dextromethorphan.Infrastructure.Storage;
 using Dextromethorphan.Infrastructure.Audio;
 using NAudio.Wave;
 using Xunit;
@@ -128,6 +131,57 @@ public sealed class FocusViewTests
     [InlineData("[Verse 1: Mitski]", false)]
     [InlineData("But my love", false)]
     public void TagsAreNotLyrics(string text, bool label) => Assert.Equal(label, FocusWindow.IsLabel(text));
+
+    [Theory]
+    [InlineData(1536, 864)]
+    [InlineData(1920, 1080)]
+    [InlineData(3840, 2160)]
+    [InlineData(1080, 1920)]
+    public void BackdropStaysSmallEnoughForDriversToReuse(double width, double height)
+    {
+        var scale = FocusBackdrop.PictureScale(width, height);
+        Assert.InRange(Math.Ceiling(width * scale) * Math.Ceiling(height * scale) * 4, 900_000, 1 << 20);
+        Assert.Equal(1, FocusBackdrop.PictureScale(320, 200)); // never enlarged
+    }
+
+    [Fact]
+    public void EveryStyleHasAShaderAndAButton()
+    {
+        var folder = new DirectoryInfo(AppContext.BaseDirectory);
+        while (folder is not null && !Directory.Exists(Path.Combine(folder.FullName, "src", "Dextromethorphan.App"))) folder = folder.Parent;
+        var focus = Path.Combine(folder!.FullName, "src", "Dextromethorphan.App", "UI", "Focus");
+        var markup = File.ReadAllText(Path.Combine(focus, "FocusWindow.xaml"));
+        foreach (var style in Enum.GetValues<FocusVisualizer>())
+        {
+            var shader = File.ReadAllBytes(Path.Combine(focus, $"Focus{style}.ps"));
+            Assert.Equal([0x00, 0x03, 0xFF, 0xFF], shader[..4]); // ps_3_0
+            Assert.Contains($"{{x:Static models:FocusVisualizer.{style}}}", markup);
+        }
+    }
+
+    [Fact]
+    public async Task ChosenStyleSurvivesARestartAndNonsenseFallsBack()
+    {
+        var root = Directory.CreateTempSubdirectory("focus-style-");
+        try
+        {
+            var token = TestContext.Current.CancellationToken;
+            var service = new JsonSettingsService(new AppPaths(root.FullName));
+            await service.InitializeAsync(token);
+            Assert.Equal(FocusVisualizer.Ribbons, service.Current.FocusVisualizer);
+            await service.UpdateAsync(settings => settings.FocusVisualizer = FocusVisualizer.Particles, token);
+            var again = new JsonSettingsService(new AppPaths(root.FullName));
+            await again.InitializeAsync(token);
+            Assert.Equal(FocusVisualizer.Particles, again.Current.FocusVisualizer);
+            await again.ResetAsync(SettingsResetScope.Appearance, token);
+            Assert.Equal(FocusVisualizer.Ribbons, again.Current.FocusVisualizer);
+            await again.UpdateAsync(settings => settings.FocusVisualizer = (FocusVisualizer)42, token);
+            var last = new JsonSettingsService(new AppPaths(root.FullName));
+            await last.InitializeAsync(token);
+            Assert.Equal(FocusVisualizer.Ribbons, last.Current.FocusVisualizer);
+        }
+        finally { root.Delete(true); }
+    }
 
     private sealed class BufferedSource(WaveFormat format, byte[] bytes) : IWaveProvider
     {

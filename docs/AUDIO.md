@@ -13,7 +13,7 @@
 | ReplayGain/preamp | No | Track/album, tagged-peak clipping prevention |
 | Software volume | No | Yes |
 | Hardware endpoint volume | Yes | Yes |
-| Speed/pitch | No | 0.5x-1.5x, +/-12 semitones, optional pitch preservation |
+| Speed/pitch | No | 0.25x-4x, +/-6 semitones, both in hundredths, optional pitch preservation |
 | DSF/DFF DoP | Yes | Rejected to protect the DSD payload |
 
 `PlaybackSnapshot.Diagnostics` reports the pipeline, requested/effective WASAPI mode, source/output formats, decoder, bit-perfect state, and reason. An exclusive request can fail or fall back to shared according to the profile; fallback is never silent in diagnostics.
@@ -37,6 +37,8 @@ Normal playback never assigns `WasapiOut.Volume`: NAudio maps that property to W
 The DSP graph uses SoundTouch.Net 2.3.2 in high-quality mode: quick seek is disabled, the anti-alias filter is enabled, and its filter length is increased to 64 taps. Tempo and pitch are independent when pitch preservation is enabled. With preservation disabled, speed changes pitch naturally and the semitone control remains an additional shift.
 
 SoundTouch runs per track before the gapless/crossfade provider, so crossfade duration remains measured in real output seconds. The media clock is derived from frames actually handed to the output multiplied by playback speed, rather than from decoded input buffered ahead by the processor. Diagnostics expose the processor, its reported average latency, and the timeline clock. Unity speed/pitch bypasses SoundTouch entirely.
+
+Speed and pitch turn while a song plays. `TransitionSampleProvider.TryRetune` changes the running tempo stage between two reads and rescales the song's remaining length, so there is no gap and the position is kept. The first turn slips the stage in front of the running source; it then stays until the next song or seek, because it holds audio that has not been heard yet. The pipeline is rebuilt only when it is the wrong kind (direct output) or two songs are overlapping without tempo stages. The limits live in `TuningRange`.
 
 ## DSD over PCM
 

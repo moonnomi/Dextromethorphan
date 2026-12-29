@@ -102,6 +102,19 @@ public sealed record PlaybackBookmark(
     public string PositionText => Position.ToString(Position.TotalHours >= 1 ? @"h\:mm\:ss" : @"m\:ss");
 }
 
+/// <summary>
+/// How far speed and pitch may be turned, wherever they are set. Hundredths are the finest step:
+/// a speed that reads 1.00 must be exactly 1, or the audio is processed for nothing.
+/// </summary>
+public static class TuningRange
+{
+    public const double SlowestSpeed = .25;
+    public const double FastestSpeed = 4;
+    public const double Semitones = 6; // either way
+    public static double Speed(double value) => double.IsFinite(value) ? Math.Round(Math.Clamp(value, SlowestSpeed, FastestSpeed), 2) : 1;
+    public static double Pitch(double value) => double.IsFinite(value) ? Math.Round(Math.Clamp(value, -Semitones, Semitones), 2) : 0;
+}
+
 public sealed class AudioPlaybackOptions
 {
     public CrossfadeShape CrossfadeShape { get; set; } = new();
