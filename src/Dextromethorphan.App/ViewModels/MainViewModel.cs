@@ -254,7 +254,8 @@ public sealed partial class MainViewModel : ObservableObject
         IMetadataMatchService metadataMatcher,
         IPlaylistFileService playlistFiles,
         IPlaylistBackupService playlistBackups,
-        IWaveformService? waveformService = null)
+        IWaveformService? waveformService = null,
+        IWordTimingService? wordTiming = null)
         : this(
             settings,
             repository,
@@ -284,7 +285,8 @@ public sealed partial class MainViewModel : ObservableObject
             playlistBackups,
             uiDispatcher: null,
             utcNow: null,
-            waveformService: waveformService)
+            waveformService: waveformService,
+            wordTiming: wordTiming)
     {
     }
 
@@ -318,7 +320,8 @@ public sealed partial class MainViewModel : ObservableObject
         IUiDispatcher? uiDispatcher,
         Func<DateTimeOffset>? utcNow,
         IWaveformService? waveformService = null,
-        Func<bool>? spectrumWindowsAnimationsEnabled = null)
+        Func<bool>? spectrumWindowsAnimationsEnabled = null,
+        IWordTimingService? wordTiming = null)
     {
         _settings = settings; _debugMode = settings.Current.DebugMode; _repository = repository; _playlists = playlists; _scanner = scanner; _artwork = artwork; _metadataReader = metadataReader;
         _audio = audio; _queue = queue; _sleepTimer = sleepTimer; _shortcuts = shortcuts; _systemMedia = systemMedia;
@@ -331,6 +334,7 @@ public sealed partial class MainViewModel : ObservableObject
         _replayGainAnalysis = replayGainAnalysis;
         _lyricsDocuments = lyricsDocuments;
         _onlineLyrics = onlineLyrics;
+        _wordTiming = wordTiming;
         _metadataEditor = metadataEditor;
         _metadataMatcher = metadataMatcher;
         _playlistFiles = playlistFiles;
@@ -508,6 +512,7 @@ public sealed partial class MainViewModel : ObservableObject
         ToggleLyricsEditorCommand = new RelayCommand(_ => ToggleLyricsEditor(), _ => CurrentTrack is not null);
         SaveLyricsCommand = new AsyncRelayCommand(_ => SaveLyricsAsync(), _ => CurrentTrack is not null && LyricsEditorVisible);
         CancelLyricsEditorCommand = new RelayCommand(_ => LyricsEditorVisible = false);
+        InitializeWordTiming();
         SeekChapterCommand = new AsyncRelayCommand(
             p => p is AudioChapter chapter
                 ? CommitSeekAsync(chapter.Start.TotalSeconds)
@@ -5346,6 +5351,7 @@ public sealed partial class MainViewModel : ObservableObject
         Raise(nameof(KaraokeWordAnimation));
         Raise(nameof(OnlineLyricsEnabled));
         FetchOnlineLyricsCommand.RaiseCanExecuteChanged();
+        RaiseWordTimingFolder();
     }
 
     internal async Task RunIdleCleanupAsync()
@@ -5830,6 +5836,7 @@ public sealed partial class MainViewModel : ObservableObject
         if (document is null || string.IsNullOrWhiteSpace(document.Content))
         {
             Replace(Lyrics, []);
+            RaiseWordTiming();
             ActiveLyric = "No lyrics found. Choose a local file, create a sidecar, or use the optional online lookup.";
             LyricsStatus = OnlineLyricsEnabled ? "No lyrics found" : "No local lyrics found · online lookup is off";
             Raise(nameof(HasLyrics));
@@ -5837,7 +5844,7 @@ public sealed partial class MainViewModel : ObservableObject
             return;
         }
 
-        var synced = _parsedLyrics ??= LrcParser.Parse(document.Content);
+        var synced = _parsedLyrics ??= ParseLyrics(document, track);
         var useTiming = synced.Lines.Count > 0 && LyricsDisplayMode != LyricsDisplayMode.Static;
         HasSyncedLyrics = useTiming;
         if (useTiming)
@@ -5873,6 +5880,7 @@ public sealed partial class MainViewModel : ObservableObject
                 _ => "Embedded metadata"
             };
         Raise(nameof(HasLyrics));
+        RaiseWordTiming();
         UpdateLyricsPosition(_audio.Snapshot.Position);
         RefreshDiscordLyrics();
     }

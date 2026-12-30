@@ -481,6 +481,7 @@ public sealed class SettingsMilestoneTests : IDisposable
             nameof(AppSettings.LyricsBlurStrength),
             nameof(AppSettings.KaraokeWordAnimation),
             nameof(AppSettings.OnlineLyricsEnabled),
+            nameof(AppSettings.WordTimingFolder),
             nameof(AppSettings.DiscordPresence),
             nameof(AppSettings.OutputProfiles),
             nameof(AppSettings.ActiveOutputDeviceId),

@@ -82,7 +82,7 @@ public static partial class LrcParser
                 {
                     Start = ClampTime(line.Start + offset),
                     Words = line.Words.Count == 0 ? line.Words
-                        : line.Words.Select(word => word with { Start = ClampTime(word.Start + offset) }).ToArray()
+                        : line.Words.Select(word => word with { Start = ClampTime(word.Start + offset), End = word.End is { } wordEnd ? ClampTime(wordEnd + offset) : null }).ToArray()
                 };
             }
         }
@@ -101,7 +101,7 @@ public static partial class LrcParser
                 var line = lines[index];
                 var words = line.Words.Select((word, wordIndex) => word with
                 {
-                    End = wordIndex + 1 < line.Words.Count ? line.Words[wordIndex + 1].Start : end
+                    End = wordIndex + 1 < line.Words.Count ? line.Words[wordIndex + 1].Start : word.End ?? end
                 }).ToArray();
                 lines[index] = line with { End = end, Words = words };
             }
@@ -141,6 +141,12 @@ public static partial class LrcParser
             if (!TryParseTime(matches[index], out var timestamp)) continue;
             var start = matches[index].Index + matches[index].Length;
             var end = index + 1 < matches.Count ? matches[index + 1].Index : text.Length;
+            // A time after the last word says when that word ends. It is not a word of its own.
+            if (index + 1 == matches.Count && words.Count > 0 && string.IsNullOrWhiteSpace(text[start..end]))
+            {
+                if (timestamp > words[^1].Start) words[^1] = words[^1] with { End = timestamp };
+                continue;
+            }
             words.Add(new LyricWord(timestamp, null, text[start..end]));
         }
         return words;

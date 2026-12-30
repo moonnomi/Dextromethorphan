@@ -35,6 +35,7 @@ public partial class SettingsWindow : Window
         new("MusicBrainz and Discogs", "Opt-in provider lookup, token, and cache lifetime", "Metadata"),
         new("Lyrics display", "Mode, alignment, typography, blur, and karaoke", "Lyrics"),
         new("Online lyrics", "Manual LRCLIB lookup and local cache", "Lyrics"),
+        new("Word timing", "Time each word, download, model files, karaoke", "Lyrics"),
         new("Player layout", "Switch between Astra floating and Classic docked playback controls", "Appearance"),
         new("Theme and accent", "Dark, Light, AMOLED, accent color, and contrast", "Appearance"),
         new("Liquid glass", "Navigation and playback glass, refraction strength, tint density, transparency", "Appearance"),
@@ -305,6 +306,30 @@ public partial class SettingsWindow : Window
     {
         if (DataContext is MainViewModel viewModel)
             viewModel.SettingsWorkspace.RevertMetadata();
+    }
+
+    private void DownloadWordTiming_Click(object sender, RoutedEventArgs e)
+    {
+        if (DataContext is MainViewModel viewModel && WordTimingSetupDialog.Show(this, viewModel) == WordTimingSetup.Download)
+            _ = viewModel.DownloadWordTimingAsync(thenTime: false);
+    }
+
+    private void RemoveWordTimingFiles_Click(object sender, RoutedEventArgs e)
+    {
+        if (DataContext is MainViewModel viewModel && ConfirmationDialog.Show(this, "Remove the word timing files?",
+            "Songs you have already timed keep their timing. To time more songs, the files have to be downloaded again.", "Remove"))
+            _ = viewModel.RemoveWordTimingFilesAsync();
+    }
+
+    private async void ChooseWordTimingFolder_Click(object sender, RoutedEventArgs e)
+    {
+        if (DataContext is not MainViewModel viewModel) return;
+        try
+        {
+            var (_, problem) = await WordTimingSetupDialog.ChooseAsync(this, viewModel);
+            viewModel.ShowWordTimingFolderProblem(problem);
+        }
+        catch (Exception exception) { ErrorDialog.Show(this, exception, "", true, "The folder could not be used"); }
     }
 
     private void ResetGlass_Click(object sender, RoutedEventArgs e)

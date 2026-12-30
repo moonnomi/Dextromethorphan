@@ -27,6 +27,8 @@ public sealed class AppPaths
         DatabaseBackups = Path.Combine(Root, "backups");
         ArtworkCache = Path.Combine(Root, "artwork");
         LyricsCache = Path.Combine(Root, "lyrics");
+        WordTimings = Path.Combine(Root, "word-timings");
+        WordTimingModels = Path.Combine(Root, "models", "word-timing");
         WaveformCache = Path.Combine(Root, "waveform-cache");
         DiscordCoverCacheFile = Path.Combine(Root, "discord-cover-cache-v1.json");
         Logs = Path.Combine(Root, "logs");
@@ -42,6 +44,8 @@ public sealed class AppPaths
     public string DatabaseBackups { get; }
     public string ArtworkCache { get; }
     public string LyricsCache { get; }
+    public string WordTimings { get; }
+    public string WordTimingModels { get; }
     public string WaveformCache { get; }
     public string DiscordCoverCacheFile { get; }
     public string Logs { get; }

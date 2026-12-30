@@ -2,6 +2,8 @@
   <ItemGroup>
     <ProjectReference Include="../Dextromethorphan.Core/Dextromethorphan.Core.csproj" />
     <PackageReference Include="Microsoft.Data.Sqlite" />
+    <!-- Only the managed half: the native runtime comes with the optional models. -->
+    <PackageReference Include="Microsoft.ML.OnnxRuntime.Managed" />
     <PackageReference Include="BunLabs.NAudio.Flac" />
     <PackageReference Include="NAudio" />
     <PackageReference Include="NAudio.Vorbis" />
@@ -11,6 +13,10 @@
     <PackageReference Include="SoundTouch.Net" GeneratePathProperty="true" />
   </ItemGroup>
   <ItemGroup>
+    <!-- The layout of the word timing models, without their weights. -->
+    <EmbeddedResource Include="WordTiming/Recipes/*">
+      <LogicalName>Dextromethorphan.Infrastructure.WordTiming.Recipes.%(Filename)%(Extension)</LogicalName>
+    </EmbeddedResource>
     <EmbeddedResource Include="Audio/Probes/*">
       <LogicalName>Dextromethorphan.Infrastructure.Audio.Probes.%(Filename)%(Extension)</LogicalName>
     </EmbeddedResource>

@@ -19,7 +19,7 @@ using Dextromethorphan.Infrastructure.Storage;
 namespace Dextromethorphan.Tests;
 
 [Collection(WpfTestCollection.Name)]
-public sealed class LyricProvenanceAndMemoryTests : IDisposable
+public sealed partial class LyricProvenanceAndMemoryTests : IDisposable
 {
     private readonly string _root = Path.Combine(Path.GetTempPath(), "dxm-lyrics-prov-" + Guid.NewGuid().ToString("N"));
 
@@ -549,7 +549,7 @@ public sealed class LyricProvenanceAndMemoryTests : IDisposable
         public LrclibLyricsProvider OnlineLyrics { get; }
         public MainViewModel ViewModel { get; }
 
-        public static async Task<ProvenanceHarness> CreateAsync(string root, Dispatcher dispatcher, CancellationToken ct, bool onlineEnabled = false, HttpMessageHandler? lyricHandler = null)
+        public static async Task<ProvenanceHarness> CreateAsync(string root, Dispatcher dispatcher, CancellationToken ct, bool onlineEnabled = false, HttpMessageHandler? lyricHandler = null, IWordTimingService? wordTiming = null)
         {
             var paths = new AppPaths(Path.Combine(root, "app-data"));
             var settings = new JsonSettingsService(paths);
@@ -592,7 +592,8 @@ public sealed class LyricProvenanceAndMemoryTests : IDisposable
                 new FakePlaylistFileService(),
                 new FakePlaylistBackupService(),
                 new WpfUiDispatcher(dispatcher),
-                null);
+                null,
+                wordTiming: wordTiming);
             await vm.InitializeShellAsync();
 
             return new ProvenanceHarness(settings, repository, audio, queue, onlineLyrics, vm, httpClient, artworkUpdates, thumbnailStore, artworkImages);

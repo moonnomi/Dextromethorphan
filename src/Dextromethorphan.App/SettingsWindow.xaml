@@ -522,6 +522,28 @@
                         </StackPanel>
                     </Border>
                     <Border Style="{StaticResource Card}" Padding="18" Margin="0,12,0,0"><StackPanel><TextBlock Text="Local lyric files" FontWeight="SemiBold"/><TextBlock Text="The Now Playing panel discovers exact-name LRC/TXT files first, then language variants, title matches, and embedded metadata. Alternate choices and per-track timing offsets are remembered." Foreground="{DynamicResource TextMutedBrush}" FontSize="10" TextWrapping="Wrap" Margin="0,5,0,0"/></StackPanel></Border>
+                    <Border Style="{StaticResource Card}" Padding="18" Margin="0,12,0,0">
+                        <StackPanel>
+                            <TextBlock Text="Word timing" FontWeight="SemiBold"/>
+                            <TextBlock Text="“Time each word” listens to a song and works out when each word is sung. It runs on this PC, and your lyric files are not changed. It follows English and Japanese, and adds romaji to Japanese lyrics." Foreground="{DynamicResource TextMutedBrush}" FontSize="10" TextWrapping="Wrap" Margin="0,5,0,0"/>
+                            <TextBlock Text="{Binding WordTimingFilesText}" FontSize="12" TextWrapping="Wrap" Margin="0,12,0,0" AutomationProperties.LiveSetting="Polite"/>
+                            <TextBlock Text="{Binding WordTimingFolderText}" Foreground="{DynamicResource TextMutedBrush}" FontSize="10" TextTrimming="CharacterEllipsis" ToolTip="{Binding WordTimingFolderText}" Margin="0,3,0,0"/>
+                            <Grid Margin="0,12,0,0" Visibility="{Binding IsWordTimingBusy, Converter={StaticResource BoolToVisibility}}">
+                                <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                <StackPanel VerticalAlignment="Center">
+                                    <TextBlock Text="{Binding WordTimingText}" FontSize="12" Foreground="{DynamicResource TextMutedBrush}"/>
+                                    <ProgressBar Minimum="0" Maximum="1" Value="{Binding WordTimingProgress, Mode=OneWay}" Height="3" Margin="0,5,0,0" AutomationProperties.Name="Word timing progress"/>
+                                </StackPanel>
+                                <Button Grid.Column="1" Content="Stop" Command="{Binding CancelWordTimingCommand}" Margin="12,0,0,0" AutomationProperties.Name="Stop word timing"/>
+                            </Grid>
+                            <WrapPanel Margin="0,12,0,0">
+                                <Button Content="Download…" Click="DownloadWordTiming_Click" Margin="0,0,8,0" Visibility="{Binding CanDownloadWordTiming, Converter={StaticResource BoolToVisibility}}" AutomationProperties.AutomationId="DownloadWordTimingFiles"/>
+                                <Button Content="Remove" Click="RemoveWordTimingFiles_Click" Margin="0,0,8,0" Visibility="{Binding CanRemoveWordTimingFiles, Converter={StaticResource BoolToVisibility}}" AutomationProperties.Name="Remove word timing files"/>
+                                <Button Content="Choose a folder…" Click="ChooseWordTimingFolder_Click" Margin="0,0,8,0" AutomationProperties.AutomationId="ChooseWordTimingFolder"/>
+                                <Button Content="Use the app's own folder" Command="{Binding ResetWordTimingFolderCommand}" Visibility="{Binding HasChosenWordTimingFolder, Converter={StaticResource BoolToVisibility}}"/>
+                            </WrapPanel>
+                        </StackPanel>
+                    </Border>
                     <Border Style="{StaticResource Card}" Padding="18" Margin="0,12,0,0"><StackPanel><TextBlock Text="Online lookup" FontWeight="SemiBold"/><CheckBox Content="Enable manual LRCLIB searches" IsChecked="{Binding OnlineLyricsEnabled}" Margin="0,12,0,0"/><TextBlock Text="Off by default. When you press the globe in Now Playing, the track title, artist, album, and duration are sent to LRCLIB. Results are cached locally for 30 days and are never applied until you select and confirm one. LRCLIB is credited beside the selected source." Foreground="{DynamicResource TextMutedBrush}" FontSize="10" TextWrapping="Wrap" Margin="24,5,0,0"/></StackPanel></Border>
                 </StackPanel>
             </ScrollViewer>

@@ -19,6 +19,7 @@ using Dextromethorphan.Infrastructure.Audio;
 using Dextromethorphan.Infrastructure.Library;
 using Dextromethorphan.Infrastructure.Settings;
 using Dextromethorphan.Infrastructure.Storage;
+using Dextromethorphan.Infrastructure.WordTiming;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace Dextromethorphan.App;
@@ -81,6 +82,7 @@ public partial class App : Application
         services.AddSingleton<ISystemMediaTransportService, SystemMediaTransportService>();
         services.AddSingleton<WaveformCacheStore>();
         services.AddSingleton<IWaveformService, WaveformPeakService>();
+        services.AddSingleton<IWordTimingService, WordTimingService>();
         services.AddSingleton<MainViewModel>();
         services.AddSingleton<MainWindow>();
         return services.BuildServiceProvider(new ServiceProviderOptions

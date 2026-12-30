@@ -336,3 +336,25 @@ public interface IWaveformService : IDisposable
         CancellationToken cancellationToken = default);
     void InvalidateCache();
 }
+
+/// <summary>Works out when each word of line-timed lyrics is sung, using models the listener supplies.</summary>
+public interface IWordTimingService
+{
+    string DefaultFolder { get; }
+    /// <summary>Looks at the model files without reading them through.</summary>
+    WordTimingFiles Inspect(string? folder = null);
+    /// <summary>What a download fetches, from whom, and how large it is.</summary>
+    IReadOnlyList<WordTimingDownload> Downloads { get; }
+    /// <summary>Fetches the files into the default folder and uses that one from then on.</summary>
+    Task DownloadAsync(IProgress<WordTimingDownloadProgress>? progress = null, CancellationToken cancellationToken = default);
+    /// <summary>Deletes the downloaded files from the default folder.</summary>
+    Task RemoveDownloadsAsync();
+    bool CanTime(SyncedLyrics lyrics);
+    /// <summary>Why these lyrics cannot be timed, or null when nothing is known to stop it.</summary>
+    string? Problem(SyncedLyrics lyrics);
+    /// <summary>Lyrics timed earlier from exactly this text, or null.</summary>
+    string? Load(Track track, string lyrics);
+    /// <summary>Times the lyrics and keeps the result in the app's own data. The song and its lyric files are only read.</summary>
+    Task<string> TimeAsync(Track track, string lyrics, IProgress<WordTimingProgress>? progress = null, CancellationToken cancellationToken = default);
+    void Forget(Track track, string lyrics);
+}

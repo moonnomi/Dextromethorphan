@@ -4,7 +4,7 @@
     <UseWPF>true</UseWPF>
     <AssemblyName>Dextromethorphan</AssemblyName>
     <RootNamespace>Dextromethorphan.App</RootNamespace>
-    <StartupObject>Dextromethorphan.App.App</StartupObject>
+    <StartupObject>Dextromethorphan.App.Program</StartupObject>
     <ApplicationIcon>Assets\Brand\dextromethorphan.ico</ApplicationIcon>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <PublishSingleFile>false</PublishSingleFile>

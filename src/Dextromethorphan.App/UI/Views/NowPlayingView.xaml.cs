@@ -163,6 +163,34 @@ public partial class NowPlayingView : UserControl
         catch (Exception exception) { ErrorDialog.Show(Window.GetWindow(this), exception, "", true, "Lyrics could not be opened"); }
     }
 
+    private void TimeWords_Click(object sender, RoutedEventArgs e)
+    {
+        if (_viewModel is not { } vm) return;
+        if (vm.WordTimingProblem is null && !vm.IsWordTimingReady)
+        {
+            var setup = WordTimingSetupDialog.Show(Window.GetWindow(this), vm);
+            if (setup == WordTimingSetup.Download) _ = vm.DownloadWordTimingAsync(thenTime: true);
+            if (setup != WordTimingSetup.Ready) return;
+        }
+        vm.TimeWordsCommand.Execute(null);
+    }
+
+    private async void ExportWordTiming_Click(object sender, RoutedEventArgs e)
+    {
+        if (_viewModel is not { CurrentTrack: { } track } vm || vm.WordTimedLyrics is not { } lyrics) return;
+        var media = track.EffectiveMediaPath;
+        var dialog = new SaveFileDialog
+        {
+            Title = "Export word timing",
+            Filter = "LRC files|*.lrc",
+            FileName = System.IO.Path.GetFileNameWithoutExtension(media) + ".words.lrc",
+            InitialDirectory = System.IO.Path.GetDirectoryName(media) ?? ""
+        };
+        if (dialog.ShowDialog(Window.GetWindow(this)) != true) return;
+        try { await System.IO.File.WriteAllTextAsync(dialog.FileName, lyrics); }
+        catch (Exception exception) { ErrorDialog.Show(Window.GetWindow(this), exception, "", true, "Word timing could not be exported"); }
+    }
+
     private async void RemoveLyrics_Click(object sender, RoutedEventArgs e)
     {
         var vm = _viewModel;

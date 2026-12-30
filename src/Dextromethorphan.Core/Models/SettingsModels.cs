@@ -89,6 +89,8 @@ public sealed class AppSettings
     public Dictionary<string, string> SelectedLyricSources { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     public DiscordPresenceOptions DiscordPresence { get; set; } = new();
     public bool OnlineLyricsEnabled { get; set; }
+    /// <summary>Where the word timing models are. Empty means the app's own folder.</summary>
+    public string WordTimingFolder { get; set; } = "";
     public List<AudioOutputProfile> OutputProfiles { get; set; } = [new()];
     public string ActiveOutputDeviceId { get; set; } = "default";
     public double SeekStepSeconds { get; set; } = 5;

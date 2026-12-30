@@ -487,6 +487,7 @@ public sealed class JsonSettingsService(AppPaths paths) : ISettingsService
         settings.LyricsFontSize = FiniteClamp(settings.LyricsFontSize, 14, 52, 24);
         settings.LyricsLineSpacing = FiniteClamp(settings.LyricsLineSpacing, 0.8, 2, 1.15);
         settings.LyricsBlurStrength = FiniteClamp(settings.LyricsBlurStrength, 0, 20, 5);
+        settings.WordTimingFolder = NormalizeText(settings.WordTimingFolder, "", 1024);
         settings.LyricOffsetsMilliseconds = NormalizeLyricOffsets(settings.LyricOffsetsMilliseconds);
         settings.SelectedLyricFiles = NormalizeLyricFiles(settings.SelectedLyricFiles);
         settings.SelectedOnlineLyrics = NormalizeOnlineLyrics(settings.SelectedOnlineLyrics);
@@ -668,6 +669,7 @@ public sealed class JsonSettingsService(AppPaths paths) : ISettingsService
                 target.SelectedOnlineLyrics = defaults.SelectedOnlineLyrics;
                 target.SelectedLyricSources = defaults.SelectedLyricSources;
                 target.OnlineLyricsEnabled = defaults.OnlineLyricsEnabled;
+                target.WordTimingFolder = defaults.WordTimingFolder;
                 break;
             default:
                 throw new ArgumentOutOfRangeException(
