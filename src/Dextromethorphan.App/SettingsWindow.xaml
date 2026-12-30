@@ -238,11 +238,11 @@
                                 <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition/></Grid.ColumnDefinitions>
                                 <StackPanel>
                                     <tuning:TuningDial x:Name="SpeedDial" Kind="Speed" Width="140" Height="140" Value="{Binding SettingsWorkspace.PlaybackSpeed}" Animated="{Binding AnimationsEnabled}" AutomationProperties.Name="Playback speed"/>
-                                    <TextBlock Text="{Binding Description, ElementName=SpeedDial}" FontSize="11" HorizontalAlignment="Center" Margin="0,6,0,0"/>
+                                    <TextBlock Text="{Binding Description, ElementName=SpeedDial}" FontSize="11" Foreground="{DynamicResource TextMutedBrush}" HorizontalAlignment="Center" Margin="0,6,0,0"/>
                                 </StackPanel>
                                 <StackPanel Grid.Column="1">
                                     <tuning:TuningDial x:Name="PitchDial" Kind="Pitch" Width="140" Height="140" Value="{Binding SettingsWorkspace.PitchSemitones}" Animated="{Binding AnimationsEnabled}" AutomationProperties.Name="Pitch shift"/>
-                                    <TextBlock Text="{Binding Description, ElementName=PitchDial}" FontSize="11" HorizontalAlignment="Center" Margin="0,6,0,0"/>
+                                    <TextBlock Text="{Binding Description, ElementName=PitchDial}" FontSize="11" Foreground="{DynamicResource TextMutedBrush}" HorizontalAlignment="Center" Margin="0,6,0,0"/>
                                 </StackPanel>
                             </Grid>
                             <CheckBox Content="Keep pitch when speed changes" IsChecked="{Binding SettingsWorkspace.PreservePitch}" Margin="0,14,0,0"/>

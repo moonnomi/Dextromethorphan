@@ -12,7 +12,7 @@
                     <Grid Margin="0,8,0,0" Width="164">
                         <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
                         <RepeatButton Style="{StaticResource DialStepButton}" Content="&#xE738;" Tag="-1" Click="SpeedStep_Click" ToolTip="A little slower" AutomationProperties.Name="Slower"/>
-                        <TextBlock Grid.Column="1" Text="{Binding Description, ElementName=Speed}" FontSize="11" Foreground="{DynamicResource TextBrush}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        <TextBlock Grid.Column="1" Text="{Binding Description, ElementName=Speed}" FontSize="11" Foreground="{DynamicResource TextMutedBrush}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
                         <RepeatButton Grid.Column="2" Style="{StaticResource DialStepButton}" Content="&#xE710;" Tag="1" Click="SpeedStep_Click" ToolTip="A little faster" AutomationProperties.Name="Faster"/>
                     </Grid>
                 </StackPanel>
@@ -22,7 +22,7 @@
                     <Grid Margin="0,8,0,0" Width="164">
                         <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
                         <RepeatButton Style="{StaticResource DialStepButton}" Content="&#xE738;" Tag="-1" Click="PitchStep_Click" ToolTip="One semitone down" AutomationProperties.Name="Lower"/>
-                        <TextBlock Grid.Column="1" Text="{Binding Description, ElementName=Pitch}" FontSize="11" Foreground="{DynamicResource TextBrush}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        <TextBlock Grid.Column="1" Text="{Binding Description, ElementName=Pitch}" FontSize="11" Foreground="{DynamicResource TextMutedBrush}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
                         <RepeatButton Grid.Column="2" Style="{StaticResource DialStepButton}" Content="&#xE710;" Tag="1" Click="PitchStep_Click" ToolTip="One semitone up" AutomationProperties.Name="Higher"/>
                     </Grid>
                 </StackPanel>

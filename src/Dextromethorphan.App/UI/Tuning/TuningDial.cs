@@ -10,7 +10,7 @@ using System.Windows.Media;
 namespace Dextromethorphan.App.UI.Tuning;
 
 /// <summary>
-/// A weighted knob for speed or pitch. Turn it, scroll over it, step it with the arrow keys, or
+/// A weighted dial for speed or pitch. Turn it, scroll over it, step it with the arrow keys, or
 /// click its number and type. Shift gives fine steps and a double-click returns it to normal.
 /// </summary>
 public sealed class TuningDial : Grid
@@ -94,7 +94,7 @@ public sealed class TuningDial : Grid
         e.Handled = true;
         Focus();
         _press = _last = e.GetPosition(this);
-        _onNumber = FromCentre(_press).Length < DialFace.Dish * Unit;
+        _onNumber = FromCentre(_press).Length < DialFace.Centre * Unit;
         if (e.ClickCount == 2 && !_onNumber)
         {
             Reset();
@@ -143,9 +143,9 @@ public sealed class TuningDial : Grid
         ReleaseMouseCapture();
         if (!click) return;
         if (_onNumber) BeginEdit();
-        else if (FromCentre(_press) is { } spot && spot.Length > DialFace.Knob * Unit)
+        else if (FromCentre(_press) is { } spot && spot.Length > DialFace.Rim * Unit)
         {
-            // A click on the scale brings the pointer there.
+            // A click on the ring brings the thumb there.
             var turn = Math.Atan2(spot.X, -spot.Y) / (Sweep / 2);
             if (Math.Abs(turn) <= 1.06) Choose(DialScale.Feel(Kind, turn, Fine).Value);
         }
@@ -202,8 +202,9 @@ public sealed class TuningDial : Grid
 
     internal void BeginEdit(string? typed = null)
     {
-        _number.FontSize = 20 * Unit;
-        _number.Width = DialFace.Dish * 2 * Unit;
+        _number.FontSize = DialFace.NumberSize * Unit;
+        _number.Width = DialFace.Centre * 2 * Unit;
+        _number.Margin = new Thickness(0, 0, 0, 10 * Unit); // over the drawn number, which sits above the middle
         _number.Text = typed ?? DialScale.Text(Kind, Value).TrimEnd('×');
         _number.Visibility = Visibility.Visible;
         _face.HideNumber = true;

@@ -26,11 +26,11 @@ public sealed class SmoothMotionTests
         Assert.Equal(Render(new DialFace(), 2, Brushes.Black, Brushes.White), light);
         Assert.Equal(initial, Render(face, 1, Brushes.White, Brushes.Black));
 
-        static byte[] Render(DialFace dial, double value, Brush text, Brush surface)
+        static byte[] Render(DialFace dial, double value, Brush text, Brush accent)
         {
             const int size = (int)DialFace.DesignSize;
             dial.Resources["TextBrush"] = text;
-            dial.Resources["SurfaceRaisedBrush"] = surface;
+            dial.Resources["AccentBrush"] = accent;
             dial.Show(DialKind.Speed, value, 0, animated: false);
             dial.Measure(new Size(size, size));
             dial.Arrange(new Rect(0, 0, size, size));

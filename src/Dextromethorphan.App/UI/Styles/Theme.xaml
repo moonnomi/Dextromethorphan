@@ -404,7 +404,7 @@
         <Setter Property="Width" Value="28"/><Setter Property="Height" Value="28"/>
         <Setter Property="Delay" Value="320"/><Setter Property="Interval" Value="70"/>
         <Setter Property="FontFamily" Value="Segoe Fluent Icons, Segoe MDL2 Assets"/><Setter Property="FontSize" Value="10"/>
-        <Setter Property="Foreground" Value="{DynamicResource TextBrush}"/><Setter Property="Background" Value="{DynamicResource SurfaceHoverBrush}"/>
+        <Setter Property="Foreground" Value="{DynamicResource TextMutedBrush}"/><Setter Property="Background" Value="Transparent"/>
         <Setter Property="Cursor" Value="Hand"/><Setter Property="FocusVisualStyle" Value="{StaticResource KeyboardFocusVisual}"/>
         <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="RepeatButton">
             <Border x:Name="Face" CornerRadius="14" Background="{TemplateBinding Background}" RenderTransformOrigin="0.5,0.5">
